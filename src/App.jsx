@@ -14,6 +14,9 @@ import {
   ShieldCheck,
   CheckCircle2,
   Building2,
+  Sparkles,
+  Clock,
+  Tag,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -30,7 +33,6 @@ import SupportAndLogs from "./components/SupportAndLogs";
 export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
   const [view, setView] = useState("marketplace");
-  // "marketplace" | "item" | "live" | "rentals" | "publish" | "auth" | "carriers" | "support" | "admin" | "checkout"
 
   const [listings, setListings] = useState(INITIAL_LISTINGS);
   const [carriers, setCarriers] = useState(INITIAL_CARRIERS);
@@ -45,14 +47,14 @@ export default function App() {
   const [maxBidInput, setMaxBidInput] = useState("");
   const [activeBidByItem, setActiveBidByItem] = useState({});
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
-  const [liveModal, setLiveModal] = useState(null); // null | "items" | "wallet" | "more"
+  const [liveModal, setLiveModal] = useState(null);
   const [liveChatInput, setLiveChatInput] = useState("");
   const [liveChatMessages, setLiveChatMessages] = useState([
     { user: "andrea_latam", text: "¡Excelente lote y pago directo con PayPal!" },
     { user: "diego_r", text: "¿Disponible para envío con courier en el país?" },
   ]);
 
-  // Estado de usuario, registro y login Workspace / Microsoft
+  // Registro y autenticación Workspace / Microsoft
   const [currentUser, setCurrentUser] = useState(null);
   const [regName, setRegName] = useState("");
   const [regEmail, setRegEmail] = useState("");
@@ -61,7 +63,7 @@ export default function App() {
   const [regAddress, setRegAddress] = useState("");
   const [authMessage, setAuthMessage] = useState("");
 
-  // Estado de alta de producto / servicio / alquiler con validación
+  // Alta de publicación con validación
   const [newTitle, setNewTitle] = useState("");
   const [newCategory, setNewCategory] = useState("Ropa y Moda");
   const [newMode, setNewMode] = useState("Subasta / Live");
@@ -74,13 +76,13 @@ export default function App() {
   const [publishError, setPublishError] = useState("");
   const [publishSuccess, setPublishSuccess] = useState("");
 
-  // Estado de checkout, políticas y pago PayPal
+  // Checkout, políticas y pago PayPal
   const [checkoutAmountUsd, setCheckoutAmountUsd] = useState(null);
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
   const [paymentSuccess, setPaymentSuccess] = useState(false);
 
-  // Tickets de soporte y bitácoras
+  // Soporte y bitácoras
   const [tickets, setTickets] = useState([
     {
       id: "TCK-849201",
@@ -408,113 +410,42 @@ export default function App() {
   const computedTotalUsd =
     checkoutAmountUsd !== null ? checkoutAmountUsd : subtotalUsd + shippingUsd;
 
+  const navItems = [
+    { id: "marketplace", label: "Marketplace", icon: null },
+    { id: "live", label: "Live", icon: Radio, badge: "EN VIVO" },
+    { id: "rentals", label: "Alquiler y Casas", icon: Building2 },
+    { id: "publish", label: "Publicar", icon: PlusCircle },
+    { id: "carriers", label: "Transporte", icon: Truck },
+    { id: "support", label: "Soporte y Bitácoras", icon: Headphones },
+    { id: "admin", label: "Admin", icon: LayoutDashboard },
+  ];
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* ENCABEZADO PRINCIPAL */}
-      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => setView("marketplace")}
-              className="flex items-center gap-2 text-left"
-            >
-              <span className="text-xl sm:text-2xl font-black tracking-tight text-blue-600">
-                Subasta<span className="text-emerald-600">Latam</span>
+    <div className="min-h-screen bg-gradient-to-b from-slate-100 via-slate-50 to-white text-slate-900 flex flex-col">
+      {/* ENCABEZADO DE DOS NIVELES ESTILO MARKETPLACE MODERNO */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <button
+            onClick={() => setView("marketplace")}
+            className="flex items-center gap-2.5 text-left group"
+          >
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-emerald-600 flex items-center justify-center text-white font-black shadow-sm">
+              SL
+            </div>
+            <div>
+              <span className="text-xl sm:text-2xl font-black tracking-tight text-slate-900">
+                Subasta<span className="text-blue-600">Latam</span>
               </span>
-              <span className="hidden sm:inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
-                <Globe className="w-3.5 h-3.5" />
+              <span className="ml-2 hidden sm:inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                <Globe className="w-3 h-3" />
                 {country.currency}
               </span>
-            </button>
+            </div>
+          </button>
 
-            <nav className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-              <button
-                onClick={() => setView("marketplace")}
-                className={`px-2.5 py-1.5 rounded-lg transition ${
-                  view === "marketplace"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                Marketplace
-              </button>
-              <button
-                onClick={() => setView("live")}
-                className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition ${
-                  view === "live"
-                    ? "bg-rose-600 text-white"
-                    : "bg-rose-50 text-rose-700 hover:bg-rose-100"
-                }`}
-              >
-                <Radio className="w-3.5 h-3.5" />
-                Live
-              </button>
-              <button
-                onClick={() => setView("rentals")}
-                className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition ${
-                  view === "rentals"
-                    ? "bg-blue-600 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5" />
-                Alquiler y Casas
-              </button>
-              <button
-                onClick={() => {
-                  setPublishError("");
-                  setPublishSuccess("");
-                  setView("publish");
-                }}
-                className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition ${
-                  view === "publish"
-                    ? "bg-emerald-600 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                <PlusCircle className="w-3.5 h-3.5" />
-                Publicar
-              </button>
-              <button
-                onClick={() => setView("carriers")}
-                className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition ${
-                  view === "carriers"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                <Truck className="w-3.5 h-3.5" />
-                Transporte
-              </button>
-              <button
-                onClick={() => setView("support")}
-                className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition ${
-                  view === "support"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                <Headphones className="w-3.5 h-3.5" />
-                Soporte y Bitácoras
-              </button>
-              <button
-                onClick={() => setView("admin")}
-                className={`px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition ${
-                  view === "admin"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                <LayoutDashboard className="w-3.5 h-3.5" />
-                Admin
-              </button>
-            </nav>
-          </div>
-
-          {/* PAÍS / MONEDA + REGISTRO / PAYPAL */}
-          <div className="flex items-center gap-2">
-            <label className="flex items-center gap-1.5 text-xs font-semibold bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200">
-              <span>{country.flag}</span>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+            <label className="flex items-center gap-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200/70 px-3 py-2 rounded-xl border border-slate-200 transition">
+              <span className="text-base leading-none">{country.flag}</span>
               <select
                 value={countryCode}
                 onChange={(e) => {
@@ -523,7 +454,7 @@ export default function App() {
                   setPaymentSuccess(false);
                 }}
                 aria-label="Seleccionar país de Latinoamérica, Centroamérica, México o el Caribe"
-                className="bg-transparent font-bold text-slate-800 focus:outline-none cursor-pointer max-w-[175px]"
+                className="bg-transparent font-bold text-slate-800 focus:outline-none cursor-pointer"
               >
                 {Object.values(COUNTRIES).map((c) => (
                   <option key={c.code} value={c.code}>
@@ -538,70 +469,171 @@ export default function App() {
                 setAuthMessage("");
                 setView("auth");
               }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1"
+              className="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 transition"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              {currentUser ? currentUser.name.split(" ")[0] : "Registro / SSO"}
+              <UserPlus className="w-3.5 h-3.5 text-slate-600" />
+              <span>{currentUser ? currentUser.name.split(" ")[0] : "Registro / SSO"}</span>
             </button>
 
             <button
               onClick={() => openCheckoutForItem(selectedItem, null)}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1"
+              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition"
             >
               <Wallet className="w-3.5 h-3.5" />
-              PayPal
+              <span>PayPal</span>
             </button>
           </div>
+        </div>
+
+        {/* BARRA DE NAVEGACIÓN SECUNDARIA */}
+        <div className="border-t border-slate-100 bg-slate-50/80">
+          <nav className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
+            {navItems.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = view === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => {
+                    if (tab.id === "publish") {
+                      setPublishError("");
+                      setPublishSuccess("");
+                    }
+                    setView(tab.id);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition ${
+                    isActive
+                      ? tab.id === "live"
+                        ? "bg-rose-600 text-white shadow-sm"
+                        : "bg-slate-900 text-white shadow-sm"
+                      : tab.id === "live"
+                      ? "bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200"
+                      : "text-slate-700 hover:bg-white hover:shadow-xs"
+                  }`}
+                >
+                  {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{tab.label}</span>
+                  {tab.badge && !isActive && (
+                    <span className="px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10px] font-extrabold">
+                      LIVE
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </div>
       </header>
 
       {/* VISTA 1: INICIO MARKETPLACE */}
       {view === "marketplace" && (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 space-y-6">
-          <section className="rounded-2xl bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 text-white p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-            <div className="space-y-2 max-w-2xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-400/30 text-rose-200 text-xs font-semibold">
-                <Radio className="w-3.5 h-3.5 text-rose-400" />
-                {country.region} · {country.flag} {country.name} · Pagos en{" "}
-                {country.currency} con PayPal
-              </div>
-              <h1 className="text-2xl md:text-4xl font-extrabold leading-tight">
-                Subastas, Live, Vehículos, Moda, Alquileres y Bienes Raíces
-              </h1>
-              <p className="text-slate-300 text-sm">
-                Opera en tu moneda local ({country.symbol} · {country.currency}) con
-                couriers por país, soporte en vivo y protección de compra vía PayPal.
-              </p>
-            </div>
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8">
+          {/* HERO PRINCIPAL */}
+          <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-blue-950 to-emerald-950 text-white p-6 sm:p-10 shadow-xl border border-slate-800/60">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+              <div className="lg:col-span-8 space-y-4">
+                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/15 text-emerald-200 text-xs font-bold">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    {country.region} · {country.flag} {country.name} · Cobros en{" "}
+                    {country.currency} con PayPal
+                  </span>
+                </div>
 
-            <div className="flex flex-wrap gap-3">
-              <button
-                onClick={() => setView("live")}
-                className="px-5 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm flex items-center gap-2 shadow-lg"
-              >
-                <Radio className="w-4 h-4" />
-                Entrar a Live ({country.code})
-              </button>
-              <button
-                onClick={() => setView("rentals")}
-                className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-sm"
-              >
-                Alquiler y Casas
-              </button>
+                <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-tight">
+                  Subastas en Vivo, Vehículos, Moda, Alquileres y Casas en{" "}
+                  <span className="text-emerald-400">{country.name}</span>
+                </h1>
+
+                <p className="text-slate-300 text-sm sm:text-base max-w-2xl leading-relaxed">
+                  Compra, puja en tiempo real, alquila vehículos o casas de playa y
+                  gestiona envíos con couriers locales en{" "}
+                  <strong className="text-white">
+                    {country.symbol} ({country.currency})
+                  </strong>{" "}
+                  con respaldo y pagos mediante PayPal.
+                </p>
+
+                <div className="flex flex-wrap items-center gap-3 pt-2">
+                  <button
+                    onClick={() => setView("live")}
+                    className="px-6 py-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-sm inline-flex items-center gap-2 shadow-lg shadow-rose-950/40 transition"
+                  >
+                    <Radio className="w-4 h-4 animate-pulse" />
+                    Entrar a Live ({country.code})
+                  </button>
+                  <button
+                    onClick={() => setView("rentals")}
+                    className="px-5 py-3.5 rounded-xl bg-white text-slate-900 hover:bg-slate-100 font-bold text-sm inline-flex items-center gap-2 transition"
+                  >
+                    <Building2 className="w-4 h-4 text-blue-600" />
+                    Alquiler y Casas
+                  </button>
+                  <button
+                    onClick={() => {
+                      setPublishError("");
+                      setPublishSuccess("");
+                      setView("publish");
+                    }}
+                    className="px-5 py-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-sm border border-white/15 transition"
+                  >
+                    Publicar lote
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-4 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-3">
+                <div className="rounded-2xl bg-white/10 border border-white/10 p-4 backdrop-blur-xs">
+                  <p className="text-xs text-slate-300">Moneda local activa</p>
+                  <p className="text-xl font-black text-white mt-0.5">
+                    {country.symbol} · {country.currency}
+                  </p>
+                  <p className="text-[11px] text-emerald-300 mt-1">
+                    Conversión automática por país
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-white/10 border border-white/10 p-4 backdrop-blur-xs">
+                  <p className="text-xs text-slate-300">Método de pago</p>
+                  <p className="text-xl font-black text-blue-300 mt-0.5">PayPal</p>
+                  <p className="text-[11px] text-slate-300 mt-1">
+                    Protección al comprador y políticas
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-white/10 border border-white/10 p-4 backdrop-blur-xs">
+                  <p className="text-xs text-slate-300">Logística regional</p>
+                  <p className="text-xl font-black text-amber-300 mt-0.5">
+                    Couriers {country.code}
+                  </p>
+                  <p className="text-[11px] text-slate-300 mt-1">
+                    Requisitos verificados por país
+                  </p>
+                </div>
+              </div>
             </div>
           </section>
 
-          {/* BUSCADOR Y CATEGORÍAS */}
-          <section className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Buscar vehículos, ropa, servicios, casas o subastas en ${country.name} (${country.currency})...`}
-                className="w-full pl-10 pr-4 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
+          {/* BUSCADOR Y FILTROS DE CATEGORÍA */}
+          <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={`Buscar vehículos, ropa, servicios, casas o subastas en ${country.name} (${country.currency})...`}
+                  className="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-300 text-sm bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
+                />
+              </div>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700"
+                >
+                  Limpiar
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
@@ -609,9 +641,9 @@ export default function App() {
                 <button
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${
                     selectedCategory === cat
-                      ? "bg-blue-600 text-white"
+                      ? "bg-blue-600 text-white shadow-xs"
                       : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                   }`}
                 >
@@ -621,121 +653,167 @@ export default function App() {
             </div>
           </section>
 
-          {/* CATÁLOGO */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">
-                Publicaciones en {country.flag} {country.name} (
-                {filteredListings.length})
-              </h2>
-              <span className="text-xs text-slate-500">
-                Moneda local: {country.currency}
-              </span>
+          {/* CATÁLOGO DE PUBLICACIONES */}
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                  Publicaciones en {country.flag} {country.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Mostrando {filteredListings.length} resultado(s) · Precios en{" "}
+                  <strong>{country.currency}</strong>
+                </p>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {filteredListings.map((item) => {
-                const bidUsd = activeBidByItem[item.id] || item.basePriceUsd;
-                const isWatched = watchlist.includes(item.id);
-                return (
-                  <article
-                    key={item.id}
-                    className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between hover:shadow-md transition"
-                  >
-                    <div>
-                      <div className="relative h-48 bg-slate-100">
-                        <img
-                          src={item.image}
-                          alt={item.title}
-                          className="w-full h-full object-cover"
-                        />
-                        <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-slate-900/85 text-white text-[11px] font-bold">
-                          {item.mode} · {item.status}
-                        </span>
-                        <button
-                          onClick={() => toggleWatchlist(item.id)}
-                          aria-label="Guardar en seguimiento"
-                          className="absolute top-3 right-3 p-2 rounded-full bg-white/90 hover:bg-white text-slate-700"
-                        >
-                          <Heart
-                            className={`w-4 h-4 ${
-                              isWatched ? "fill-rose-500 text-rose-500" : ""
-                            }`}
-                          />
-                        </button>
-                      </div>
-
-                      <div className="p-4 space-y-1.5">
-                        <p className="text-[11px] font-bold uppercase text-blue-600">
-                          {item.category} · {country.code}
-                        </p>
-                        <h3 className="font-bold text-sm text-slate-900 line-clamp-2">
-                          {item.title}
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          {item.materialOrSpec}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="p-4 pt-3 border-t border-slate-100 space-y-3">
+            {filteredListings.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+                <p className="font-bold text-slate-800">
+                  No encontramos publicaciones con ese filtro.
+                </p>
+                <button
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSelectedCategory("Todos");
+                  }}
+                  className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold"
+                >
+                  Ver todas las publicaciones
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {filteredListings.map((item) => {
+                  const bidUsd = activeBidByItem[item.id] || item.basePriceUsd;
+                  const isWatched = watchlist.includes(item.id);
+                  return (
+                    <article
+                      key={item.id}
+                      className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden flex flex-col justify-between shadow-xs hover:shadow-lg hover:-translate-y-0.5 transition duration-200"
+                    >
                       <div>
-                        <p className="text-[11px] text-slate-500">
-                          {item.unitLabel ? `Tarifa por ${item.unitLabel}` : "Precio / Puja"}
-                        </p>
-                        <p className="text-base font-extrabold text-slate-900">
-                          {formatCountryMoney(bidUsd, country)}
-                        </p>
+                        <div className="relative h-52 bg-slate-100 overflow-hidden">
+                          <img
+                            src={item.image}
+                            alt={item.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                            <span className="px-2.5 py-1 rounded-lg bg-slate-900/85 text-white text-[11px] font-bold backdrop-blur-xs">
+                              {item.mode}
+                            </span>
+                            <span
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${
+                                item.status === "LIVE"
+                                  ? "bg-rose-600 text-white"
+                                  : "bg-emerald-600 text-white"
+                              }`}
+                            >
+                              {item.status}
+                            </span>
+                          </div>
+
+                          <button
+                            onClick={() => toggleWatchlist(item.id)}
+                            aria-label="Guardar en seguimiento"
+                            className="absolute top-3 right-3 p-2 rounded-full bg-white/95 hover:bg-white text-slate-700 shadow-sm transition"
+                          >
+                            <Heart
+                              className={`w-4 h-4 ${
+                                isWatched ? "fill-rose-500 text-rose-500" : ""
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        <div className="p-5 space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-blue-600 uppercase tracking-wide">
+                            <span className="inline-flex items-center gap-1">
+                              <Tag className="w-3 h-3" />
+                              {item.category}
+                            </span>
+                            <span className="text-slate-400">{country.code}</span>
+                          </div>
+
+                          <h3 className="font-extrabold text-base text-slate-900 leading-snug line-clamp-2">
+                            {item.title}
+                          </h3>
+
+                          <p className="text-xs text-slate-600 line-clamp-2">
+                            {item.materialOrSpec}
+                          </p>
+
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 pt-1">
+                            <Clock className="w-3.5 h-3.5 text-slate-400" />
+                            <span>{item.timeLeft}</span>
+                            <span>·</span>
+                            <span>{item.brand}</span>
+                          </div>
+                        </div>
                       </div>
 
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => {
-                            setSelectedItemId(item.id);
-                            setView("item");
-                          }}
-                          className="flex-1 py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
-                        >
-                          Ver detalle
-                        </button>
-                        <button
-                          onClick={() => {
-                            setSelectedItemId(item.id);
-                            setView("live");
-                          }}
-                          className="py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
-                        >
-                          Live
-                        </button>
-                        <button
-                          onClick={() => openCheckoutForItem(item, null)}
-                          className="py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
-                        >
-                          PayPal
-                        </button>
+                      <div className="px-5 pb-5 pt-3 border-t border-slate-100 bg-slate-50/60 space-y-3.5">
+                        <div>
+                          <p className="text-[11px] font-medium text-slate-500">
+                            {item.unitLabel
+                              ? `Tarifa por ${item.unitLabel}`
+                              : "Precio / Puja actual"}
+                          </p>
+                          <p className="text-lg font-black text-slate-900">
+                            {formatCountryMoney(bidUsd, country)}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            onClick={() => {
+                              setSelectedItemId(item.id);
+                              setView("item");
+                            }}
+                            className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition"
+                          >
+                            Ver lote
+                          </button>
+                          <button
+                            onClick={() => {
+                              setSelectedItemId(item.id);
+                              setView("live");
+                            }}
+                            className="py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition"
+                          >
+                            Live
+                          </button>
+                          <button
+                            onClick={() => openCheckoutForItem(item, null)}
+                            className="py-2 px-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition"
+                          >
+                            PayPal
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </section>
         </main>
       )}
 
       {/* VISTA 2: DETALLE DE PUBLICACIÓN / LOTE */}
       {view === "item" && (
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-6">
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
           <button
             onClick={() => setView("marketplace")}
-            className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 hover:text-slate-900"
+            className="inline-flex items-center gap-2 text-sm font-bold text-slate-700 hover:text-slate-900"
           >
             <ArrowLeft className="w-4 h-4" />
             Volver al Marketplace
           </button>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 bg-white p-6 rounded-2xl border border-slate-200">
-            <div className="rounded-xl overflow-hidden bg-slate-100 h-80 md:h-[400px]">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-xs">
+            <div className="rounded-2xl overflow-hidden bg-slate-100 h-80 md:h-[420px]">
               <img
                 src={selectedItem.image}
                 alt={selectedItem.title}
@@ -743,45 +821,51 @@ export default function App() {
               />
             </div>
 
-            <div className="space-y-4 flex flex-col justify-between">
-              <div className="space-y-3">
-                <span className="inline-block px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-bold">
+            <div className="space-y-5 flex flex-col justify-between">
+              <div className="space-y-4">
+                <span className="inline-block px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-bold border border-blue-200">
                   {selectedItem.category} · {selectedItem.mode} · {country.name}
                 </span>
-                <h1 className="text-2xl font-extrabold text-slate-900">
+                <h1 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight">
                   {selectedItem.title}
                 </h1>
                 <p className="text-sm text-slate-600">{selectedItem.materialOrSpec}</p>
 
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                  <p className="text-xs text-slate-500">Valor actual en {country.currency}</p>
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                  <p className="text-xs text-slate-500">
+                    Valor actual en {country.currency}
+                  </p>
                   <p className="text-2xl font-black text-slate-900">
                     {formatCountryMoney(currentBidUsd, country)}
                   </p>
                 </div>
 
-                <dl className="grid grid-cols-2 gap-3 text-xs border-y border-slate-100 py-3">
+                <dl className="grid grid-cols-2 gap-3 text-xs border-y border-slate-100 py-4">
                   <div>
                     <dt className="text-slate-500">Condición</dt>
-                    <dd className="font-bold">{selectedItem.condition}</dd>
+                    <dd className="font-bold text-slate-900 mt-0.5">
+                      {selectedItem.condition}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-slate-500">Marca / Responsable</dt>
-                    <dd className="font-bold">{selectedItem.brand}</dd>
+                    <dd className="font-bold text-slate-900 mt-0.5">
+                      {selectedItem.brand}
+                    </dd>
                   </div>
                 </dl>
               </div>
 
-              <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   onClick={() => setView("live")}
-                  className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs"
+                  className="py-3.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition"
                 >
                   Entrar a SubastaLatam Live
                 </button>
                 <button
                   onClick={() => openCheckoutForItem(selectedItem, null)}
-                  className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
+                  className="py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition"
                 >
                   Pagar con PayPal en {country.currency}
                 </button>
@@ -793,46 +877,50 @@ export default function App() {
 
       {/* VISTA 3: SUBASTALATAM LIVE */}
       {view === "live" && (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-5 space-y-4 h-fit">
-            <p className="text-xs font-bold text-rose-600 uppercase">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-5 space-y-4 h-fit shadow-xs">
+            <p className="text-xs font-extrabold text-rose-600 uppercase">
               SubastaLatam Live · {country.flag} {country.name}
             </p>
             <h2 className="text-lg font-extrabold text-slate-900">
               @{country.hostName}
             </h2>
             <p className="text-xs text-slate-600">{country.eventTitle}</p>
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
               <p className="font-bold text-slate-800">Moneda: {country.currency}</p>
-              <p className="text-slate-600">PayPal: {country.paypalAccount}</p>
+              <p className="text-slate-600 break-all">
+                PayPal: {country.paypalAccount}
+              </p>
             </div>
             <button
               onClick={() => setView("marketplace")}
-              className="w-full py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-800"
+              className="w-full py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-800"
             >
               Volver al Marketplace
             </button>
           </aside>
 
-          <section className="lg:col-span-5 bg-slate-950 text-white rounded-2xl overflow-hidden flex flex-col justify-between relative min-h-[540px]">
+          <section className="lg:col-span-5 bg-slate-950 text-white rounded-3xl overflow-hidden flex flex-col justify-between relative min-h-[540px] shadow-md">
             <img
               src={selectedItem.image}
               alt={selectedItem.title}
-              className="w-full h-64 object-cover opacity-80"
+              className="w-full h-64 object-cover opacity-85"
             />
-            <div className="p-4 space-y-3 flex-1 flex flex-col justify-between bg-slate-950">
+            <div className="p-5 space-y-3.5 flex-1 flex flex-col justify-between bg-slate-950">
               <div className="space-y-2">
-                <div className="flex justify-between text-xs">
-                  <span className="px-2.5 py-0.5 rounded bg-rose-600 font-bold">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-600 font-bold">
                     {selectedItem.timeLeft}
                   </span>
-                  <span className="font-bold text-emerald-400">
+                  <span className="font-extrabold text-sm text-emerald-400">
                     {formatCountryMoney(currentBidUsd, country)}
                   </span>
                 </div>
-                <h1 className="text-sm font-bold">{selectedItem.title}</h1>
+                <h1 className="text-sm font-bold leading-snug">
+                  {selectedItem.title}
+                </h1>
                 {captionsEnabled && (
-                  <p className="text-xs bg-white/10 rounded-lg p-2 text-amber-200">
+                  <p className="text-xs bg-white/10 rounded-xl p-2.5 text-amber-200">
                     Subtítulos: Subasta activa en {country.currency} con pago PayPal.
                   </p>
                 )}
@@ -845,32 +933,32 @@ export default function App() {
                   value={maxBidInput}
                   onChange={(e) => setMaxBidInput(e.target.value)}
                   placeholder={`Puja máxima en ${country.currency}`}
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs"
+                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs transition"
                 >
                   Pujar
                 </button>
               </form>
 
-              <div className="grid grid-cols-4 gap-2 pt-2 border-t border-white/10 text-xs">
+              <div className="grid grid-cols-4 gap-2 pt-2 border-t border-white/10 text-xs font-semibold">
                 <button
                   onClick={() => setLiveModal("items")}
-                  className="py-2 rounded-lg bg-white/10 hover:bg-white/15"
+                  className="py-2 rounded-xl bg-white/10 hover:bg-white/15"
                 >
                   Lotes
                 </button>
                 <button
                   onClick={() => setLiveModal("wallet")}
-                  className="py-2 rounded-lg bg-white/10 hover:bg-white/15"
+                  className="py-2 rounded-xl bg-white/10 hover:bg-white/15"
                 >
                   PayPal
                 </button>
                 <button
                   onClick={() => setCaptionsEnabled((v) => !v)}
-                  className={`py-2 rounded-lg ${
+                  className={`py-2 rounded-xl ${
                     captionsEnabled ? "bg-blue-600" : "bg-white/10"
                   }`}
                 >
@@ -878,7 +966,7 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => setLiveModal("more")}
-                  className="py-2 rounded-lg bg-white/10 hover:bg-white/15"
+                  className="py-2 rounded-xl bg-white/10 hover:bg-white/15"
                 >
                   Más
                 </button>
@@ -887,7 +975,7 @@ export default function App() {
 
             {liveModal && (
               <div className="absolute inset-0 bg-slate-950/95 p-5 flex flex-col justify-between z-20">
-                <div className="space-y-3">
+                <div className="space-y-3 overflow-y-auto">
                   <h3 className="font-bold text-sm border-b border-white/10 pb-2">
                     {liveModal === "items" && `Lotes en ${country.name}`}
                     {liveModal === "wallet" && `PayPal · ${country.currency}`}
@@ -901,7 +989,7 @@ export default function App() {
                           setSelectedItemId(it.id);
                           setLiveModal(null);
                         }}
-                        className="w-full text-left p-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-semibold"
+                        className="w-full text-left p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold"
                       >
                         {it.title} —{" "}
                         {formatCountryMoney(
@@ -932,7 +1020,7 @@ export default function App() {
                 </div>
                 <button
                   onClick={() => setLiveModal(null)}
-                  className="w-full py-2 rounded-xl border border-white/15 text-xs font-bold"
+                  className="w-full py-2 rounded-xl border border-white/15 text-xs font-bold mt-3"
                 >
                   Cerrar
                 </button>
@@ -940,9 +1028,9 @@ export default function App() {
             )}
           </section>
 
-          <aside className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 flex flex-col justify-between">
-            <div className="space-y-2.5">
-              <h2 className="font-bold text-sm border-b border-slate-100 pb-2">
+          <aside className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between shadow-xs">
+            <div className="space-y-3">
+              <h2 className="font-bold text-sm border-b border-slate-100 pb-2.5">
                 Chat en vivo ({country.name})
               </h2>
               <div className="space-y-2 max-h-80 overflow-y-auto">
@@ -951,14 +1039,17 @@ export default function App() {
                     key={idx}
                     className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs"
                   >
-                    <span className="font-bold">{m.user}: </span>
-                    <span>{m.text}</span>
+                    <span className="font-bold text-slate-900">{m.user}: </span>
+                    <span className="text-slate-700">{m.text}</span>
                   </div>
                 ))}
               </div>
             </div>
 
-            <form onSubmit={handleSendLiveChat} className="flex gap-2 pt-3 border-t border-slate-100">
+            <form
+              onSubmit={handleSendLiveChat}
+              className="flex gap-2 pt-3 border-t border-slate-100"
+            >
               <input
                 type="text"
                 value={liveChatInput}
@@ -968,7 +1059,7 @@ export default function App() {
               />
               <button
                 type="submit"
-                className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
               >
                 Enviar
               </button>
@@ -979,7 +1070,7 @@ export default function App() {
 
       {/* VISTA 4: ALQUILER DE VEHÍCULOS, CASAS DE PLAYA Y VENTA DE CASAS */}
       {view === "rentals" && (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
           <RentalAndRealEstate
             country={country}
             listings={listings}
@@ -991,16 +1082,16 @@ export default function App() {
 
       {/* VISTA 5: ALTA DE PRODUCTO / SERVICIO / ALQUILER CON VALIDACIÓN */}
       {view === "publish" && (
-        <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-6">
+        <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-6">
           <form
             onSubmit={handlePublishListing}
-            className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4"
+            className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-xs"
           >
             <div>
               <p className="text-xs font-bold uppercase text-emerald-600">
                 Alta y Validación · {country.flag} {country.name} ({country.currency})
               </p>
-              <h1 className="text-xl font-extrabold text-slate-900">
+              <h1 className="text-xl sm:text-2xl font-black text-slate-900">
                 Agregar publicación (Subasta, Live, Venta, Alquiler o Servicio)
               </h1>
             </div>
@@ -1027,7 +1118,7 @@ export default function App() {
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="Ej. Camioneta 4x4, Vestido de diseñador, Casa de playa o Servicio"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs"
               />
             </div>
 
@@ -1039,7 +1130,7 @@ export default function App() {
                 <select
                   value={newCategory}
                   onChange={(e) => setNewCategory(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs bg-white"
                 >
                   {CATEGORIES.filter((c) => c !== "Todos").map((c) => (
                     <option key={c} value={c}>
@@ -1056,7 +1147,7 @@ export default function App() {
                 <select
                   value={newMode}
                   onChange={(e) => setNewMode(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs bg-white"
                 >
                   <option value="Subasta / Live">Subasta / Live</option>
                   <option value="Venta directa">Venta directa</option>
@@ -1072,7 +1163,7 @@ export default function App() {
                   type="text"
                   value={newCondition}
                   onChange={(e) => setNewCondition(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs"
                 />
               </div>
             </div>
@@ -1087,7 +1178,7 @@ export default function App() {
                   value={newBrand}
                   onChange={(e) => setNewBrand(e.target.value)}
                   placeholder="Ej. Marca o nombre de tienda"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs"
                 />
               </div>
 
@@ -1100,7 +1191,7 @@ export default function App() {
                   value={newSpec}
                   onChange={(e) => setNewSpec(e.target.value)}
                   placeholder="Ej. Talla, año, habitaciones, cobertura..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs"
                 />
               </div>
             </div>
@@ -1116,7 +1207,7 @@ export default function App() {
                   value={newPriceLocal}
                   onChange={(e) => setNewPriceLocal(e.target.value)}
                   placeholder={`Monto en ${country.symbol}`}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs"
                 />
               </div>
 
@@ -1129,7 +1220,7 @@ export default function App() {
                   step="any"
                   value={newShippingLocal}
                   onChange={(e) => setNewShippingLocal(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs"
                 />
               </div>
 
@@ -1142,14 +1233,14 @@ export default function App() {
                   value={newPaypalAccount}
                   onChange={(e) => setNewPaypalAccount(e.target.value)}
                   placeholder={country.paypalAccount}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs"
                 />
               </div>
             </div>
 
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition"
             >
               Validar y publicar en {country.name}
             </button>
@@ -1159,8 +1250,8 @@ export default function App() {
 
       {/* VISTA 6: REGISTRO + LOGIN GOOGLE WORKSPACE Y MICROSOFT */}
       {view === "auth" && (
-        <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6 grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 h-fit">
+        <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 h-fit shadow-xs">
             <h1 className="text-lg font-extrabold text-slate-900">
               Acceso corporativo y de cuenta
             </h1>
@@ -1177,7 +1268,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleProviderLogin("Google Workspace")}
-              className="w-full py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-900"
+              className="w-full py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-900 transition"
             >
               Continuar con Google Workspace
             </button>
@@ -1185,7 +1276,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleProviderLogin("Microsoft")}
-              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-bold text-white"
+              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-bold text-white transition"
             >
               Continuar con Microsoft
             </button>
@@ -1201,7 +1292,7 @@ export default function App() {
 
           <form
             onSubmit={handleRegisterSubmit}
-            className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3"
+            className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-xs"
           >
             <h2 className="text-lg font-extrabold text-slate-900">
               Formulario de registro ({country.name})
@@ -1276,7 +1367,7 @@ export default function App() {
 
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
+              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition"
             >
               Completar registro
             </button>
@@ -1286,7 +1377,7 @@ export default function App() {
 
       {/* VISTA 7: TRANSPORTE DE PAQUETES Y REGISTRO DE COURIERS */}
       {view === "carriers" && (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
           <CarrierRegistration
             country={country}
             carriers={carriers}
@@ -1300,7 +1391,7 @@ export default function App() {
 
       {/* VISTA 8: SOPORTE (CHAT Y CORREO) Y REVISIÓN DE BITÁCORAS */}
       {view === "support" && (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
           <SupportAndLogs
             country={country}
             logs={logs}
@@ -1313,8 +1404,8 @@ export default function App() {
 
       {/* VISTA 9: MÓDULO DE ADMINISTRACIÓN */}
       {view === "admin" && (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 space-y-6">
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-wrap items-center justify-between gap-4">
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-wrap items-center justify-between gap-4 shadow-xs">
             <div>
               <p className="text-xs font-bold uppercase text-blue-600">
                 Control y Moderación · {country.flag} {country.name}
@@ -1323,28 +1414,28 @@ export default function App() {
                 Módulo de Administración de SubastaLatam
               </h1>
             </div>
-            <div className="flex gap-3 text-xs font-bold">
-              <span className="px-3 py-1.5 rounded-xl bg-slate-100">
+            <div className="flex flex-wrap gap-2.5 text-xs font-bold">
+              <span className="px-3.5 py-1.5 rounded-xl bg-slate-100">
                 Publicaciones: {listings.length}
               </span>
-              <span className="px-3 py-1.5 rounded-xl bg-slate-100">
+              <span className="px-3.5 py-1.5 rounded-xl bg-slate-100">
                 Couriers: {carriers.length}
               </span>
-              <span className="px-3 py-1.5 rounded-xl bg-slate-100">
+              <span className="px-3.5 py-1.5 rounded-xl bg-slate-100">
                 Eventos en bitácora: {logs.length}
               </span>
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 shadow-xs">
               <h2 className="font-bold text-sm text-slate-900">
                 Moderación de lotes, alquileres y servicios
               </h2>
               {listings.map((item) => (
                 <div
                   key={item.id}
-                  className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
                 >
                   <div>
                     <p className="font-bold text-slate-900 line-clamp-1">
@@ -1357,7 +1448,7 @@ export default function App() {
                   </div>
                   <button
                     onClick={() => handleToggleListingStatus(item.id)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold shrink-0"
                   >
                     {item.status === "PAUSADO" ? "Activar" : "Pausar"}
                   </button>
@@ -1365,14 +1456,14 @@ export default function App() {
               ))}
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 shadow-xs">
               <h2 className="font-bold text-sm text-slate-900">
                 Verificación de transportistas / couriers
               </h2>
               {carriers.map((car) => (
                 <div
                   key={car.id}
-                  className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
+                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs"
                 >
                   <div>
                     <p className="font-bold text-slate-900">
@@ -1384,7 +1475,7 @@ export default function App() {
                   </div>
                   <button
                     onClick={() => handleToggleCarrierStatus(car.id)}
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-bold shrink-0"
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold shrink-0"
                   >
                     {car.status === "Aprobado" ? "Observar" : "Aprobar"}
                   </button>
@@ -1397,10 +1488,10 @@ export default function App() {
 
       {/* VISTA 10: CHECKOUT PAYPAL Y POLÍTICAS ESTILO EBAY */}
       {view === "checkout" && (
-        <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6 space-y-6">
+        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
           <button
             onClick={() => setView("marketplace")}
-            className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 hover:text-slate-900"
+            className="inline-flex items-center gap-2 text-sm font-bold text-slate-700 hover:text-slate-900"
           >
             <ArrowLeft className="w-4 h-4" />
             Volver al Marketplace de {country.name}
@@ -1410,8 +1501,8 @@ export default function App() {
             onSubmit={handleConfirmPayPalPayment}
             className="grid grid-cols-1 lg:grid-cols-12 gap-6"
           >
-            <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
-              <h1 className="text-xl font-extrabold text-slate-900">
+            <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-6 space-y-5 shadow-xs">
+              <h1 className="text-xl font-black text-slate-900">
                 Formato de Pago con PayPal · {country.flag} {country.name} (
                 {country.currency})
               </h1>
@@ -1419,7 +1510,8 @@ export default function App() {
               <div className="p-4 rounded-xl border-2 border-blue-600 bg-blue-50/40 space-y-1 text-xs">
                 <p className="font-bold text-sm text-blue-950">PayPal</p>
                 <p className="text-slate-700">
-                  Cuenta asociada: <strong>{currentUser?.paypalAccount || country.paypalAccount}</strong>
+                  Cuenta asociada:{" "}
+                  <strong>{currentUser?.paypalAccount || country.paypalAccount}</strong>
                 </p>
                 <p className="text-slate-600">
                   Destino de entrega: {currentUser?.address || country.shippingAddress}
@@ -1434,7 +1526,7 @@ export default function App() {
                   <select
                     value={activeCarrier.id}
                     onChange={(e) => setSelectedCarrierId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs bg-white"
                   >
                     {countryCarriers.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -1446,7 +1538,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* POLÍTICAS ESTILO EBAY */}
               <div className="space-y-2.5 pt-2 border-t border-slate-100">
                 <h2 className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-600" />
@@ -1477,7 +1568,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 h-fit">
+            <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-6 space-y-4 h-fit shadow-xs">
               <h2 className="font-bold text-base text-slate-900">
                 Resumen de pago ({country.currency})
               </h2>
@@ -1534,6 +1625,41 @@ export default function App() {
           </form>
         </main>
       )}
+
+      {/* PIE DE PÁGINA REGIONAL */}
+      <footer className="bg-slate-900 text-slate-300 border-t border-slate-800 mt-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs">
+          <div>
+            <p className="font-black text-white text-sm">
+              Subasta<span className="text-emerald-400">Latam</span>
+            </p>
+            <p className="text-slate-400 mt-0.5">
+              México, Centroamérica, el Caribe y Sudamérica · Pagos con PayPal en
+              moneda local.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3 font-semibold">
+            <button
+              onClick={() => setView("carriers")}
+              className="hover:text-white transition"
+            >
+              Registro de Couriers
+            </button>
+            <button
+              onClick={() => setView("support")}
+              className="hover:text-white transition"
+            >
+              Soporte y Bitácoras
+            </button>
+            <button
+              onClick={() => setView("admin")}
+              className="hover:text-white transition"
+            >
+              Administración
+            </button>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }
