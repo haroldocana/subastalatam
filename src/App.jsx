@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Search,
   Radio,
@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   Building2,
   Sparkles,
+  Crown,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -27,6 +28,27 @@ import {
 import RentalAndRealEstate from "./components/RentalAndRealEstate";
 import CarrierRegistration from "./components/CarrierRegistration";
 import SupportAndLogs from "./components/SupportAndLogs";
+
+const API_URL = import.meta.env.VITE_API_URL || "";
+
+const SELLER_PLANS = [
+  {
+    code: "SELLER_BASIC",
+    name: "Subastador Básico",
+    priceUsd: 15,
+    maxActiveAuctions: 10,
+    allowsLive: false,
+    description: "Hasta 10 subastas activas y cobros con PayPal.",
+  },
+  {
+    code: "SELLER_LIVE_PRO",
+    name: "Subastador Live Pro",
+    priceUsd: 39,
+    maxActiveAuctions: 50,
+    allowsLive: true,
+    description: "Hasta 50 subastas activas, transmisión en SubastaLatam Live y soporte.",
+  },
+];
 
 export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
@@ -60,6 +82,18 @@ export default function App() {
   const [regPaypal, setRegPaypal] = useState("");
   const [regAddress, setRegAddress] = useState("");
   const [authMessage, setAuthMessage] = useState("");
+
+  // Suscripciones para clientes subastadores
+  const [subEmail, setSubEmail] = useState("");
+  const [subFullName, setSubFullName] = useState("");
+  const [subStatusMessage, setSubStatusMessage] = useState("");
+  const [isSubscribing, setIsSubscribing] = useState(false);
+  const [subscriptionAccess, setSubscriptionAccess] = useState({
+    canCreateAuction: false,
+    status: "NONE",
+    planCode: null,
+    allowsLive: false,
+  });
 
   // Alta de publicación con validación
   const [newTitle, setNewTitle] = useState("");
@@ -126,6 +160,127 @@ export default function App() {
       detail,
     };
     setLogs((prev) => [entry, ...prev]);
+  }
+
+  async function refreshSubscriptionAccess(targetEmail) {
+    const cleanEmail = (targetEmail || currentUser?.email || subEmail || "")
+      .trim()
+      .toLowerCase();
+    if (!API_URL || !cleanEmail) return null;
+
+    try {
+      const res = await fetch(
+        `${API_URL}/api/me/can-auction?email=${encodeURIComponent(cleanEmail)}`
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      setSubscriptionAccess({
+        canCreateAuction: Boolean(data.canCreateAuction),
+        status: data.status || "NONE",
+        planCode: data.planCode || null,
+        allowsLive: Boolean(data.allowsLive),
+      });
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const subParam = params.get("subscription");
+    const savedEmail = localStorage.getItem("subastalatam_sub_email") || "";
+    if (savedEmail && !subEmail) {
+      setSubEmail(savedEmail);
+    }
+
+    if (subParam === "success") {
+      setSubStatusMessage(
+        "Regresaste de PayPal. Verificando estado de tu suscripción de subastador..."
+      );
+      setView("subscriptions");
+      if (savedEmail) {
+        refreshSubscriptionAccess(savedEmail).then((data) => {
+          if (data?.canCreateAuction) {
+            setSubStatusMessage(
+              `Suscripción activa (${data.planCode}). Ya puedes publicar subastas.`
+            );
+          } else {
+            setSubStatusMessage(
+              "Pago aprobado en PayPal. Si aún figura pendiente, espera unos segundos mientras el webhook activa tu plan."
+            );
+          }
+        });
+      }
+    } else if (subParam === "cancel") {
+      setSubStatusMessage("La suscripción en PayPal fue cancelada.");
+      setView("subscriptions");
+    } else if (savedEmail) {
+      refreshSubscriptionAccess(savedEmail);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.email) {
+      if (!subEmail) setSubEmail(currentUser.email);
+      if (!subFullName) setSubFullName(currentUser.name);
+      refreshSubscriptionAccess(currentUser.email);
+    }
+  }, [currentUser]);
+
+  async function handleStartSellerSubscription(planCode) {
+    setSubStatusMessage("");
+    const emailToUse = (subEmail || currentUser?.email || "").trim().toLowerCase();
+    const nameToUse = (subFullName || currentUser?.name || "").trim();
+
+    if (!emailToUse || !emailToUse.includes("@") || !nameToUse) {
+      setSubStatusMessage(
+        "Ingresa tu nombre completo y correo electrónico antes de suscribirte con PayPal."
+      );
+      return;
+    }
+
+    if (!API_URL) {
+      setSubStatusMessage(
+        "Falta configurar VITE_API_URL en Render apuntando a tu backend para crear suscripciones reales en PayPal."
+      );
+      return;
+    }
+
+    setIsSubscribing(true);
+    try {
+      localStorage.setItem("subastalatam_sub_email", emailToUse);
+      const res = await fetch(`${API_URL}/api/subscriptions/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: emailToUse,
+          fullName: nameToUse,
+          countryCode: country.code,
+          planCode,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.approveUrl) {
+        setSubStatusMessage(
+          data.error || "No se pudo generar el enlace de suscripción en PayPal."
+        );
+        return;
+      }
+
+      addLog({
+        type: "SUSCRIPCION_PAYPAL_INICIADA",
+        actor: emailToUse,
+        detail: `Plan ${planCode} iniciado (${data.subscriptionId}) en ${country.name}.`,
+      });
+
+      window.location.href = data.approveUrl;
+    } catch (err) {
+      setSubStatusMessage(`Error al conectar con el servidor: ${err.message}`);
+    } finally {
+      setIsSubscribing(false);
+    }
   }
 
   const selectedItem = useMemo(
@@ -245,6 +400,9 @@ export default function App() {
     };
 
     setCurrentUser(registered);
+    setSubEmail(registered.email);
+    setSubFullName(registered.name);
+    localStorage.setItem("subastalatam_sub_email", registered.email.trim().toLowerCase());
     setAuthMessage(
       `Registro completado para ${registered.name} en ${country.name} (${country.currency}) con PayPal.`
     );
@@ -258,9 +416,10 @@ export default function App() {
     setRegEmail("");
     setRegPaypal("");
     setRegAddress("");
+    refreshSubscriptionAccess(registered.email);
   }
 
-  function handlePublishListing(e) {
+  async function handlePublishListing(e) {
     e.preventDefault();
     setPublishError("");
     setPublishSuccess("");
@@ -268,6 +427,9 @@ export default function App() {
     const parsedPrice = parseFloat(newPriceLocal);
     const parsedShipping = parseFloat(newShippingLocal || "0");
     const paypalToUse = (newPaypalAccount || currentUser?.paypalAccount || "").trim();
+    const emailToCheck = (currentUser?.email || subEmail || paypalToUse || "")
+      .trim()
+      .toLowerCase();
 
     if (!newTitle.trim() || !newBrand.trim()) {
       setPublishError("Ingresa el título y la marca o responsable de la publicación.");
@@ -288,6 +450,19 @@ export default function App() {
         "Ingresa un correo/cuenta de PayPal válido para recibir o gestionar pagos."
       );
       return;
+    }
+
+    const needsAuctionSubscription =
+      newMode.includes("Subasta") || newMode.includes("Live");
+
+    if (needsAuctionSubscription && API_URL) {
+      const subData = await refreshSubscriptionAccess(emailToCheck);
+      if (!subData?.canCreateAuction) {
+        setPublishError(
+          "Para publicar en modalidad Subasta o Live necesitas una suscripción activa de subastador pagada con PayPal. Ve a la pestaña Suscripciones para activar tu plan."
+        );
+        return;
+      }
     }
 
     const createdItem = {
@@ -411,6 +586,7 @@ export default function App() {
 
   const navItems = [
     { id: "marketplace", label: "Marketplace", icon: null },
+    { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
     { id: "rentals", label: "Alquiler y Casas", icon: Building2 },
     { id: "publish", label: "Publicar", icon: PlusCircle },
@@ -470,11 +646,11 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => openCheckoutForItem(selectedItem, null)}
+              onClick={() => setView("subscriptions")}
               className="sl-btn sl-btn-primary"
             >
               <Wallet size={14} />
-              <span>PayPal</span>
+              <span>Suscribirse</span>
             </button>
           </div>
         </div>
@@ -509,6 +685,138 @@ export default function App() {
 
       <main className="sl-main">
         <div className="sl-container">
+          {view === "subscriptions" && (
+            <div className="sl-stack">
+              <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+                <div>
+                  <p className="sl-card-cat" style={{ color: "var(--accent)" }}>
+                    Planes para Clientes Subastadores · {country.flag} {country.name} (
+                    {country.currency})
+                  </p>
+                  <h1 className="sl-section-title">
+                    Activa tu suscripción con PayPal para crear subastas
+                  </h1>
+                  <p className="sl-section-sub">
+                    Estado actual: <strong>{subscriptionAccess.status}</strong>
+                    {subscriptionAccess.planCode
+                      ? ` · Plan: ${subscriptionAccess.planCode}`
+                      : ""}
+                  </p>
+                </div>
+
+                {!API_URL && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      padding: 12,
+                      background: "#fffbeb",
+                      borderColor: "#fcd34d",
+                      color: "#92400e",
+                      fontSize: 12,
+                    }}
+                  >
+                    Configura <code>VITE_API_URL</code> en tu servicio frontend de Render
+                    apuntando a tu backend para procesar suscripciones reales con PayPal.
+                  </div>
+                )}
+
+                {subStatusMessage && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      padding: 12,
+                      background: "#eff6ff",
+                      borderColor: "#bfdbfe",
+                      color: "#1e3a8a",
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {subStatusMessage}
+                  </div>
+                )}
+
+                <div className="sl-grid-2" style={{ gap: 12 }}>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Nombre completo o negocio *
+                    </label>
+                    <input
+                      type="text"
+                      value={subFullName}
+                      onChange={(e) => setSubFullName(e.target.value)}
+                      placeholder="Nombre del cliente subastador"
+                      className="sl-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Correo electrónico *
+                    </label>
+                    <input
+                      type="email"
+                      value={subEmail}
+                      onChange={(e) => setSubEmail(e.target.value)}
+                      placeholder="cliente@correo.com"
+                      className="sl-input"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => refreshSubscriptionAccess(subEmail)}
+                    className="sl-btn sl-btn-light"
+                  >
+                    Verificar estado de suscripción
+                  </button>
+                </div>
+              </div>
+
+              <div className="sl-grid-2" style={{ gap: 20 }}>
+                {SELLER_PLANS.map((plan) => (
+                  <article key={plan.code} className="sl-card">
+                    <div className="sl-card-body">
+                      <p className="sl-card-cat">{plan.code}</p>
+                      <h2 className="sl-card-title" style={{ fontSize: 18 }}>
+                        {plan.name}
+                      </h2>
+                      <p className="sl-card-desc">{plan.description}</p>
+                      <p className="sl-card-meta">
+                        Máximo subastas activas: <strong>{plan.maxActiveAuctions}</strong> ·
+                        Live: <strong>{plan.allowsLive ? "Incluido" : "No incluido"}</strong>
+                      </p>
+                    </div>
+                    <div className="sl-card-foot">
+                      <p className="sl-price-label">Tarifa mensual en {country.currency}</p>
+                      <p className="sl-price">
+                        {formatCountryMoney(plan.priceUsd, country)}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={isSubscribing}
+                        onClick={() => handleStartSellerSubscription(plan.code)}
+                        className="sl-btn sl-btn-primary"
+                        style={{ width: "100%" }}
+                      >
+                        <Wallet size={14} />
+                        {isSubscribing
+                          ? "Redirigiendo a PayPal..."
+                          : `Suscribirse con PayPal (${plan.name})`}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+
           {view === "marketplace" && (
             <div className="sl-stack">
               <section className="sl-hero">
@@ -541,11 +849,11 @@ export default function App() {
                       Entrar a Live ({country.code})
                     </button>
                     <button
-                      onClick={() => setView("rentals")}
+                      onClick={() => setView("subscriptions")}
                       className="sl-btn sl-btn-light"
                     >
-                      <Building2 size={15} />
-                      Alquiler y Casas
+                      <Crown size={15} />
+                      Planes Subastadores
                     </button>
                     <button
                       onClick={() => {
@@ -571,7 +879,7 @@ export default function App() {
                   <div className="sl-stat-card">
                     <p className="sl-stat-label">Método de pago</p>
                     <p className="sl-stat-value">PayPal</p>
-                    <p className="sl-stat-sub">Protección al comprador y políticas</p>
+                    <p className="sl-stat-sub">Suscripciones y compras protegidas</p>
                   </div>
                   <div className="sl-stat-card">
                     <p className="sl-stat-label">Logística regional</p>
@@ -1460,6 +1768,7 @@ export default function App() {
             Centroamérica, el Caribe y Sudamérica · Pagos con PayPal en moneda local.
           </div>
           <div className="sl-footer-links">
+            <button onClick={() => setView("subscriptions")}>Suscripciones</button>
             <button onClick={() => setView("carriers")}>Registro de Couriers</button>
             <button onClick={() => setView("support")}>Soporte y Bitácoras</button>
             <button onClick={() => setView("admin")}>Administración</button>
