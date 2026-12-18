@@ -14,7 +14,9 @@
   --radius: 16px;
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -53,6 +55,7 @@ svg {
   top: 0;
   z-index: 40;
   background: rgba(255, 255, 255, 0.96);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
   box-shadow: var(--shadow-sm);
@@ -638,6 +641,22 @@ svg {
 
 .sl-footer-links button:hover {
   color: #34d399;
+}
+
+/* IMPRESIÓN POS / ETIQUETAS */
+@media print {
+  .sl-header,
+  .sl-footer,
+  .sl-btn {
+    display: none !important;
+  }
+
+  body,
+  .sl-shell,
+  .sl-main {
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
 }
 
 /* RESPONSIVE */
