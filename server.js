@@ -20,9 +20,11 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL?.includes("render.com")
-    ? { rejectUnauthorized: false }
-    : false,
+  ssl:
+    process.env.DATABASE_URL?.includes("render.com") ||
+    process.env.DATABASE_URL?.includes("supabase")
+      ? { rejectUnauthorized: false }
+      : false,
 });
 
 app.use(
@@ -318,6 +320,30 @@ function buildHeuristicAiResult(task, payload = {}) {
     };
   }
 
+  if (task === "LIVE_SELLER_REPLY") {
+    const question = String(payload.question || payload.prompt || "").trim();
+    const title = String(payload.title || "el lote en vivo").trim();
+    return {
+      source: "heuristic",
+      reply: `Sobre ${title}: pagos protegidos con PayPal en ${currency}, envío combinado por courier verificado y consulta adicional${question ? ` a "${question}"` : ""} confirmada en chat.`,
+      recommendation: "Confirma medidas, estado y costo de envío antes de cerrar el lote.",
+    };
+  }
+
+  if (task === "ADMIN_RISK_DIGEST") {
+    const appsCount = Number(payload.applicationsCount || 0);
+    const listingsCount = Number(payload.listingsCount || 0);
+    const carriersCount = Number(payload.carriersCount || 0);
+    return {
+      source: "heuristic",
+      advisoryOnly: true,
+      riskLevel: appsCount > 0 ? "MODERADO" : "BAJO",
+      summary: `Resumen operativo (${countryCode}): ${appsCount} expediente(s) de registro, ${listingsCount} lote(s) y ${carriersCount} courier(s).`,
+      recommendation:
+        "Revisa primero los expedientes con diferencia de país y guías sin eventos de recolección.",
+    };
+  }
+
   const subject = String(payload.subject || "").toLowerCase();
   const body = String(payload.message || "").toLowerCase();
   const combined = `${subject} ${body}`;
@@ -402,6 +428,8 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
       "FRAUD_REVIEW",
       "DISPATCH_TRACKING_AUDIT",
       "SUPPORT_TRIAGE",
+      "LIVE_SELLER_REPLY",
+      "ADMIN_RISK_DIGEST",
     ];
 
     if (!allowedTasks.includes(task)) {
@@ -410,7 +438,7 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
       });
     }
 
-    if (task === "FRAUD_REVIEW") {
+    if (task === "FRAUD_REVIEW" || task === "ADMIN_RISK_DIGEST") {
       const adminEmails = (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
         .split(",")
         .map((e) => e.trim().toLowerCase())
@@ -420,7 +448,7 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
         adminEmails.includes((req.currentUser?.email || "").toLowerCase());
       if (!isAdmin) {
         return res.status(403).json({
-          error: "El resumen antifraude con IA está restringido al administrador.",
+          error: "El resumen antifraude/administrativo con IA está restringido al administrador.",
         });
       }
     }
@@ -428,7 +456,7 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
     const geminiResult = await callGeminiJson(task, payload);
     const result = geminiResult || buildHeuristicAiResult(task, payload);
 
-    if (task === "FRAUD_REVIEW" || task === "DISPATCH_TRACKING_AUDIT") {
+    if (task === "FRAUD_REVIEW" || task === "DISPATCH_TRACKING_AUDIT" || task === "ADMIN_RISK_DIGEST") {
       result.advisoryOnly = true;
     }
 
@@ -664,6 +692,9 @@ app.get("/api/admin/onboarding", loadUserContext, requireAdmin, async (_req, res
 app.post("/api/admin/onboarding/:id/decision", loadUserContext, requireAdmin, async (req, res) => {
   try {
     const appId = Number(req.params.id);
+    if (!Number.isInteger(appId) || appId <= 0) {
+      return res.status(400).json({ error: "ID de solicitud inválido." });
+    }
     const { decision, adminNotes = "", forceCountryOverride = false } = req.body;
 
     if (!["APPROVED", "REJECTED", "SUSPENDED"].includes(decision)) {
@@ -980,6 +1011,9 @@ app.get("/api/listings", async (req, res) => {
 app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
     const listingId = Number(req.params.id);
+    if (!Number.isInteger(listingId) || listingId <= 0) {
+      return res.status(400).json({ error: "ID de lote inválido." });
+    }
     const {
       itemCode,
       title,
@@ -1451,6 +1485,9 @@ app.get("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedAcc
 app.post("/api/dispatch-labels/:id/mark-printed", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
     const labelId = Number(req.params.id);
+    if (!Number.isInteger(labelId) || labelId <= 0) {
+      return res.status(400).json({ error: "ID de etiqueta inválido." });
+    }
     const { rows } = await pool.query(
       `UPDATE public.dispatch_labels
        SET dispatch_status = 'PRINTED_POS',
