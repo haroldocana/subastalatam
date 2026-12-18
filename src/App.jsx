@@ -54,6 +54,23 @@ const SELLER_PLANS = [
   },
 ];
 
+function getUserDisplayName(user) {
+  if (!user) return "";
+  const raw = user.name || user.full_name || user.email || "";
+  return String(raw).trim();
+}
+
+function normalizeUserObject(user, fallback = {}) {
+  if (!user && !fallback) return null;
+  const merged = { ...(fallback || {}), ...(user || {}) };
+  const displayName =
+    merged.name || merged.full_name || merged.email || "Usuario";
+  return {
+    ...merged,
+    name: String(displayName).trim(),
+  };
+}
+
 export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
   const [view, setView] = useState("marketplace");
@@ -222,7 +239,7 @@ export default function App() {
       if (!res.ok) return null;
       const data = await res.json();
       if (data.authenticated && data.user) {
-        setCurrentUser((prev) => ({ ...prev, ...data.user }));
+        setCurrentUser((prev) => normalizeUserObject(data.user, prev));
         setAccessState({
           can_enter_platform: Boolean(data.user.can_enter_platform),
           can_interact: Boolean(data.user.can_interact),
@@ -348,7 +365,7 @@ export default function App() {
   useEffect(() => {
     if (currentUser?.email) {
       if (!subEmail) setSubEmail(currentUser.email);
-      if (!subFullName) setSubFullName(currentUser.name || currentUser.full_name || "");
+      if (!subFullName) setSubFullName(getUserDisplayName(currentUser));
       refreshSubscriptionAccess(currentUser.email);
       loadMyOffers(currentUser.email);
     }
@@ -367,8 +384,7 @@ export default function App() {
     const emailToUse = (subEmail || currentUser?.email || "").trim().toLowerCase();
     const nameToUse = (
       subFullName ||
-      currentUser?.name ||
-      currentUser?.full_name ||
+      getUserDisplayName(currentUser) ||
       ""
     ).trim();
 
@@ -540,7 +556,7 @@ export default function App() {
     setLiveChatMessages((prev) => [
       ...prev,
       {
-        user: currentUser?.name || `usuario_${country.code.toLowerCase()}`,
+        user: getUserDisplayName(currentUser) || `usuario_${country.code.toLowerCase()}`,
         text: liveChatInput.trim(),
       },
     ]);
@@ -553,14 +569,14 @@ export default function App() {
         ? `equipo@${country.code.toLowerCase()}.subastalatam.org`
         : `operador@${country.code.toLowerCase()}.onmicrosoft.com`;
 
-    const userObj = {
+    const userObj = normalizeUserObject({
       name: `Usuario ${providerName}`,
       email,
       provider: providerName,
       role: "Comprador y Vendedor",
       countryCode: country.code,
       paypalAccount: country.paypalAccount,
-    };
+    });
     setCurrentUser(userObj);
     setAuthMessage(`Sesión iniciada mediante ${providerName} (${email}).`);
     addLog({
@@ -582,7 +598,7 @@ export default function App() {
     }
 
     const cleanEmail = regEmail.trim().toLowerCase();
-    const registered = {
+    const registered = normalizeUserObject({
       name: regName.trim(),
       email: cleanEmail,
       provider: "Registro SubastaLatam",
@@ -593,7 +609,7 @@ export default function App() {
       account_status: "PENDING_ADMIN_REVIEW",
       can_enter_platform: false,
       can_buy: false,
-    };
+    });
 
     setCurrentUser(registered);
     setSubEmail(cleanEmail);
@@ -617,7 +633,7 @@ export default function App() {
         });
         const data = await res.json();
         if (res.ok && data.user) {
-          setCurrentUser((prev) => ({ ...prev, ...data.user }));
+          setCurrentUser((prev) => normalizeUserObject(data.user, prev));
           setAccessState({
             can_enter_platform: Boolean(data.user.can_enter_platform),
             can_interact: Boolean(data.user.can_interact),
@@ -1022,6 +1038,10 @@ export default function App() {
     { id: "admin", label: "Admin", icon: LayoutDashboard },
   ];
 
+  const headerLabel = currentUser
+    ? getUserDisplayName(currentUser).split(" ")[0] || "Cuenta"
+    : "Registro / SSO";
+
   return (
     <div className="sl-shell">
       <header className="sl-header">
@@ -1069,7 +1089,7 @@ export default function App() {
               className="sl-btn sl-btn-light"
             >
               <UserPlus size={14} />
-              <span>{currentUser ? currentUser.name.split(" ")[0] : "Registro / SSO"}</span>
+              <span>{headerLabel}</span>
             </button>
 
             <button
@@ -2176,7 +2196,7 @@ export default function App() {
                   </button>
                   {currentUser && (
                     <div className="sl-panel" style={{ padding: 12, background: "#f8fafc", fontSize: 12 }}>
-                      <strong>Cuenta:</strong> {currentUser.name} ({currentUser.email}) · Estado:{" "}
+                      <strong>Cuenta:</strong> {getUserDisplayName(currentUser)} ({currentUser.email}) · Estado:{" "}
                       <strong>{accessState.account_status}</strong> · Puede comprar:{" "}
                       <strong>{accessState.can_buy ? "Sí" : "No"}</strong>
                     </div>
