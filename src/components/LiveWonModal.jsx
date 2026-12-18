@@ -1,19 +1,34 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { Trophy, X, Printer } from "lucide-react";
 
 export default function LiveWonModal({
   open,
   onClose,
   item,
-  winnerLabel,
-  formattedAmount,
-  formattedShipping,
+  winnerLabel = "Ganador confirmado",
+  formattedAmount = "",
+  formattedShipping = "",
   onPrintReceipt,
 }) {
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(e) {
+      if (e.key === "Escape") onClose?.();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+
   if (!open || !item) return null;
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Subasta ganada en vivo"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
       style={{
         position: "fixed",
         inset: 0,
@@ -78,7 +93,8 @@ export default function LiveWonModal({
         <div style={{ textAlign: "center" }}>
           <h2 style={{ margin: 0, fontSize: 24, fontWeight: 900 }}>You won!</h2>
           <p style={{ margin: "6px 0 0", fontSize: 13, color: "#cbd5e1" }}>
-            We&apos;re processing your payment now. · Ganador: <strong>{winnerLabel}</strong>
+            We&apos;re processing your payment now. · Ganador:{" "}
+            <strong>{winnerLabel}</strong>
           </p>
         </div>
 
@@ -92,15 +108,18 @@ export default function LiveWonModal({
           }}
         >
           <div>
-            <strong>Código:</strong> {item.itemCode || item.id} · <strong>Categoría:</strong>{" "}
-            {item.category}
+            <strong>Código:</strong> {item.itemCode || item.id} ·{" "}
+            <strong>Categoría:</strong> {item.category}
           </div>
           <div>
             <strong>Producto:</strong> {item.title}
           </div>
-          <div style={{ color: "#cbd5e1", marginTop: 2 }}>{item.materialOrSpec}</div>
+          {item.materialOrSpec && (
+            <div style={{ color: "#cbd5e1", marginTop: 2 }}>{item.materialOrSpec}</div>
+          )}
           <div style={{ marginTop: 6, color: "#34d399", fontWeight: 800 }}>
-            Ganado por: {formattedAmount} + Shipping ({formattedShipping})
+            Ganado por: {formattedAmount || "Monto confirmado"}
+            {formattedShipping ? ` + Shipping (${formattedShipping})` : ""}
           </div>
         </div>
 
