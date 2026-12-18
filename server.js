@@ -386,8 +386,8 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
   }
 });
 
-// Rutas de prueba en vivo (POST /api/live/proof-clip y GET /api/live/proof-clip/:listingId/url)
-app.use(liveProofsRouter);
+// Rutas de prueba en vivo protegidas por usuario aprobado
+app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
 
 app.get("/health", async (_req, res) => {
   try {
