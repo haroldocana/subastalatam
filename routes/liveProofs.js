@@ -26,10 +26,11 @@ const ALLOWED_MIME_TYPES = new Set([
 const { Pool } = pg;
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL?.includes("supabase") ||
+  ssl:
+    process.env.DATABASE_URL?.includes("supabase") ||
     process.env.DATABASE_URL?.includes("render.com")
-    ? { rejectUnauthorized: false }
-    : undefined,
+      ? { rejectUnauthorized: false }
+      : undefined,
 });
 
 const s3 = new S3Client({
@@ -45,6 +46,15 @@ const s3 = new S3Client({
 
 function sha256Hex(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+function signCertificatePayload(payload) {
+  const secret = process.env.PROOF_CERT_SECRET;
+  if (!secret) return null;
+  return crypto
+    .createHmac("sha256", secret)
+    .update(JSON.stringify(payload))
+    .digest("hex");
 }
 
 function getClientIp(req) {
@@ -320,6 +330,115 @@ router.get("/api/live/proof-clip/:listingId/url", async (req, res) => {
     return res
       .status(500)
       .json({ error: "No se pudo generar la URL de prueba." });
+  }
+});
+
+// 3. Certificado auditable de prueba para disputas y mediación
+router.get("/api/live/proof-clip/:listingId/certificate", async (req, res) => {
+  try {
+    const listingId = Number(req.params.listingId);
+    if (!Number.isInteger(listingId) || listingId <= 0) {
+      return res.status(400).json({ error: "listingId inválido." });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT
+         l.id AS listing_id,
+         l.item_code,
+         l.title AS listing_title,
+         l.seller_user_id,
+         l.winner_user_id,
+         l.currency_code AS listing_currency,
+         COALESCE(p.bucket, l.won_recording_bucket) AS bucket,
+         COALESCE(p.object_key, l.won_recording_key) AS object_key,
+         COALESCE(p.won_offset_seconds, l.won_offset_seconds, 0) AS won_offset_seconds,
+         COALESCE(p.sha256_hex, l.won_proof_sha256) AS sha256_hex,
+         p.id AS proof_id,
+         p.file_size_bytes,
+         p.mime_type,
+         p.winner_id,
+         p.winning_bid_amount,
+         p.currency,
+         p.live_session_id,
+         p.closed_at_utc,
+         p.created_at AS recorded_at
+       FROM public.listings l
+       LEFT JOIN public.live_win_proofs p ON p.listing_id = l.id
+       WHERE l.id = $1
+       LIMIT 1`,
+      [listingId]
+    );
+
+    const record = rows[0];
+    if (!record) {
+      return res.status(404).json({ error: "La subasta (listing) no existe." });
+    }
+
+    if (!canAccessProof(req.currentUser, record)) {
+      return res
+        .status(403)
+        .json({ error: "No autorizado para emitir el certificado de esta prueba." });
+    }
+
+    if (!record.sha256_hex || !record.object_key) {
+      return res
+        .status(404)
+        .json({ error: "Aún no existe prueba verificable para esta subasta." });
+    }
+
+    const certificate = {
+      platform: "SubastaLatam",
+      version: "1.0",
+      issuedAtUtc: new Date().toISOString(),
+      listing: {
+        id: record.listing_id,
+        itemCode: record.item_code || null,
+        title: record.listing_title || null,
+        sellerUserId: record.seller_user_id,
+        winnerUserId: record.winner_user_id,
+      },
+      auctionResult: {
+        winnerId:
+          record.winner_id ||
+          (record.winner_user_id ? String(record.winner_user_id) : null),
+        winningBidAmount: record.winning_bid_amount,
+        currency: record.currency || record.listing_currency || "USD",
+        liveSessionId: record.live_session_id || null,
+        wonOffsetSeconds: Math.max(0, Number(record.won_offset_seconds) || 0),
+        closedAtUtc: record.closed_at_utc,
+        recordedAt: record.recorded_at,
+      },
+      evidence: {
+        proofId: record.proof_id || null,
+        storageProvider: "Wasabi",
+        bucket: record.bucket,
+        objectKey: record.object_key,
+        mimeType: record.mime_type || "video/webm",
+        fileSizeBytes: record.file_size_bytes
+          ? Number(record.file_size_bytes)
+          : null,
+        hashAlgorithm: "SHA-256",
+        sha256Hex: record.sha256_hex,
+      },
+    };
+
+    const signature = signCertificatePayload(certificate);
+
+    return res.json({
+      ok: true,
+      certificate,
+      signature: signature
+        ? { algorithm: "HMAC-SHA256", value: signature }
+        : null,
+    });
+  } catch (err) {
+    console.error(
+      "Error en GET /api/live/proof-clip/:listingId/certificate:",
+      err
+    );
+    return res
+      .status(500)
+      .json({ error: "No se pudo generar el certificado de prueba." });
   }
 });
 
