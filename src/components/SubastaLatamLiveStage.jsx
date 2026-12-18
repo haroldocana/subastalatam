@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Radio,
   ShieldCheck,
@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   RotateCcw,
+  FileCheck2,
 } from "lucide-react";
 import { formatCountryMoney } from "../data/catalogData";
 
@@ -30,7 +31,7 @@ export default function SubastaLatamLiveStage({
   onSendChat,
   proofStatusText = "",
 }) {
-  const [drawerTab, setDrawerTab] = useState("items"); // "items" | "shipping" | "proof"
+  const [drawerTab, setDrawerTab] = useState("items"); // "items" | "proof"
   const [chatInput, setChatInput] = useState("");
   const [maxBidLocal, setMaxBidLocal] = useState("");
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -39,6 +40,9 @@ export default function SubastaLatamLiveStage({
   const [leaderLabel, setLeaderLabel] = useState("Esperando primera puja");
   const [bannerNotice, setBannerNotice] = useState("");
   const [autoAdvance, setAutoAdvance] = useState(true);
+  const [settling, setSettling] = useState(false);
+
+  const advanceTimerRef = useRef(null);
 
   const currentBidUsd = useMemo(() => {
     if (!selectedItem) return 0;
@@ -54,16 +58,28 @@ export default function SubastaLatamLiveStage({
 
   const nextBidUsd = Number((currentBidUsd + stepUsd).toFixed(2));
 
-  // Envío combinado transparente (supera el texto estático del video)
+  // Envío combinado transparente por país
   const baseShipUsd = Number(selectedItem?.shippingUsd || 8);
   const extraItemUsd = Number((baseShipUsd * 0.25).toFixed(2));
   const capShipUsd = Number((baseShipUsd * 3.5).toFixed(2));
 
   useEffect(() => {
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
     setSecondsLeft(18);
     setLotState(selectedItem?.status === "LIVE" ? "LIVE" : "WINNING");
     setBannerNotice("");
   }, [selectedItem?.id, selectedItem?.status]);
+
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current) {
+        clearTimeout(advanceTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (lotState === "SOLD_OUT" || lotState === "PAYMENT_FAILED") return;
@@ -78,7 +94,7 @@ export default function SubastaLatamLiveStage({
         if (autoAdvance && listings.length > 1 && selectedItem) {
           const idx = listings.findIndex((x) => x.id === selectedItem.id);
           const next = listings[(idx + 1) % listings.length];
-          setTimeout(() => {
+          advanceTimerRef.current = setTimeout(() => {
             onSelectItem?.(next.id);
           }, 2600);
         }
@@ -97,7 +113,7 @@ export default function SubastaLatamLiveStage({
     setLotState("WINNING");
     setBannerNotice(`Vas ganando con ${formatCountryMoney(nextBidUsd, country)}.`);
 
-    // Anti-sniping real: si quedan <= 5s, extiende a 8s
+    // Anti-sniping: si quedan <= 5s, extiende a 8s
     if (secondsLeft <= 5) {
       setSecondsLeft(8);
       setBannerNotice("Anti-sniping activado: +8s para pujas justas.");
@@ -111,7 +127,9 @@ export default function SubastaLatamLiveStage({
     const rate = country?.rate || 1;
     const usdVal = val / rate;
     if (usdVal <= currentBidUsd) {
-      setBannerNotice(`Tu oferta máxima debe superar ${formatCountryMoney(currentBidUsd, country)}.`);
+      setBannerNotice(
+        `Tu oferta máxima debe superar ${formatCountryMoney(currentBidUsd, country)}.`
+      );
       return;
     }
     onMaxBidUsd?.(selectedItem, usdVal, val);
@@ -122,13 +140,18 @@ export default function SubastaLatamLiveStage({
   }
 
   async function handleSettleNow() {
-    if (!selectedItem) return;
-    const ok = await onSettleWinner?.(selectedItem, currentBidUsd);
-    if (ok === false) {
-      setLotState("PAYMENT_FAILED");
-      setBannerNotice("No se pudo procesar el cobro automático. Reintenta con PayPal.");
-    } else {
-      setLotState("SOLD_OUT");
+    if (!selectedItem || settling) return;
+    setSettling(true);
+    try {
+      const ok = await onSettleWinner?.(selectedItem, currentBidUsd);
+      if (ok === false) {
+        setLotState("PAYMENT_FAILED");
+        setBannerNotice("No se pudo procesar el cobro automático. Reintenta con PayPal.");
+      } else {
+        setLotState("SOLD_OUT");
+      }
+    } finally {
+      setSettling(false);
     }
   }
 
@@ -143,7 +166,7 @@ export default function SubastaLatamLiveStage({
 
   return (
     <section className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-      {/* COLUMNA IZQUIERDA: CONFIANZA, REGLAS Y COLA DE LOTES (ESCRITORIO) */}
+      {/* COLUMNA IZQUIERDA: CONFIANZA, REGLAS Y COLA DE LOTES */}
       <aside className="xl:col-span-4 space-y-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-sm">
           <div className="flex items-start justify-between gap-3">
@@ -200,10 +223,11 @@ export default function SubastaLatamLiveStage({
             </label>
             <button
               type="button"
+              disabled={settling}
               onClick={handleSettleNow}
               className="sl-btn sl-btn-primary"
             >
-              Liquidar ganador
+              {settling ? "Liquidando..." : "Liquidar ganador"}
             </button>
           </div>
         </div>
@@ -244,10 +268,9 @@ export default function SubastaLatamLiveStage({
         </div>
       </aside>
 
-      {/* COLUMNA DERECHA: ESCENARIO VERTICAL TIPO LIVE (MÁS LIMPIO Y RÁPIDO QUE EL VIDEO) */}
+      {/* COLUMNA DERECHA: ESCENARIO VERTICAL TIPO LIVE */}
       <div className="xl:col-span-8">
         <div className="relative rounded-3xl overflow-hidden bg-slate-950 text-white border border-slate-800 shadow-2xl min-h-[640px] flex flex-col justify-between">
-          {/* FONDO / STREAM */}
           <img
             src={selectedItem.image}
             alt={selectedItem.title}
@@ -284,13 +307,19 @@ export default function SubastaLatamLiveStage({
                 className="p-2 rounded-full bg-black/55 hover:bg-black/75"
                 aria-label="Audio"
               >
-                {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                {soundEnabled ? (
+                  <Volume2 className="w-4 h-4" />
+                ) : (
+                  <VolumeX className="w-4 h-4" />
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => onToggleCaptions?.()}
                 className={`px-3 py-1.5 rounded-full text-xs font-bold ${
-                  captionsEnabled ? "bg-amber-400 text-slate-950" : "bg-black/55 text-white"
+                  captionsEnabled
+                    ? "bg-amber-400 text-slate-950"
+                    : "bg-black/55 text-white"
                 }`}
               >
                 CC
@@ -298,7 +327,7 @@ export default function SubastaLatamLiveStage({
             </div>
           </div>
 
-          {/* CAPA CENTRAL: SUBTÍTULOS + RECUPERACIÓN DE PAGO SI FALLA */}
+          {/* CAPA CENTRAL */}
           <div className="relative z-10 px-4 flex-1 flex flex-col justify-end gap-3">
             {bannerNotice && (
               <div className="px-3.5 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-semibold text-emerald-200 flex items-center gap-2 w-fit">
@@ -314,7 +343,8 @@ export default function SubastaLatamLiveStage({
                   Completa tu compra
                 </div>
                 <p className="text-xs text-slate-300">
-                  No pudimos procesar el cobro automático del lote. Reintenta con PayPal para asegurar tu adjudicación.
+                  No pudimos procesar el cobro automático del lote. Reintenta con PayPal
+                  para asegurar tu adjudicación.
                 </p>
                 <div className="flex gap-2">
                   <button
@@ -338,13 +368,30 @@ export default function SubastaLatamLiveStage({
               </div>
             )}
 
-            {captionsEnabled && (
-              <div className="px-3.5 py-2 rounded-xl bg-black/65 border border-white/10 text-xs text-amber-100 max-w-xl">
-                Subtítulos en vivo: Lote <strong>{selectedItem.title}</strong> · Envío combinado activo en {country.currency}.
+            {drawerTab === "proof" && (
+              <div className="p-3.5 rounded-2xl bg-slate-900/90 border border-emerald-400/30 max-w-md space-y-1.5 text-xs">
+                <div className="font-extrabold text-emerald-300 flex items-center gap-1.5">
+                  <FileCheck2 className="w-4 h-4" />
+                  Integridad de prueba (Wasabi + SHA-256)
+                </div>
+                <div className="text-slate-200">
+                  Estado: <strong>{proofStatusText || "Listo para grabar al cierre"}</strong>
+                </div>
+                <div className="text-slate-400">
+                  Lote: <code>{selectedItem.itemCode || selectedItem.id}</code> · PayPal:{" "}
+                  {country.paypalAccount}
+                </div>
               </div>
             )}
 
-            {/* CHAT SUPERPUESTO + CAJÓN LATERAL COMPACTO */}
+            {captionsEnabled && (
+              <div className="px-3.5 py-2 rounded-xl bg-black/65 border border-white/10 text-xs text-amber-100 max-w-xl">
+                Subtítulos en vivo: Lote <strong>{selectedItem.title}</strong> · Envío
+                combinado activo en {country.currency}.
+              </div>
+            )}
+
+            {/* CHAT SUPERPUESTO + CAJÓN LATERAL */}
             <div className="grid grid-cols-12 gap-3 items-end">
               <div className="col-span-9 space-y-1.5 max-h-40 overflow-y-auto pr-1">
                 {chatMessages.slice(-5).map((m, idx) => (
@@ -361,27 +408,33 @@ export default function SubastaLatamLiveStage({
               <div className="col-span-3 flex flex-col items-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setDrawerTab(drawerTab === "items" ? "proof" : "items")}
+                  onClick={() =>
+                    setDrawerTab(drawerTab === "items" ? "proof" : "items")
+                  }
                   className="px-3 py-2 rounded-xl bg-black/65 border border-white/15 text-[11px] font-bold"
                 >
-                  {drawerTab === "items" ? "Prueba SHA-256" : "Lotes"}
+                  {drawerTab === "items" ? "Prueba SHA-256" : "Ocultar prueba"}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* PANEL INFERIOR ANCLADO (PUJA EN 1 TOQUE + OFERTA MÁXIMA + CHAT) */}
+          {/* PANEL INFERIOR ANCLADO */}
           <div className="relative z-10 p-4 mt-3 bg-slate-950/90 border-t border-white/10 space-y-3">
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="min-w-0">
-                <div className="text-sm font-extrabold truncate">{selectedItem.title}</div>
+                <div className="text-sm font-extrabold truncate">
+                  {selectedItem.title}
+                </div>
                 <div className="text-xs text-slate-300 flex items-center gap-2 flex-wrap">
                   <strong className="text-emerald-400">
                     {formatCountryMoney(currentBidUsd, country)}
                   </strong>
                   <span>·</span>
                   <span>
-                    {lotState === "SOLD_OUT" ? "Vendido / Cerrado" : `Ganando: ${leaderLabel}`}
+                    {lotState === "SOLD_OUT"
+                      ? "Vendido / Cerrado"
+                      : `Ganando: ${leaderLabel}`}
                   </span>
                 </div>
               </div>
@@ -401,14 +454,18 @@ export default function SubastaLatamLiveStage({
                   </>
                 ) : (
                   <>
-                    <Clock className="w-3.5 h-3.5" /> 00:{String(secondsLeft).padStart(2, "0")}
+                    <Clock className="w-3.5 h-3.5" /> 00:
+                    {String(secondsLeft).padStart(2, "0")}
                   </>
                 )}
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-              <form onSubmit={handleMaxBidSubmit} className="md:col-span-5 flex gap-2">
+              <form
+                onSubmit={handleMaxBidSubmit}
+                className="md:col-span-5 flex gap-2"
+              >
                 <input
                   type="number"
                   step="any"
