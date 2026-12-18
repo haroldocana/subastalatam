@@ -473,6 +473,32 @@ export const CATEGORIES = [
   "Electrónica",
 ];
 
+export const CATEGORY_IMAGES = {
+  Vehículos:
+    "https://images.unsplash.com/photo-1549399542-7e3f8b79c341?auto=format&fit=crop&w=900&q=80",
+  "Ropa y Moda":
+    "https://images.unsplash.com/photo-1523381210434-271e8be1f52b?auto=format&fit=crop&w=900&q=80",
+  "Alquiler de Vehículos":
+    "https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&w=900&q=80",
+  "Casas de Playa":
+    "https://images.unsplash.com/photo-1499793983690-e29da59ef1c2?auto=format&fit=crop&w=900&q=80",
+  "Venta de Casas":
+    "https://images.unsplash.com/photo-1568605114967-8130f3a36994?auto=format&fit=crop&w=900&q=80",
+  Servicios:
+    "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=900&q=80",
+  "Relojes y Joyería":
+    "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=900&q=80",
+  Electrónica:
+    "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=900&q=80",
+};
+
+export function getCategoryImage(category) {
+  return (
+    CATEGORY_IMAGES[category] ||
+    "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=900&q=80"
+  );
+}
+
 export const FORMAT_FILTERS = [
   { value: "ALL", label: "Modalidad: Todas" },
   { value: "Subasta / Live", label: "Subasta / Live" },
@@ -511,8 +537,7 @@ export const INITIAL_LISTINGS = [
     bidsCount: 18,
     timeLeft: "02:45",
     status: "LIVE",
-    image:
-      "https://images.unsplash.com/photo-1549399542-7e3f8b79c341?auto=format&fit=crop&w=900&q=80",
+    image: CATEGORY_IMAGES["Vehículos"],
   },
   {
     id: "pub-2",
@@ -535,8 +560,7 @@ export const INITIAL_LISTINGS = [
     bidsCount: 11,
     timeLeft: "01:20",
     status: "LIVE",
-    image:
-      "https://images.unsplash.com/photo-1523381210434-271e8be1f52b?auto=format&fit=crop&w=900&q=80",
+    image: CATEGORY_IMAGES["Ropa y Moda"],
   },
   {
     id: "pub-3",
@@ -561,8 +585,7 @@ export const INITIAL_LISTINGS = [
     bidsCount: 6,
     timeLeft: "Reserva inmediata",
     status: "DISPONIBLE",
-    image:
-      "https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&w=900&q=80",
+    image: CATEGORY_IMAGES["Alquiler de Vehículos"],
   },
   {
     id: "pub-4",
@@ -587,8 +610,7 @@ export const INITIAL_LISTINGS = [
     bidsCount: 9,
     timeLeft: "Fechas abiertas",
     status: "DISPONIBLE",
-    image:
-      "https://images.unsplash.com/photo-1499793983690-e29da59ef1c2?auto=format&fit=crop&w=900&q=80",
+    image: CATEGORY_IMAGES["Casas de Playa"],
   },
   {
     id: "pub-5",
@@ -611,8 +633,7 @@ export const INITIAL_LISTINGS = [
     bidsCount: 4,
     timeLeft: "Disponible",
     status: "DISPONIBLE",
-    image:
-      "https://images.unsplash.com/photo-1568605114967-8130f3a36994?auto=format&fit=crop&w=900&q=80",
+    image: CATEGORY_IMAGES["Venta de Casas"],
   },
   {
     id: "pub-6",
@@ -635,8 +656,76 @@ export const INITIAL_LISTINGS = [
     bidsCount: 15,
     timeLeft: "Activo",
     status: "DISPONIBLE",
-    image:
-      "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=900&q=80",
+    image: CATEGORY_IMAGES["Servicios"],
+  },
+  {
+    id: "pub-7",
+    dbId: 7,
+    itemCode: "SL-LUX-707",
+    title: "Cronógrafo Automático Acero y Zafiro — Certificado de Origen",
+    category: "Relojes y Joyería",
+    mode: "Subasta / Live",
+    listingFormat: "AUCTION",
+    allowsBestOffer: true,
+    startingBidUsd: 420,
+    promoLabel: "Certificado SHA-256",
+    auctionOutcome: "OPEN",
+    condition: "Nuevo con estuche",
+    brand: "CronoAndes",
+    materialOrSpec: "Resistente 100m · Calibre automático · Garantía 2 años",
+    locationText: "Envío Asegurado Nacional",
+    basePriceUsd: 680,
+    shippingUsd: 18,
+    bidsCount: 22,
+    timeLeft: "03:15",
+    status: "LIVE",
+    image: CATEGORY_IMAGES["Relojes y Joyería"],
+  },
+  {
+    id: "pub-8",
+    dbId: 8,
+    itemCode: "SL-TEC-808",
+    title: "Smartphone Pro 256GB Libre + Estación de Carga Rápida",
+    category: "Electrónica",
+    mode: "Compra directa y Mejor oferta",
+    listingFormat: "BUY_IT_NOW_AND_OFFER",
+    allowsBestOffer: true,
+    startingBidUsd: 690,
+    promoLabel: "Factura y tracking",
+    auctionOutcome: "OPEN",
+    condition: "Nuevo sellado",
+    brand: "TecnoLatam",
+    materialOrSpec: "5G Dual SIM · Pantalla OLED 120Hz · Desbloqueado",
+    locationText: "Despacho en 24h",
+    basePriceUsd: 799,
+    shippingUsd: 14,
+    bidsCount: 14,
+    timeLeft: "Disponible",
+    status: "DISPONIBLE",
+    image: CATEGORY_IMAGES["Electrónica"],
+  },
+  {
+    id: "pub-9",
+    dbId: 9,
+    itemCode: "SL-SRV-909",
+    title: "Instalación POS Térmico + Auditoría de Inventario en Sitio",
+    category: "Servicios",
+    mode: "Mejor oferta",
+    listingFormat: "BEST_OFFER",
+    allowsBestOffer: true,
+    startingBidUsd: 120,
+    promoLabel: "Soporte técnico",
+    auctionOutcome: "OPEN",
+    condition: "Servicio verificado",
+    brand: "CompTech Latam",
+    materialOrSpec: "Configuración de impresoras · Capacitación POS · Garantía",
+    locationText: "Cobertura Metropolitana",
+    basePriceUsd: 160,
+    shippingUsd: 0,
+    bidsCount: 5,
+    timeLeft: "Agenda abierta",
+    status: "DISPONIBLE",
+    image: CATEGORY_IMAGES["Servicios"],
   },
 ];
 
