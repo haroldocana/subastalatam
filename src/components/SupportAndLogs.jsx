@@ -6,8 +6,11 @@ import {
   Send,
   CheckCircle2,
   Filter,
+  Sparkles,
+  Download,
 } from "lucide-react";
 
+const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
 
 export default function SupportAndLogs({
@@ -27,6 +30,7 @@ export default function SupportAndLogs({
       time: "Ahora",
     },
   ]);
+  const [aiLoading, setAiLoading] = useState(false);
 
   const [emailFrom, setEmailFrom] = useState(currentUser?.email || "");
   const [subject, setSubject] = useState("");
@@ -60,7 +64,39 @@ export default function SupportAndLogs({
     return ["ALL", ...Array.from(set)];
   }, [safeLogs]);
 
-  function handleSendChat(e) {
+  async function requestSupportAi(promptText) {
+    if (!API_URL) return null;
+    setAiLoading(true);
+    try {
+      const headers = { "Content-Type": "application/json" };
+      if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
+      if (currentUser?.email) headers["x-user-email"] = currentUser.email;
+
+      const res = await fetch(`${API_URL}/api/ai/assist`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          task: "SUPPORT_TRIAGE",
+          payload: {
+            countryCode: country.code,
+            currencyCode: country.currency,
+            subject: subject || "Consulta de soporte",
+            message: promptText,
+            referenceCode,
+          },
+        }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data.result || null;
+    } catch {
+      return null;
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  async function handleSendChat(e) {
     e.preventDefault();
     if (!chatText.trim()) return;
     const userMsg = chatText.trim();
@@ -69,13 +105,23 @@ export default function SupportAndLogs({
     setChatMessages((prev) => [
       ...prev,
       { sender: `Tú (${country.code})`, text: userMsg, time: "Justo ahora" },
+    ]);
+    setChatText("");
+
+    const aiResult = await requestSupportAi(userMsg);
+    const replyText =
+      aiResult?.reply ||
+      aiResult?.summary ||
+      `Recibimos tu consulta en ${country.name} (${country.currency}). Si requieres seguimiento formal, también puedes enviarla por correo en la pestaña "Soporte por Correo".`;
+
+    setChatMessages((prev) => [
+      ...prev,
       {
-        sender: "Agente de Soporte",
-        text: `Recibimos tu consulta en ${country.name} (${country.currency}). Si requieres seguimiento formal, también puedes enviarla por correo en la pestaña "Soporte por Correo".`,
+        sender: aiResult ? "Soporte IA SubastaLatam" : "Agente de Soporte",
+        text: replyText,
         time: "Justo ahora",
       },
     ]);
-    setChatText("");
 
     if (onLogEvent) {
       onLogEvent({
@@ -121,6 +167,28 @@ export default function SupportAndLogs({
     setEmailSentNotice(
       `Ticket ${newTicket.id} registrado y enviado a soporte por correo electrónico.`
     );
+  }
+
+  function handleExportLogsCsv() {
+    const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
+    const header = ["timestamp", "countryCode", "type", "actor", "detail"]
+      .map(escapeCsv)
+      .join(",");
+    const rows = filteredLogs.map((entry) =>
+      [entry.timestamp, entry.countryCode, entry.type, entry.actor, entry.detail]
+        .map(escapeCsv)
+        .join(",")
+    );
+    const csv = [header, ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bitacora-subastalatam-${country.code.toLowerCase()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   return (
@@ -185,8 +253,9 @@ export default function SupportAndLogs({
             <h3 className="font-bold text-sm text-slate-900">
               Chat en línea con Soporte · {country.name}
             </h3>
-            <span className="text-xs text-emerald-700 font-semibold">
-              ● Atención disponible
+            <span className="text-xs text-emerald-700 font-semibold inline-flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5" />
+              {aiLoading ? "Analizando con IA..." : "Atención disponible"}
             </span>
           </div>
 
@@ -215,10 +284,11 @@ export default function SupportAndLogs({
             />
             <button
               type="submit"
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              disabled={aiLoading}
+              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
             >
               <Send className="w-3.5 h-3.5" />
-              Enviar
+              {aiLoading ? "Enviando..." : "Enviar"}
             </button>
           </form>
         </div>
@@ -386,6 +456,16 @@ export default function SupportAndLogs({
                   </option>
                 ))}
               </select>
+
+              <button
+                type="button"
+                onClick={handleExportLogsCsv}
+                disabled={filteredLogs.length === 0}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Exportar CSV
+              </button>
             </div>
           </div>
 
