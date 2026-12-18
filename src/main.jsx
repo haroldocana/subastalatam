@@ -31,7 +31,7 @@ class ErrorBoundary extends React.Component {
             <p className="sl-card-desc" style={{ margin: 0 }}>
               {this.state.message}
             </p>
-            <div style={{ display: "flex", gap: 10 }}>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
               <button
                 type="button"
                 onClick={() => window.location.reload()}
@@ -48,6 +48,17 @@ class ErrorBoundary extends React.Component {
                 className="sl-btn sl-btn-light"
               >
                 Volver al inicio
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem("subastalatam_sub_email");
+                  window.history.replaceState({}, "", "/");
+                  window.location.reload();
+                }}
+                className="sl-btn sl-btn-dark"
+              >
+                Limpiar sesión local
               </button>
             </div>
           </div>
