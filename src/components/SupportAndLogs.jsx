@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   MessageSquare,
   Mail,
@@ -8,12 +8,15 @@ import {
   Filter,
 } from "lucide-react";
 
+const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
+
 export default function SupportAndLogs({
   country,
-  logs,
+  logs = [],
   onLogEvent,
-  tickets,
+  tickets = [],
   onCreateTicket,
+  currentUser = null,
 }) {
   const [activeTab, setActiveTab] = useState("chat"); // "chat" | "email" | "logs"
   const [chatText, setChatText] = useState("");
@@ -25,7 +28,7 @@ export default function SupportAndLogs({
     },
   ]);
 
-  const [emailFrom, setEmailFrom] = useState("");
+  const [emailFrom, setEmailFrom] = useState(currentUser?.email || "");
   const [subject, setSubject] = useState("");
   const [referenceCode, setReferenceCode] = useState("");
   const [messageBody, setMessageBody] = useState("");
@@ -34,24 +37,35 @@ export default function SupportAndLogs({
   const [logCountryFilter, setLogCountryFilter] = useState("ALL");
   const [logTypeFilter, setLogTypeFilter] = useState("ALL");
 
+  useEffect(() => {
+    if (currentUser?.email && !emailFrom) {
+      setEmailFrom(currentUser.email);
+    }
+  }, [currentUser?.email, emailFrom]);
+
+  const safeLogs = Array.isArray(logs) ? logs : [];
+  const safeTickets = Array.isArray(tickets) ? tickets : [];
+
   const filteredLogs = useMemo(() => {
-    return logs.filter((entry) => {
+    return safeLogs.filter((entry) => {
       const matchCountry =
         logCountryFilter === "ALL" || entry.countryCode === logCountryFilter;
       const matchType = logTypeFilter === "ALL" || entry.type === logTypeFilter;
       return matchCountry && matchType;
     });
-  }, [logs, logCountryFilter, logTypeFilter]);
+  }, [safeLogs, logCountryFilter, logTypeFilter]);
 
   const logTypes = useMemo(() => {
-    const set = new Set(logs.map((l) => l.type));
+    const set = new Set(safeLogs.map((l) => l.type).filter(Boolean));
     return ["ALL", ...Array.from(set)];
-  }, [logs]);
+  }, [safeLogs]);
 
   function handleSendChat(e) {
     e.preventDefault();
     if (!chatText.trim()) return;
     const userMsg = chatText.trim();
+    const actorLabel = currentUser?.email || `usuario_${country.code.toLowerCase()}`;
+
     setChatMessages((prev) => [
       ...prev,
       { sender: `Tú (${country.code})`, text: userMsg, time: "Justo ahora" },
@@ -67,7 +81,7 @@ export default function SupportAndLogs({
       onLogEvent({
         type: "SOPORTE_CHAT",
         countryCode: country.code,
-        actor: `usuario_${country.code.toLowerCase()}`,
+        actor: actorLabel,
         detail: `Mensaje en chat de soporte: "${userMsg}"`,
       });
     }
@@ -90,7 +104,7 @@ export default function SupportAndLogs({
       createdAt: new Date().toLocaleString("es-419"),
     };
 
-    onCreateTicket(newTicket);
+    onCreateTicket?.(newTicket);
 
     if (onLogEvent) {
       onLogEvent({
@@ -101,7 +115,6 @@ export default function SupportAndLogs({
       });
     }
 
-    setEmailFrom("");
     setSubject("");
     setReferenceCode("");
     setMessageBody("");
@@ -127,6 +140,7 @@ export default function SupportAndLogs({
 
         <div className="flex flex-wrap gap-2">
           <button
+            type="button"
             onClick={() => setActiveTab("chat")}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
               activeTab === "chat"
@@ -138,6 +152,7 @@ export default function SupportAndLogs({
             Chat de Apoyo
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("email")}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
               activeTab === "email"
@@ -146,9 +161,10 @@ export default function SupportAndLogs({
             }`}
           >
             <Mail className="w-4 h-4" />
-            Soporte por Correo ({tickets.length})
+            Soporte por Correo ({safeTickets.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("logs")}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
               activeTab === "logs"
@@ -157,7 +173,7 @@ export default function SupportAndLogs({
             }`}
           >
             <ScrollText className="w-4 h-4" />
-            Bitácoras ({logs.length})
+            Bitácoras ({safeLogs.length})
           </button>
         </div>
       </div>
@@ -220,7 +236,9 @@ export default function SupportAndLogs({
             </h3>
             <p className="text-xs text-slate-500">
               Canal de atención:{" "}
-              <strong className="text-slate-800">soporte@subastalatam.com</strong>
+              <strong className="text-slate-800">soporte@subastalatam.com</strong> ·
+              Escalamiento admin:{" "}
+              <strong className="text-slate-800">{DEFAULT_ADMIN_EMAIL}</strong>
             </p>
 
             {emailSentNotice && (
@@ -297,15 +315,15 @@ export default function SupportAndLogs({
 
           <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 space-y-3 h-fit">
             <h3 className="font-bold text-base text-slate-900">
-              Tickets registrados ({tickets.length})
+              Tickets registrados ({safeTickets.length})
             </h3>
-            {tickets.length === 0 ? (
+            {safeTickets.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">
                 No hay tickets de correo registrados todavía.
               </p>
             ) : (
               <div className="space-y-3">
-                {tickets.map((t) => (
+                {safeTickets.map((t) => (
                   <div
                     key={t.id}
                     className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1 text-xs"
@@ -350,9 +368,11 @@ export default function SupportAndLogs({
                 className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
               >
                 <option value="ALL">Todos los países</option>
-                <option value={country.code}>
-                  Solo {country.name} ({country.code})
-                </option>
+                {country?.code && (
+                  <option value={country.code}>
+                    Solo {country.name} ({country.code})
+                  </option>
+                )}
               </select>
 
               <select
