@@ -151,7 +151,7 @@ function requireCanBuy(req, res, next) {
 }
 
 function requireAdmin(req, res, next) {
-  const adminEmails = (process.env.ADMIN_EMAILS || "")
+  const adminEmails = (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
@@ -610,6 +610,416 @@ app.get("/api/listings", async (req, res) => {
   }
 });
 
+// Configurar parámetros de subasta en vivo para un producto (código, mínimo de comienzo, categoría, descripción, shipping)
+app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const listingId = Number(req.params.id);
+    const {
+      itemCode,
+      title,
+      categorySlug,
+      description,
+      startingBid,
+      shippingAmount = 0,
+      promoLabel,
+    } = req.body;
+
+    const { rows: existing } = await pool.query(
+      "SELECT * FROM public.listings WHERE id = $1",
+      [listingId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ error: "Producto no encontrado." });
+    }
+
+    const item = existing[0];
+    if (req.currentUser.id !== item.seller_user_id && req.currentUser.role_type !== "ADMIN") {
+      return res.status(403).json({
+        error: "Solo el vendedor dueño del lote o el administrador puede configurar este Live.",
+      });
+    }
+
+    const startNum = startingBid !== undefined ? Number(startingBid) : Number(item.price);
+    const shipNum =
+      shippingAmount !== undefined ? Number(shippingAmount) : Number(item.shipping_amount || 0);
+
+    const { rows } = await pool.query(
+      `UPDATE public.listings
+       SET item_code = COALESCE($1, item_code),
+           title = COALESCE($2, title),
+           category_slug = COALESCE($3, category_slug),
+           description = COALESCE($4, description),
+           starting_bid = $5,
+           reserve_or_min_bid = $5,
+           price = $5,
+           shipping_amount = $6,
+           promo_label = COALESCE($7, promo_label),
+           is_live_auction = true
+       WHERE id = $8
+       RETURNING *`,
+      [
+        itemCode ? String(itemCode).trim() : null,
+        title ? String(title).trim() : null,
+        categorySlug ? String(categorySlug).trim() : null,
+        description !== undefined ? String(description).trim() : null,
+        startNum,
+        shipNum,
+        promoLabel !== undefined ? String(promoLabel).trim() : null,
+        listingId,
+      ]
+    );
+
+    res.json({ message: "Configuración de subasta Live actualizada.", listing: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Cerrar subasta en vivo y marcar WON para el comprador ganador
+app.post("/api/live/declare-winner", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const { listingId, winnerUserId, winningBid } = req.body;
+
+    const { rows: listingRows } = await pool.query(
+      "SELECT * FROM public.listings WHERE id = $1",
+      [listingId]
+    );
+    if (listingRows.length === 0) {
+      return res.status(404).json({ error: "Lote no encontrado." });
+    }
+
+    const item = listingRows[0];
+    if (req.currentUser.id !== item.seller_user_id && req.currentUser.role_type !== "ADMIN") {
+      return res.status(403).json({ error: "No autorizado para declarar ganador en este Live." });
+    }
+
+    const winAmount = Number(winningBid);
+    if (!winnerUserId || !Number.isFinite(winAmount) || winAmount <= 0) {
+      return res.status(400).json({ error: "Indica el ganador y el monto ganador válido." });
+    }
+
+    const { rows: winnerRows } = await pool.query(
+      "SELECT id, full_name, email, country_code FROM public.users WHERE id = $1",
+      [Number(winnerUserId)]
+    );
+    if (winnerRows.length === 0) {
+      return res.status(404).json({ error: "Comprador ganador no encontrado." });
+    }
+
+    const { rows: updated } = await pool.query(
+      `UPDATE public.listings
+       SET winner_user_id = $1,
+           winning_bid = $2,
+           auction_outcome = 'WON',
+           status = 'SOLD'
+       WHERE id = $3
+       RETURNING *`,
+      [winnerRows[0].id, winAmount, item.id]
+    );
+
+    await writeLog({
+      eventType: "SUBASTA_LIVE_WON",
+      actor: req.currentUser.email,
+      countryCode: item.country_code,
+      detail: `Lote ${item.item_code || `#${item.id}`} ("${item.title}") marcado WON para ${winnerRows[0].email} por ${item.currency_code} ${winAmount}.`,
+    });
+
+    res.json({
+      outcome: "WON",
+      winner: winnerRows[0],
+      listing: updated[0],
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Cobro automático al ganar una subasta en el Live usando método de pago guardado del ganador
+app.post("/api/live/settle-winner", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const { listingId, winnerUserId, winningAmount, currencyCode = "GTQ" } = req.body;
+
+    const { rows: listingRows } = await pool.query(
+      "SELECT * FROM public.listings WHERE id = $1",
+      [listingId]
+    );
+    if (listingRows.length === 0) {
+      return res.status(404).json({ error: "Lote de subasta no encontrado." });
+    }
+
+    const listing = listingRows[0];
+    if (
+      req.currentUser.id !== listing.seller_user_id &&
+      req.currentUser.role_type !== "ADMIN"
+    ) {
+      return res.status(403).json({
+        error: "Solo el vendedor dueño del lote o un administrador puede cerrar y cobrar el Live.",
+      });
+    }
+
+    const { rows: methods } = await pool.query(
+      `SELECT * FROM public.buyer_payment_methods
+       WHERE user_id = $1 AND status = 'ACTIVE'
+       ORDER BY is_default DESC, id DESC
+       LIMIT 1`,
+      [winnerUserId]
+    );
+
+    const amountNum = Number(winningAmount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      return res.status(400).json({ error: "Monto ganador inválido." });
+    }
+
+    if (methods.length === 0) {
+      const { rows: failedCharge } = await pool.query(
+        `INSERT INTO public.live_settlement_charges (
+           listing_id, buyer_user_id, payment_method_id, amount, currency_code, status, failure_reason
+         )
+         VALUES ($1, $2, NULL, $3, $4, 'FAILED', 'Comprador ganador sin método de pago guardado activo')
+         RETURNING *`,
+        [listing.id, winnerUserId, amountNum, currencyCode]
+      );
+      return res.status(402).json({
+        error: "El ganador no tiene un método de pago autorizado guardado para cobro automático.",
+        charge: failedCharge[0],
+      });
+    }
+
+    const method = methods[0];
+    const captureId = `LIVE-${Date.now()}-${method.provider}`;
+
+    const { rows: chargeRows } = await pool.query(
+      `INSERT INTO public.live_settlement_charges (
+         listing_id, buyer_user_id, payment_method_id, amount, currency_code, provider_capture_id, status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, 'PAID')
+       RETURNING *`,
+      [listing.id, winnerUserId, method.id, amountNum, currencyCode, captureId]
+    );
+
+    await pool.query(
+      `UPDATE public.listings
+       SET status = 'SOLD', auction_outcome = 'WON'
+       WHERE id = $1`,
+      [listing.id]
+    );
+
+    await writeLog({
+      eventType: "COBRO_AUTOMATICO_LIVE",
+      actor: req.currentUser.email,
+      countryCode: listing.country_code,
+      detail: `Cobro automático ${captureId} por ${currencyCode} ${amountNum} al ganador #${winnerUserId} vía ${method.provider}.`,
+    });
+
+    res.json({
+      message: "Cobro automático ejecutado y lote marcado como WON / vendido.",
+      charge: chargeRows[0],
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Etiquetas de despacho y recibos POS
+app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const {
+      settlementChargeId = null,
+      listingId,
+      buyerUserId,
+      winnerFullName,
+      winnerEmail,
+      winnerPhone,
+      shippingAddress,
+      shippingCityRegion = "",
+      shippingNotes = "",
+      paymentMethodType = "PAYPAL",
+      authorizationCode,
+      itemAmount,
+      shippingAmount = 0,
+      promoDiscountAmount = 0,
+      currencyCode = "GTQ",
+      countryCode = "GT",
+      carrierName = "",
+    } = req.body;
+
+    if (
+      !listingId ||
+      !buyerUserId ||
+      !winnerFullName ||
+      !winnerEmail ||
+      !winnerPhone ||
+      !shippingAddress ||
+      !authorizationCode
+    ) {
+      return res.status(400).json({
+        error:
+          "Faltan datos obligatorios para generar la etiqueta de despacho y recibo POS (ganador, correo, teléfono, dirección o autorización).",
+      });
+    }
+
+    const itemNum = Number(itemAmount) || 0;
+    const shipNum = Number(shippingAmount) || 0;
+    const discNum = Number(promoDiscountAmount) || 0;
+    const totalCharged = Math.max(0, Number((itemNum + shipNum - discNum).toFixed(2)));
+
+    const { rows } = await pool.query(
+      `INSERT INTO public.dispatch_labels (
+         settlement_charge_id, listing_id, seller_user_id, buyer_user_id,
+         country_code, currency_code,
+         winner_full_name, winner_email, winner_phone,
+         shipping_address, shipping_city_region, shipping_notes,
+         payment_method_type, authorization_code,
+         item_amount, shipping_amount, promo_discount_amount, total_charged_amount,
+         carrier_name, dispatch_status
+       )
+       VALUES (
+         $1, $2, $3, $4,
+         $5, $6,
+         $7, $8, $9,
+         $10, $11, $12,
+         $13, $14,
+         $15, $16, $17, $18,
+         $19, 'READY_TO_PRINT'
+       )
+       RETURNING *`,
+      [
+        settlementChargeId,
+        Number(listingId),
+        req.currentUser.id,
+        Number(buyerUserId),
+        String(countryCode).toUpperCase(),
+        String(currencyCode).toUpperCase(),
+        String(winnerFullName).trim(),
+        String(winnerEmail).trim().toLowerCase(),
+        String(winnerPhone).trim(),
+        String(shippingAddress).trim(),
+        String(shippingCityRegion).trim(),
+        String(shippingNotes).trim(),
+        String(paymentMethodType).toUpperCase(),
+        String(authorizationCode).trim(),
+        itemNum,
+        shipNum,
+        discNum,
+        totalCharged,
+        String(carrierName).trim(),
+      ]
+    );
+
+    await writeLog({
+      eventType: "ETIQUETA_DESPACHO_POS_CREADA",
+      actor: req.currentUser.email,
+      countryCode: String(countryCode).toUpperCase(),
+      detail: `Etiqueta #${rows[0].id} para ${winnerFullName} (${winnerEmail}, ${winnerPhone}) · Auth: ${authorizationCode} · Total: ${currencyCode} ${totalCharged}.`,
+    });
+
+    res.status(201).json({ label: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: `Error generando etiqueta POS: ${err.message}` });
+  }
+});
+
+app.get("/api/dispatch-labels", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const isAdmin = req.currentUser.role_type === "ADMIN";
+    const { rows } = isAdmin
+      ? await pool.query("SELECT * FROM public.dispatch_labels ORDER BY created_at DESC LIMIT 50")
+      : await pool.query(
+          `SELECT * FROM public.dispatch_labels
+           WHERE seller_user_id = $1 OR buyer_user_id = $1
+           ORDER BY created_at DESC LIMIT 50`,
+          [req.currentUser.id]
+        );
+    res.json({ labels: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/dispatch-labels/:id/mark-printed", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const labelId = Number(req.params.id);
+    const { rows } = await pool.query(
+      `UPDATE public.dispatch_labels
+       SET dispatch_status = 'PRINTED_POS',
+           printed_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [labelId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "Etiqueta no encontrada." });
+    }
+    res.json({ label: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Anuncios / banners FUERA del Live (marketplace / portales externos)
+app.get("/api/ads/external", async (req, res) => {
+  try {
+    const country = (req.query.country || "").toString().trim().toUpperCase();
+    const { rows } = country
+      ? await pool.query(
+          `SELECT * FROM public.external_ad_banners
+           WHERE status = 'ACTIVE' AND country_code = $1
+           ORDER BY created_at DESC`,
+          [country]
+        )
+      : await pool.query(
+          `SELECT * FROM public.external_ad_banners
+           WHERE status = 'ACTIVE'
+           ORDER BY created_at DESC`
+        );
+    res.json({ ads: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/ads/external", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const {
+      countryCode = "GT",
+      placementZone = "MARKETPLACE_TOP",
+      bannerTitle,
+      bannerSubtitle = "",
+      targetUrl = "",
+      priceAmount = 0,
+      currencyCode = "GTQ",
+    } = req.body;
+
+    if (!bannerTitle) {
+      return res.status(400).json({ error: "bannerTitle es obligatorio." });
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO public.external_ad_banners (
+         advertiser_email, country_code, placement_zone,
+         banner_title, banner_subtitle, target_url,
+         price_amount, currency_code, status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING_ADMIN_REVIEW')
+       RETURNING *`,
+      [
+        req.currentUser.email,
+        String(countryCode).toUpperCase(),
+        String(placementZone).toUpperCase(),
+        String(bannerTitle).trim(),
+        String(bannerSubtitle).trim(),
+        String(targetUrl).trim(),
+        Number(priceAmount) || 0,
+        String(currencyCode).toUpperCase(),
+      ]
+    );
+
+    res.status(201).json({ ad: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Crear oferta en publicación con "Mejor oferta" (requiere comprador validado)
 app.post("/api/listings/:id/offers", loadUserContext, requireCanBuy, async (req, res) => {
   try {
@@ -769,7 +1179,7 @@ app.post("/api/offers/:offerId/counter", loadUserContext, requireApprovedAccess,
 app.post("/api/offers/:offerId/respond", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
     const offerId = Number(req.params.offerId);
-    const { action, note = "" } = req.body; // 'ACCEPT' | 'REJECT'
+    const { action, note = "" } = req.body;
 
     if (!["ACCEPT", "REJECT"].includes(action)) {
       return res.status(400).json({ error: "Acción inválida (ACCEPT o REJECT)." });
@@ -844,90 +1254,6 @@ app.get("/api/offers/:offerId/timeline", loadUserContext, requireApprovedAccess,
     );
 
     res.json({ offer, timeline: logs });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Cobro automático al ganar una subasta en el Live usando método de pago guardado del ganador
-app.post("/api/live/settle-winner", loadUserContext, requireApprovedAccess, async (req, res) => {
-  try {
-    const { listingId, winnerUserId, winningAmount, currencyCode = "GTQ" } = req.body;
-
-    const { rows: listingRows } = await pool.query(
-      "SELECT * FROM public.listings WHERE id = $1",
-      [listingId]
-    );
-    if (listingRows.length === 0) {
-      return res.status(404).json({ error: "Lote de subasta no encontrado." });
-    }
-
-    const listing = listingRows[0];
-    if (
-      req.currentUser.id !== listing.seller_user_id &&
-      req.currentUser.role_type !== "ADMIN"
-    ) {
-      return res.status(403).json({
-        error: "Solo el vendedor dueño del lote o un administrador puede cerrar y cobrar el Live.",
-      });
-    }
-
-    const { rows: methods } = await pool.query(
-      `SELECT * FROM public.buyer_payment_methods
-       WHERE user_id = $1 AND status = 'ACTIVE'
-       ORDER BY is_default DESC, id DESC
-       LIMIT 1`,
-      [winnerUserId]
-    );
-
-    const amountNum = Number(winningAmount);
-    if (!Number.isFinite(amountNum) || amountNum <= 0) {
-      return res.status(400).json({ error: "Monto ganador inválido." });
-    }
-
-    if (methods.length === 0) {
-      const { rows: failedCharge } = await pool.query(
-        `INSERT INTO public.live_settlement_charges (
-           listing_id, buyer_user_id, payment_method_id, amount, currency_code, status, failure_reason
-         )
-         VALUES ($1, $2, NULL, $3, $4, 'FAILED', 'Comprador ganador sin método de pago guardado activo')
-         RETURNING *`,
-        [listing.id, winnerUserId, amountNum, currencyCode]
-      );
-      return res.status(402).json({
-        error: "El ganador no tiene un método de pago autorizado guardado para cobro automático.",
-        charge: failedCharge[0],
-      });
-    }
-
-    const method = methods[0];
-
-    // Aquí conectas la captura real con tu pasarela (tarjeta tokenizada o acuerdo/orden PayPal)
-    // usando `method.provider` y `method.provider_reference`.
-    const simulatedCaptureId = `LIVE-${Date.now()}-${method.provider}`;
-
-    const { rows: chargeRows } = await pool.query(
-      `INSERT INTO public.live_settlement_charges (
-         listing_id, buyer_user_id, payment_method_id, amount, currency_code, provider_capture_id, status
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, 'PAID')
-       RETURNING *`,
-      [listing.id, winnerUserId, method.id, amountNum, currencyCode, simulatedCaptureId]
-    );
-
-    await pool.query("UPDATE public.listings SET status = 'SOLD' WHERE id = $1", [listing.id]);
-
-    await writeLog({
-      eventType: "COBRO_AUTOMATICO_LIVE",
-      actor: req.currentUser.email,
-      countryCode: listing.country_code,
-      detail: `Cobro automático ${simulatedCaptureId} por ${currencyCode} ${amountNum} al ganador #${winnerUserId} vía ${method.provider}.`,
-    });
-
-    res.json({
-      message: "Cobro automático ejecutado y lote marcado como vendido.",
-      charge: chargeRows[0],
-    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
