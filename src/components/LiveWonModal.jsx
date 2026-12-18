@@ -1,22 +1,32 @@
 import React, { useEffect } from "react";
-import { Trophy, X, Printer } from "lucide-react";
+import { Trophy, X, Printer, PackageCheck } from "lucide-react";
 
 export default function LiveWonModal({
   open,
   onClose,
   item,
   winnerLabel = "Ganador confirmado",
+  captureId = "",
   formattedAmount = "",
   formattedShipping = "",
   onPrintReceipt,
+  onGoToPurchases,
 }) {
   useEffect(() => {
     if (!open) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
     function handleKeyDown(e) {
       if (e.key === "Escape") onClose?.();
     }
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, [open, onClose]);
 
   if (!open || !item) return null;
@@ -32,7 +42,7 @@ export default function LiveWonModal({
       style={{
         position: "fixed",
         inset: 0,
-        background: "rgba(15, 23, 42, 0.72)",
+        background: "rgba(15, 23, 42, 0.74)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -43,7 +53,7 @@ export default function LiveWonModal({
       <div
         className="sl-panel sl-stack"
         style={{
-          maxWidth: 420,
+          maxWidth: 440,
           width: "100%",
           background: "#111827",
           color: "#ffffff",
@@ -91,10 +101,9 @@ export default function LiveWonModal({
         </div>
 
         <div style={{ textAlign: "center" }}>
-          <h2 style={{ margin: 0, fontSize: 24, fontWeight: 900 }}>You won!</h2>
+          <h2 style={{ margin: 0, fontSize: 24, fontWeight: 900 }}>¡Subasta ganada!</h2>
           <p style={{ margin: "6px 0 0", fontSize: 13, color: "#cbd5e1" }}>
-            We&apos;re processing your payment now. · Ganador:{" "}
-            <strong>{winnerLabel}</strong>
+            Cobro en proceso · Ganador: <strong>{winnerLabel}</strong>
           </p>
         </div>
 
@@ -114,32 +123,51 @@ export default function LiveWonModal({
           <div>
             <strong>Producto:</strong> {item.title}
           </div>
+          {captureId && (
+            <div style={{ color: "#93c5fd", marginTop: 4 }}>
+              <strong>Captura:</strong> <code>{captureId}</code>
+            </div>
+          )}
           {item.materialOrSpec && (
             <div style={{ color: "#cbd5e1", marginTop: 2 }}>{item.materialOrSpec}</div>
           )}
           <div style={{ marginTop: 6, color: "#34d399", fontWeight: 800 }}>
             Ganado por: {formattedAmount || "Monto confirmado"}
-            {formattedShipping ? ` + Shipping (${formattedShipping})` : ""}
+            {formattedShipping ? ` + Envío (${formattedShipping})` : ""}
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {onPrintReceipt && (
             <button
               type="button"
               onClick={onPrintReceipt}
               className="sl-btn sl-btn-primary"
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 140 }}
             >
               <Printer size={14} />
               Recibo / Etiqueta POS
+            </button>
+          )}
+          {onGoToPurchases && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose?.();
+                onGoToPurchases();
+              }}
+              className="sl-btn sl-btn-accent"
+              style={{ flex: 1, minWidth: 140 }}
+            >
+              <PackageCheck size={14} />
+              Ver tracking
             </button>
           )}
           <button
             type="button"
             onClick={onClose}
             className="sl-btn sl-btn-ghost-white"
-            style={{ flex: 1 }}
+            style={{ width: "100%" }}
           >
             Listo
           </button>
