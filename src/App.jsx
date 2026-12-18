@@ -16,7 +16,7 @@ import {
   Building2,
   Sparkles,
   Crown,
-  MessageSquareDollar,
+  MessageSquare,
   History,
   Lock,
 } from "lucide-react";
@@ -1014,7 +1014,7 @@ export default function App() {
     { id: "marketplace", label: "Marketplace", icon: null },
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
-    { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquareDollar },
+    { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
     { id: "rentals", label: "Alquiler y Casas", icon: Building2 },
     { id: "publish", label: "Publicar", icon: PlusCircle },
     { id: "carriers", label: "Transporte", icon: Truck },
@@ -1279,7 +1279,7 @@ export default function App() {
                       onClick={() => setView("offers")}
                       className="sl-btn sl-btn-light"
                     >
-                      <MessageSquareDollar size={15} />
+                      <MessageSquare size={15} />
                       Ofertas y Bitácora
                     </button>
                     <button
