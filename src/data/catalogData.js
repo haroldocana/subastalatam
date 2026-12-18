@@ -473,12 +473,35 @@ export const CATEGORIES = [
   "Electrónica",
 ];
 
+export const FORMAT_FILTERS = [
+  { value: "ALL", label: "Modalidad: Todas" },
+  { value: "Subasta / Live", label: "Subasta / Live" },
+  { value: "Venta directa", label: "Compra directa / PayPal" },
+  { value: "Mejor oferta", label: "Mejor oferta" },
+  { value: "Compra directa y Mejor oferta", label: "Compra directa y Mejor oferta" },
+  { value: "Alquiler", label: "Alquiler" },
+];
+
+export const CONDITION_FILTERS = [
+  { value: "ALL", label: "Condición: Todas" },
+  { value: "Nuevo", label: "Nuevo" },
+  { value: "Usado", label: "Usado / Pre-propiedad" },
+  { value: "Disponible", label: "Disponible / Servicio" },
+];
+
 export const INITIAL_LISTINGS = [
   {
     id: "pub-1",
+    dbId: 1,
+    itemCode: "SL-LIVE-101",
     title: "SUV Compacta 2022 Automática — Subasta o Compra Directa",
     category: "Vehículos",
     mode: "Subasta / Live",
+    listingFormat: "AUCTION",
+    allowsBestOffer: true,
+    startingBidUsd: 9500,
+    promoLabel: "Envío asegurado disponible",
+    auctionOutcome: "OPEN",
     condition: "Pre-propiedad - Excelente",
     brand: "Latam Motors",
     materialOrSpec: "Motor 1.8L · Automática · 34,000 km",
@@ -493,9 +516,16 @@ export const INITIAL_LISTINGS = [
   },
   {
     id: "pub-2",
+    dbId: 2,
+    itemCode: "SL-LIVE-102",
     title: "Chaqueta y Tenis Urbanos Edición Limitada — Conjunto Moda",
     category: "Ropa y Moda",
-    mode: "Subasta / Live",
+    mode: "Compra directa y Mejor oferta",
+    listingFormat: "BUY_IT_NOW_AND_OFFER",
+    allowsBestOffer: true,
+    startingBidUsd: 95,
+    promoLabel: "Acepta contraofertas",
+    auctionOutcome: "OPEN",
     condition: "Nuevo con etiquetas",
     brand: "Urban Atelier",
     materialOrSpec: "Algodón premium y cuero · Talla M / 42",
@@ -510,9 +540,16 @@ export const INITIAL_LISTINGS = [
   },
   {
     id: "pub-3",
+    dbId: 3,
+    itemCode: "SL-RNT-203",
     title: "Alquiler de Vehículo Sedán / SUV por Día — Seguro Incluido",
     category: "Alquiler de Vehículos",
     mode: "Alquiler",
+    listingFormat: "RENTAL",
+    allowsBestOffer: false,
+    startingBidUsd: 48,
+    promoLabel: "Reserva inmediata",
+    auctionOutcome: "OPEN",
     condition: "Disponible para reserva",
     brand: "Latam Rent-a-Car",
     materialOrSpec: "Aire acondicionado · Kilometraje flexible",
@@ -529,9 +566,16 @@ export const INITIAL_LISTINGS = [
   },
   {
     id: "pub-4",
+    dbId: 4,
+    itemCode: "SL-CS-304",
     title: "Casa de Playa Frente al Mar con Piscina y Terraza",
     category: "Casas de Playa",
     mode: "Alquiler",
+    listingFormat: "RENTAL",
+    allowsBestOffer: true,
+    startingBidUsd: 195,
+    promoLabel: "Estadía verificada",
+    auctionOutcome: "OPEN",
     condition: "Lista para estadía",
     brand: "Costas Latam",
     materialOrSpec: "3 habitaciones · 3 baños · Capacidad 8 huéspedes",
@@ -548,9 +592,16 @@ export const INITIAL_LISTINGS = [
   },
   {
     id: "pub-5",
+    dbId: 5,
+    itemCode: "SL-HM-405",
     title: "Casa Residencial Moderna de 2 Niveles con Jardín y Cochera",
     category: "Venta de Casas",
-    mode: "Venta directa",
+    mode: "Mejor oferta",
+    listingFormat: "BEST_OFFER",
+    allowsBestOffer: true,
+    startingBidUsd: 135000,
+    promoLabel: "Negociación directa",
+    auctionOutcome: "OPEN",
     condition: "Escritura lista para traspaso",
     brand: "Hábitat Latam",
     materialOrSpec: "240 m² construcción · 3 habitaciones · 2.5 baños",
@@ -565,9 +616,16 @@ export const INITIAL_LISTINGS = [
   },
   {
     id: "pub-6",
+    dbId: 6,
+    itemCode: "SL-SRV-506",
     title: "Servicio Profesional de Logística, Empaque y Entrega Exprés",
     category: "Servicios",
     mode: "Venta directa",
+    listingFormat: "BUY_IT_NOW",
+    allowsBestOffer: false,
+    startingBidUsd: 35,
+    promoLabel: "Courier verificado",
+    auctionOutcome: "OPEN",
     condition: "Servicio verificado",
     brand: "DespachoLatam",
     materialOrSpec: "Recolección puerta a puerta · Rastreo en línea",
@@ -639,13 +697,20 @@ export const PLATFORM_POLICIES = [
   },
 ];
 
-export function formatCountryMoney(usdAmount, country) {
-  const safeAmount = Number.isFinite(usdAmount) ? usdAmount : 0;
-  const raw = safeAmount * country.rate;
-  const noDecimals = ["COP", "ARS", "CLP", "PYG"].includes(country.currency);
+export function formatLocalAmount(amount, country) {
+  const safeAmount = Number.isFinite(Number(amount)) ? Number(amount) : 0;
+  const currency = country?.currency || "GTQ";
+  const symbol = country?.symbol || "Q";
+  const noDecimals = ["COP", "ARS", "CLP", "PYG"].includes(currency);
   const formatted = new Intl.NumberFormat("es-419", {
     minimumFractionDigits: noDecimals ? 0 : 2,
     maximumFractionDigits: noDecimals ? 0 : 2,
-  }).format(raw);
-  return `${country.symbol} ${formatted} ${country.currency}`;
+  }).format(safeAmount);
+  return `${symbol} ${formatted} ${currency}`;
+}
+
+export function formatCountryMoney(usdAmount, country) {
+  const safeUsd = Number.isFinite(Number(usdAmount)) ? Number(usdAmount) : 0;
+  const rate = Number.isFinite(Number(country?.rate)) ? Number(country.rate) : 1;
+  return formatLocalAmount(safeUsd * rate, country);
 }
