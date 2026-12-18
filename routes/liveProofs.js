@@ -17,11 +17,17 @@ const upload = multer({
   limits: { fileSize: 150 * 1024 * 1024 }, // 150 MB máx por clip
 });
 
-// Si tu proyecto ya exporta un pool/db propio, reemplaza esto por tu importación.
+const ALLOWED_MIME_TYPES = new Set([
+  "video/webm",
+  "video/mp4",
+  "video/quicktime",
+]);
+
 const { Pool } = pg;
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL?.includes("supabase")
+  ssl: process.env.DATABASE_URL?.includes("supabase") ||
+    process.env.DATABASE_URL?.includes("render.com")
     ? { rejectUnauthorized: false }
     : undefined,
 });
@@ -49,6 +55,16 @@ function getClientIp(req) {
   return req.socket?.remoteAddress || null;
 }
 
+function canAccessProof(user, listing) {
+  if (!user || !listing) return false;
+  if (user.role_type === "ADMIN") return true;
+  const uid = Number(user.id);
+  return (
+    Number(listing.seller_user_id) === uid ||
+    Number(listing.winner_user_id) === uid
+  );
+}
+
 // 1. Subir clip ganador + SHA-256 + metadata
 router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
   const client = await pool.connect();
@@ -60,9 +76,28 @@ router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
         .json({ error: "Falta el archivo de video (campo clip)." });
     }
 
+    if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
+      return res
+        .status(415)
+        .json({ error: "Formato de video no permitido (usa webm, mp4 o mov)." });
+    }
+
     const listingId = Number(req.body.listingId);
     if (!Number.isInteger(listingId) || listingId <= 0) {
       return res.status(400).json({ error: "listingId inválido." });
+    }
+
+    const { rows: listingRows } = await client.query(
+      "SELECT id, seller_user_id, winner_user_id FROM public.listings WHERE id = $1",
+      [listingId]
+    );
+    if (listingRows.length === 0) {
+      return res.status(404).json({ error: "La subasta (listing) no existe." });
+    }
+    if (!canAccessProof(req.currentUser, listingRows[0])) {
+      return res
+        .status(403)
+        .json({ error: "No autorizado para subir prueba de este lote." });
     }
 
     const {
@@ -83,7 +118,11 @@ router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
       clientSha256.trim().toLowerCase() !== serverSha256;
 
     const bucket = process.env.WASABI_BUCKET || "subastalatam-live-vods";
-    const ext = file.mimetype?.includes("mp4") ? "mp4" : "webm";
+    const ext = file.mimetype?.includes("mp4")
+      ? "mp4"
+      : file.mimetype?.includes("quicktime")
+      ? "mov"
+      : "webm";
     const key = `live-proofs/${listingId}/${Date.now()}-${serverSha256.slice(0, 12)}.${ext}`;
 
     await s3.send(
@@ -91,7 +130,7 @@ router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
         Bucket: bucket,
         Key: key,
         Body: file.buffer,
-        ContentType: file.mimetype || "video/webm",
+        ContentType: file.mimetype,
         Metadata: {
           "listing-id": String(listingId),
           "winner-id": String(winnerId || ""),
@@ -131,7 +170,7 @@ router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
         offsetSec,
         serverSha256,
         file.size,
-        file.mimetype || "video/webm",
+        file.mimetype,
         winnerId || null,
         winningBidAmount ? Number(winningBidAmount) : null,
         currency,
@@ -184,7 +223,9 @@ router.get("/api/live/proof-clip/:listingId/url", async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT
-         p.listing_id,
+         l.id AS listing_id,
+         l.seller_user_id,
+         l.winner_user_id,
          COALESCE(p.bucket, l.won_recording_bucket) AS bucket,
          COALESCE(p.object_key, l.won_recording_key) AS object_key,
          COALESCE(p.won_offset_seconds, l.won_offset_seconds, 0) AS won_offset_seconds,
@@ -204,7 +245,17 @@ router.get("/api/live/proof-clip/:listingId/url", async (req, res) => {
     );
 
     const proof = rows[0];
-    if (!proof || !proof.bucket || !proof.object_key) {
+    if (!proof) {
+      return res.status(404).json({ error: "La subasta (listing) no existe." });
+    }
+
+    if (!canAccessProof(req.currentUser, proof)) {
+      return res
+        .status(403)
+        .json({ error: "No autorizado para ver esta prueba." });
+    }
+
+    if (!proof.bucket || !proof.object_key) {
       return res
         .status(404)
         .json({ error: "No existe prueba de video para esta subasta." });
