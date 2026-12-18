@@ -12,6 +12,9 @@ const PAYPAL_API_BASE =
     ? "https://api-m.paypal.com"
     : "https://api-m.sandbox.paypal.com";
 
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL?.includes("render.com")
@@ -191,6 +194,196 @@ async function hasActiveSubscriptionForRole(userId, roleType) {
   );
   return rows.length > 0;
 }
+
+// ==========================================
+// MÓDULO DE IA (GEMINI + RESPALDO HEURÍSTICO)
+// ==========================================
+function buildHeuristicAiResult(task, payload = {}) {
+  const currency = String(payload.currencyCode || "GTQ").toUpperCase();
+  const countryCode = String(payload.countryCode || "GT").toUpperCase();
+
+  if (task === "LISTING_DRAFT") {
+    const rawTitle = String(payload.title || "Lote SubastaLatam").trim();
+    const spec = String(payload.spec || "").trim();
+    const price = Number(payload.price) || 0;
+    const suggestedMinOffer = price > 0 ? Number((price * 0.85).toFixed(2)) : null;
+
+    return {
+      source: "heuristic",
+      suggestedTitle: rawTitle,
+      suggestedCategory: payload.category || "Ropa y Moda",
+      suggestedCondition: payload.condition || "Nuevo con etiquetas",
+      suggestedSpec:
+        spec || `Verificado para ${countryCode} (${currency}) · Pago con PayPal`,
+      suggestedMinOffer,
+      shippingTip:
+        "Incluye costo de shipping claro y código de lote para agilizar el despacho POS.",
+    };
+  }
+
+  if (task === "OFFER_COUNTER") {
+    const currentAmount = Number(payload.currentAmount) || 0;
+    const basePrice = Number(payload.basePrice) || currentAmount;
+    const midpoint =
+      currentAmount > 0 && basePrice > 0
+        ? Number(((currentAmount + basePrice) / 2).toFixed(2))
+        : Number((currentAmount * 1.08).toFixed(2));
+
+    return {
+      source: "heuristic",
+      suggestedCounterAmount: midpoint || 0,
+      summary: `Oferta actual: ${currency} ${currentAmount}. Contraoferta sugerida: ${currency} ${midpoint || 0}.`,
+      negotiationTip:
+        "Confirma si el envío courier está incluido antes de aceptar o cerrar la negociación.",
+    };
+  }
+
+  if (task === "FRAUD_REVIEW") {
+    const app = payload.application || {};
+    const flags = Array.isArray(app.fraud_flags) ? app.fraud_flags : [];
+    const mismatch =
+      app.detected_country_code &&
+      app.declared_country_code &&
+      app.detected_country_code !== app.declared_country_code;
+
+    const riskLevel =
+      Number(app.fraud_risk_score || 0) >= 60 || mismatch ? "ALTO" : "MODERADO";
+
+    return {
+      source: "heuristic",
+      advisoryOnly: true,
+      riskLevel,
+      summary: `Expediente ${app.email || "sin correo"} (${app.role_type || "ROL"}) · Riesgo ${app.fraud_risk_score ?? 0} · ${
+        mismatch
+          ? `Diferencia de país (${app.declared_country_code} vs ${app.detected_country_code}).`
+          : "País coherente."
+      }`,
+      flags,
+      recommendation:
+        "La aprobación o rechazo final corresponde exclusivamente al administrador del sistema.",
+    };
+  }
+
+  const subject = String(payload.subject || "").toLowerCase();
+  const body = String(payload.message || "").toLowerCase();
+  const combined = `${subject} ${body}`;
+
+  let category = "GENERAL";
+  let priority = "MEDIA";
+  if (combined.includes("paypal") || combined.includes("cobro") || combined.includes("pago")) {
+    category = "PAGOS_PAYPAL";
+    priority = "ALTA";
+  } else if (
+    combined.includes("envío") ||
+    combined.includes("envio") ||
+    combined.includes("courier") ||
+    combined.includes("despacho")
+  ) {
+    category = "LOGISTICA_DESPACHO";
+    priority = "MEDIA";
+  } else if (
+    combined.includes("fraude") ||
+    combined.includes("bloqueado") ||
+    combined.includes("cuenta")
+  ) {
+    category = "VALIDACION_ACCESO";
+    priority = "ALTA";
+  }
+
+  return {
+    source: "heuristic",
+    category,
+    priority,
+    draftReply: `Recibimos tu ticket sobre "${payload.subject || "consulta"}" en ${countryCode}. Nuestro equipo está revisando la referencia ${payload.referenceCode || "indicada"} y te responderá a la brevedad.`,
+  };
+}
+
+async function callGeminiJson(task, payload) {
+  if (!GEMINI_API_KEY) return null;
+
+  const prompt = [
+    "Eres un copiloto operativo para SubastaLatam. Responde ÚNICAMENTE con un objeto JSON válido, sin markdown ni texto extra.",
+    `Tarea: ${task}`,
+    `Contexto: ${JSON.stringify(payload)}`,
+  ].join("\n");
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      GEMINI_MODEL
+    )}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json" },
+      }),
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) return null;
+
+    const parsed = JSON.parse(text);
+    return { source: "gemini", ...parsed };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const { task, payload = {} } = req.body || {};
+    const allowedTasks = ["LISTING_DRAFT", "OFFER_COUNTER", "FRAUD_REVIEW", "SUPPORT_TRIAGE"];
+
+    if (!allowedTasks.includes(task)) {
+      return res.status(400).json({
+        error: `Tarea IA no soportada. Usa una de: ${allowedTasks.join(", ")}.`,
+      });
+    }
+
+    if (task === "FRAUD_REVIEW") {
+      const adminEmails = (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean);
+      const isAdmin =
+        req.currentUser?.role_type === "ADMIN" ||
+        adminEmails.includes((req.currentUser?.email || "").toLowerCase());
+      if (!isAdmin) {
+        return res.status(403).json({
+          error: "El resumen antifraude con IA está restringido al administrador.",
+        });
+      }
+    }
+
+    const geminiResult = await callGeminiJson(task, payload);
+    const result = geminiResult || buildHeuristicAiResult(task, payload);
+
+    if (task === "FRAUD_REVIEW") {
+      result.advisoryOnly = true;
+    }
+
+    await writeLog({
+      eventType: `IA_${task}`,
+      actor: req.currentUser.email,
+      countryCode: String(payload.countryCode || req.currentUser.country_code || "GT").toUpperCase(),
+      detail: `Asistencia IA (${result.source}) ejecutada para ${task}.`,
+    });
+
+    res.json({ task, result });
+  } catch (err) {
+    res.status(500).json({ error: `Error en asistencia IA: ${err.message}` });
+  }
+});
 
 app.get("/health", async (_req, res) => {
   try {
@@ -610,7 +803,7 @@ app.get("/api/listings", async (req, res) => {
   }
 });
 
-// Configurar parámetros de subasta en vivo para un producto (código, mínimo de comienzo, categoría, descripción, shipping)
+// Configurar parámetros de subasta en vivo para un producto
 app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
     const listingId = Number(req.params.id);
