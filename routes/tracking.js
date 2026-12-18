@@ -54,6 +54,13 @@ function verifyCarrierSignature(rawBody, signatureHeader, secret) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function parseCoordinate(value, min, max) {
+  if (value === null || value === undefined || value === "") return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < min || num > max) return null;
+  return num;
+}
+
 // Webhook en tiempo real para transportistas (estilo eBay)
 router.post("/api/webhooks/tracking", async (req, res) => {
   const client = await pool.connect();
@@ -108,14 +115,23 @@ router.post("/api/webhooks/tracking", async (req, res) => {
     }
 
     const cleanTracking = String(trackingNumber || "").trim();
-    const { rows: labelRows } = dispatchLabelId
-      ? await client.query("SELECT * FROM public.dispatch_labels WHERE id = $1", [
-          Number(dispatchLabelId),
-        ])
-      : await client.query(
-          "SELECT * FROM public.dispatch_labels WHERE tracking_number = $1 LIMIT 1",
-          [cleanTracking]
-        );
+    const numericLabelId = Number(dispatchLabelId);
+
+    if (dispatchLabelId !== undefined && dispatchLabelId !== null && dispatchLabelId !== "") {
+      if (!Number.isInteger(numericLabelId) || numericLabelId <= 0) {
+        return res.status(400).json({ error: "dispatchLabelId inválido." });
+      }
+    }
+
+    const { rows: labelRows } =
+      Number.isInteger(numericLabelId) && numericLabelId > 0
+        ? await client.query("SELECT * FROM public.dispatch_labels WHERE id = $1", [
+            numericLabelId,
+          ])
+        : await client.query(
+            "SELECT * FROM public.dispatch_labels WHERE tracking_number = $1 LIMIT 1",
+            [cleanTracking]
+          );
 
     if (labelRows.length === 0) {
       return res
@@ -129,6 +145,15 @@ router.post("/api/webhooks/tracking", async (req, res) => {
     if (Number.isNaN(eventTime.getTime())) {
       return res.status(400).json({ error: "occurredAtUtc inválido." });
     }
+
+    const cleanLat = parseCoordinate(latitude, -90, 90);
+    const cleanLng = parseCoordinate(longitude, -180, 180);
+    const cleanLocation = String(locationText || "").trim() || null;
+    const cleanCountry = String(
+      countryCode || label.country_code || carrier.country_code || "GT"
+    )
+      .trim()
+      .toUpperCase();
 
     await client.query("BEGIN");
 
@@ -145,13 +170,11 @@ router.post("/api/webhooks/tracking", async (req, res) => {
         carrier.id,
         finalTracking,
         cleanEvent,
-        String(locationText).trim() || null,
-        String(
-          countryCode || label.country_code || carrier.country_code || "GT"
-        ).toUpperCase(),
-        latitude !== null && latitude !== "" ? Number(latitude) : null,
-        longitude !== null && longitude !== "" ? Number(longitude) : null,
-        String(note).trim() || null,
+        cleanLocation,
+        cleanCountry,
+        cleanLat,
+        cleanLng,
+        String(note || "").trim() || null,
         JSON.stringify(req.body || {}),
         eventTime.toISOString(),
       ]
@@ -165,14 +188,16 @@ router.post("/api/webhooks/tracking", async (req, res) => {
        SET tracking_number = $1,
            tracking_status = $2,
            dispatch_status = $3,
-           last_tracking_location = COALESCE($4, last_tracking_location),
-           last_tracking_at = $5
-       WHERE id = $6`,
+           carrier_name = COALESCE(carrier_name, $4),
+           last_tracking_location = COALESCE($5, last_tracking_location),
+           last_tracking_at = $6
+       WHERE id = $7`,
       [
         finalTracking,
         cleanEvent,
         nextDispatchStatus,
-        String(locationText).trim() || null,
+        carrier.carrier_name,
+        cleanLocation,
         eventTime.toISOString(),
         label.id,
       ]
@@ -191,8 +216,8 @@ router.post("/api/webhooks/tracking", async (req, res) => {
       [
         `TRACKING_${cleanEvent}`,
         carrier.carrier_name,
-        label.country_code || "GT",
-        `Guía ${finalTracking} (etiqueta #${label.id}) -> ${cleanEvent} en ${locationText || "sin ubicación"}.`,
+        cleanCountry,
+        `Guía ${finalTracking} (etiqueta #${label.id}) -> ${cleanEvent} en ${cleanLocation || "sin ubicación"}.`,
       ]
     );
 
@@ -227,10 +252,13 @@ router.get("/api/tracking/:trackingNumber", async (req, res) => {
     }
 
     const { rows: labelRows } = await pool.query(
-      `SELECT id, listing_id, carrier_name, country_code, tracking_number,
-              tracking_status, dispatch_status, last_tracking_location, last_tracking_at
-       FROM public.dispatch_labels
-       WHERE tracking_number = $1
+      `SELECT dl.id, dl.listing_id, dl.winner_user_id, l.seller_user_id,
+              dl.carrier_name, dl.country_code, dl.tracking_number,
+              dl.tracking_status, dl.dispatch_status,
+              dl.last_tracking_location, dl.last_tracking_at
+       FROM public.dispatch_labels dl
+       LEFT JOIN public.listings l ON l.id = dl.listing_id
+       WHERE dl.tracking_number = $1
        LIMIT 1`,
       [trackingNumber]
     );
@@ -239,17 +267,33 @@ router.get("/api/tracking/:trackingNumber", async (req, res) => {
       return res.status(404).json({ error: "Guía no encontrada." });
     }
 
+    const shipment = labelRows[0];
+
+    if (req.currentUser && req.currentUser.role_type !== "ADMIN") {
+      const uid = Number(req.currentUser.id);
+      const isParticipant =
+        Number(shipment.winner_user_id) === uid ||
+        Number(shipment.seller_user_id) === uid;
+      if (!isParticipant) {
+        return res
+          .status(403)
+          .json({ error: "No autorizado para consultar esta guía." });
+      }
+    }
+
     const { rows: events } = await pool.query(
       `SELECT id, event_code, location_text, country_code, latitude, longitude, note, occurred_at_utc
        FROM public.shipment_tracking_events
        WHERE dispatch_label_id = $1
        ORDER BY occurred_at_utc DESC, id DESC`,
-      [labelRows[0].id]
+      [shipment.id]
     );
+
+    const { winner_user_id: _w, seller_user_id: _s, ...publicShipment } = shipment;
 
     return res.json({
       ok: true,
-      shipment: labelRows[0],
+      shipment: publicShipment,
       events,
     });
   } catch (err) {
