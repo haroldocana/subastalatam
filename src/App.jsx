@@ -19,6 +19,7 @@ import {
   MessageSquare,
   History,
   Lock,
+  PackageCheck,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -32,6 +33,8 @@ import RentalAndRealEstate from "./components/RentalAndRealEstate";
 import CarrierRegistration from "./components/CarrierRegistration";
 import SupportAndLogs from "./components/SupportAndLogs";
 import LiveWonModal from "./components/LiveWonModal";
+import AdminTrackingConsole from "./components/AdminTrackingConsole";
+import BuyerPurchasesTracking from "./components/BuyerPurchasesTracking";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
@@ -1134,6 +1137,7 @@ export default function App() {
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
     { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
+    { id: "purchases", label: "Mis compras", icon: PackageCheck },
     { id: "rentals", label: "Alquiler y Casas", icon: Building2 },
     { id: "publish", label: "Publicar", icon: PlusCircle },
     { id: "carriers", label: "Transporte", icon: Truck },
@@ -1950,6 +1954,10 @@ export default function App() {
             </div>
           )}
 
+          {view === "purchases" && (
+            <BuyerPurchasesTracking currentUser={currentUser} />
+          )}
+
           {view === "live" && (
             <div className="sl-grid-3" style={{ gap: 20 }}>
               <div className="sl-panel sl-stack" style={{ gap: 12, height: "fit-content" }}>
@@ -2662,6 +2670,15 @@ export default function App() {
                 </div>
               </div>
 
+              <AdminTrackingConsole
+                currentUser={
+                  currentUser || {
+                    email: DEFAULT_ADMIN_EMAIL,
+                    role_type: "ADMIN",
+                  }
+                }
+              />
+
               {adminFeedback && (
                 <div
                   className="sl-panel"
@@ -3116,6 +3133,7 @@ export default function App() {
           </div>
           <div className="sl-footer-links">
             <button onClick={() => setView("subscriptions")}>Suscripciones</button>
+            <button onClick={() => setView("purchases")}>Mis compras</button>
             <button onClick={() => setView("carriers")}>Registro de Couriers</button>
             <button onClick={() => setView("support")}>Soporte y Bitácoras</button>
             <button onClick={() => setView("admin")}>Administración</button>
