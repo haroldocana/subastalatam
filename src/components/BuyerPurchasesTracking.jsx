@@ -27,7 +27,9 @@ export default function BuyerPurchasesTracking({ currentUser }) {
         headers: buildUserHeaders(currentUser),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "No se pudieron cargar tus compras.");
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudieron cargar tus compras.");
+      }
       setLabels(data.labels || []);
     } catch (err) {
       setErrorMsg(err.message);
@@ -53,13 +55,18 @@ export default function BuyerPurchasesTracking({ currentUser }) {
       });
 
       if (!res.ok && label.tracking_number) {
-        res = await fetch(`${API_BASE}/api/dispatch-labels/${label.id}/tracking`, {
-          headers: buildUserHeaders(currentUser),
-        });
+        res = await fetch(
+          `${API_BASE}/api/dispatch-labels/${label.id}/tracking`,
+          {
+            headers: buildUserHeaders(currentUser),
+          }
+        );
       }
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "No se pudo consultar tracking.");
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo consultar tracking.");
+      }
       setTimelines((prev) => ({ ...prev, [label.id]: data }));
     } catch (err) {
       setErrorMsg(err.message);
@@ -72,11 +79,16 @@ export default function BuyerPurchasesTracking({ currentUser }) {
     setErrorMsg("");
     setBusyKey(`proof-${listingId}`);
     try {
-      const res = await fetch(`${API_BASE}/api/live/proof-clip/${listingId}/url`, {
-        headers: buildUserHeaders(currentUser),
-      });
+      const res = await fetch(
+        `${API_BASE}/api/live/proof-clip/${listingId}/url`,
+        {
+          headers: buildUserHeaders(currentUser),
+        }
+      );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Sin prueba de video disponible.");
+      if (!res.ok) {
+        throw new Error(data.error || "Sin prueba de video disponible.");
+      }
       setProofInfo((prev) => ({ ...prev, [listingId]: data }));
     } catch (err) {
       setErrorMsg(err.message);
@@ -89,11 +101,16 @@ export default function BuyerPurchasesTracking({ currentUser }) {
     setErrorMsg("");
     setBusyKey(`cert-${listingId}`);
     try {
-      const res = await fetch(`${API_BASE}/api/live/proof-clip/${listingId}/certificate`, {
-        headers: buildUserHeaders(currentUser),
-      });
+      const res = await fetch(
+        `${API_BASE}/api/live/proof-clip/${listingId}/certificate`,
+        {
+          headers: buildUserHeaders(currentUser),
+        }
+      );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "No se pudo descargar el certificado.");
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo descargar el certificado.");
+      }
 
       setCertificates((prev) => ({ ...prev, [listingId]: data }));
 
@@ -117,7 +134,15 @@ export default function BuyerPurchasesTracking({ currentUser }) {
 
   return (
     <div className="sl-panel sl-stack" style={{ gap: 14 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
         <h2 style={{ margin: 0 }}>Mis compras y seguimiento en tiempo real</h2>
         <button
           type="button"
@@ -131,21 +156,27 @@ export default function BuyerPurchasesTracking({ currentUser }) {
 
       {!currentUser?.email && !currentUser?.id && (
         <p className="sl-card-desc">
-          Inicia sesión o completa tu registro en <strong>Registro / SSO</strong> para consultar tus compras.
+          Inicia sesión o completa tu registro en <strong>Registro / SSO</strong>{" "}
+          para consultar tus compras.
         </p>
       )}
 
       {loading && <p className="sl-card-desc">Cargando compras...</p>}
-      {errorMsg && <p style={{ color: "#b91c1c", fontWeight: 700 }}>{errorMsg}</p>}
-
-      {labels.length === 0 && !loading && (currentUser?.email || currentUser?.id) && (
-        <p className="sl-card-desc">Aún no tienes despachos registrados.</p>
+      {errorMsg && (
+        <p style={{ color: "#b91c1c", fontWeight: 700 }}>{errorMsg}</p>
       )}
+
+      {labels.length === 0 &&
+        !loading &&
+        (currentUser?.email || currentUser?.id) && (
+          <p className="sl-card-desc">Aún no tienes despachos registrados.</p>
+        )}
 
       {labels.map((lbl) => {
         const tl = timelines[lbl.id];
         const proof = proofInfo[lbl.listing_id];
         const cert = certificates[lbl.listing_id];
+        const videoSrc = proof?.playbackUrl || proof?.url || proof?.signedUrl;
         const isTracking = busyKey === `track-${lbl.id}`;
         const isLoadingProof = busyKey === `proof-${lbl.listing_id}`;
         const isLoadingCert = busyKey === `cert-${lbl.listing_id}`;
@@ -160,27 +191,47 @@ export default function BuyerPurchasesTracking({ currentUser }) {
               background: "var(--surface-soft)",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
               <div>
                 <strong>{lbl.listing_title || `Lote #${lbl.listing_id}`}</strong>
                 <div className="sl-card-desc" style={{ marginTop: 4 }}>
-                  Estado: <strong>{lbl.tracking_status || lbl.dispatch_status}</strong> · Guía:{" "}
-                  <code>{lbl.tracking_number || "Pendiente de asignar"}</code> · Courier:{" "}
-                  {lbl.carrier_name || "Por asignar"}
+                  Estado:{" "}
+                  <strong>{lbl.tracking_status || lbl.dispatch_status}</strong> ·
+                  Guía: <code>{lbl.tracking_number || "Pendiente de asignar"}</code>{" "}
+                  · Courier: {lbl.carrier_name || "Por asignar"}
                 </div>
                 <div className="sl-card-desc">
-                  Última ubicación: {lbl.last_tracking_location || lbl.shipping_address}
+                  Última ubicación:{" "}
+                  {lbl.last_tracking_location || lbl.shipping_address}
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                }}
+              >
                 <button
                   type="button"
                   disabled={isTracking}
                   onClick={() => fetchTracking(lbl)}
                   className="sl-btn sl-btn-primary"
                 >
-                  {isTracking ? "Consultando..." : tl ? "Refrescar tracking" : "Ver tracking"}
+                  {isTracking
+                    ? "Consultando..."
+                    : tl
+                    ? "Refrescar tracking"
+                    : "Ver tracking"}
                 </button>
                 <button
                   type="button"
@@ -202,8 +253,20 @@ export default function BuyerPurchasesTracking({ currentUser }) {
             </div>
 
             {tl && (
-              <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div
+                style={{
+                  marginTop: 12,
+                  paddingTop: 10,
+                  borderTop: "1px solid var(--line)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
                   <strong style={{ fontSize: 12.5 }}>Historial de envío</strong>
                   <button
                     type="button"
@@ -227,7 +290,8 @@ export default function BuyerPurchasesTracking({ currentUser }) {
                   <ul style={{ marginTop: 8, paddingLeft: 18 }}>
                     {tl.events.map((ev) => (
                       <li key={ev.id} style={{ marginBottom: 4, fontSize: 12.5 }}>
-                        <strong>{ev.event_code}</strong> · {ev.location_text || "En tránsito"} (
+                        <strong>{ev.event_code}</strong> ·{" "}
+                        {ev.location_text || "En tránsito"} (
                         {new Date(ev.occurred_at_utc).toLocaleString()})
                         {ev.note ? ` · ${ev.note}` : ""}
                       </li>
@@ -237,19 +301,27 @@ export default function BuyerPurchasesTracking({ currentUser }) {
               </div>
             )}
 
-            {proof?.signedUrl && (
+            {videoSrc && (
               <div style={{ marginTop: 12 }}>
                 <video
-                  src={proof.signedUrl}
+                  src={videoSrc}
                   controls
                   style={{ width: "100%", maxWidth: 480, borderRadius: 10 }}
                 />
+                {proof?.integrity?.sha256 && (
+                  <div className="sl-card-meta" style={{ marginTop: 6 }}>
+                    SHA-256: <code>{proof.integrity.sha256}</code>
+                  </div>
+                )}
               </div>
             )}
 
             {cert && (
               <div className="sl-card-meta" style={{ marginTop: 10 }}>
-                Certificado descargado · Algoritmo: <code>{cert.algorithm || "HMAC-SHA256"}</code>
+                Certificado descargado · Algoritmo:{" "}
+                <code>
+                  {cert?.signature?.algorithm || cert?.algorithm || "HMAC-SHA256"}
+                </code>
               </div>
             )}
           </div>
