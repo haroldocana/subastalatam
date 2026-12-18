@@ -2,6 +2,7 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import pg from "pg";
+import liveProofsRouter from "./routes/liveProofs.js";
 
 const { Pool } = pg;
 const app = express();
@@ -384,6 +385,9 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
     res.status(500).json({ error: `Error en asistencia IA: ${err.message}` });
   }
 });
+
+// Rutas de prueba en vivo (POST /api/live/proof-clip y GET /api/live/proof-clip/:listingId/url)
+app.use(liveProofsRouter);
 
 app.get("/health", async (_req, res) => {
   try {
