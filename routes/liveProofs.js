@@ -12,9 +12,18 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 const router = express.Router();
 
+const maxClipMb = Math.min(
+  250,
+  Math.max(1, Number(process.env.PROOF_CLIP_MAX_MB) || 150)
+);
+const presignTtlSeconds = Math.min(
+  3600,
+  Math.max(60, Number(process.env.PROOF_PRESIGN_TTL_SECONDS) || 600)
+);
+
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 150 * 1024 * 1024 }, // 150 MB máx por clip
+  limits: { fileSize: maxClipMb * 1024 * 1024 },
 });
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -75,8 +84,20 @@ function canAccessProof(user, listing) {
   );
 }
 
+function handleClipUpload(req, res, next) {
+  upload.single("clip")(req, res, (err) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        error: `El clip excede el límite permitido de ${maxClipMb} MB.`,
+      });
+    }
+    return res.status(400).json({ error: err.message || "Error al procesar el clip." });
+  });
+}
+
 // 1. Subir clip ganador + SHA-256 + metadata
-router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
+router.post("/api/live/proof-clip", handleClipUpload, async (req, res) => {
   const client = await pool.connect();
   try {
     const file = req.file;
@@ -153,6 +174,7 @@ router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
 
     const clientIp = getClientIp(req);
     const userAgent = req.headers["user-agent"] || null;
+    const normalizedCurrency = String(currency || "USD").trim().toUpperCase();
 
     await client.query("BEGIN");
 
@@ -171,7 +193,13 @@ router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
          sha256_hex = EXCLUDED.sha256_hex,
          file_size_bytes = EXCLUDED.file_size_bytes,
          mime_type = EXCLUDED.mime_type,
-         closed_at_utc = EXCLUDED.closed_at_utc
+         winner_id = COALESCE(EXCLUDED.winner_id, public.live_win_proofs.winner_id),
+         winning_bid_amount = COALESCE(EXCLUDED.winning_bid_amount, public.live_win_proofs.winning_bid_amount),
+         currency = COALESCE(EXCLUDED.currency, public.live_win_proofs.currency),
+         live_session_id = COALESCE(EXCLUDED.live_session_id, public.live_win_proofs.live_session_id),
+         closed_at_utc = EXCLUDED.closed_at_utc,
+         client_user_agent = EXCLUDED.client_user_agent,
+         client_ip = EXCLUDED.client_ip
        RETURNING id, listing_id, sha256_hex, won_offset_seconds, closed_at_utc`,
       [
         listingId,
@@ -183,7 +211,7 @@ router.post("/api/live/proof-clip", upload.single("clip"), async (req, res) => {
         file.mimetype,
         winnerId || null,
         winningBidAmount ? Number(winningBidAmount) : null,
-        currency,
+        normalizedCurrency,
         liveSessionId || null,
         closedAtUtc,
         userAgent,
@@ -271,7 +299,6 @@ router.get("/api/live/proof-clip/:listingId/url", async (req, res) => {
         .json({ error: "No existe prueba de video para esta subasta." });
     }
 
-    const expiresInSeconds = 600;
     const signedUrl = await getSignedUrl(
       s3,
       new GetObjectCommand({
@@ -279,7 +306,7 @@ router.get("/api/live/proof-clip/:listingId/url", async (req, res) => {
         Key: proof.object_key,
         ResponseContentType: proof.mime_type || "video/webm",
       }),
-      { expiresIn: expiresInSeconds }
+      { expiresIn: presignTtlSeconds }
     );
 
     let objectIntegrityMatch = null;
@@ -306,7 +333,7 @@ router.get("/api/live/proof-clip/:listingId/url", async (req, res) => {
       listingId: proof.listing_id,
       url: signedUrl,
       playbackUrl: `${signedUrl}#t=${offsetSeconds}`,
-      expiresInSeconds,
+      expiresInSeconds: presignTtlSeconds,
       wonOffsetSeconds: offsetSeconds,
       proof: {
         winnerId: proof.winner_id,
