@@ -23,8 +23,9 @@ function calcDaysBetween(startStr, endStr) {
   const start = new Date(`${startStr}T00:00:00`);
   const end = new Date(`${endStr}T00:00:00`);
   const diffMs = end.getTime() - start.getTime();
-  if (Number.isNaN(diffMs)) return { days: 1, invalidRange: true };
-  if (diffMs <= 0) return { days: 1, invalidRange: true };
+  if (Number.isNaN(diffMs) || diffMs <= 0) {
+    return { days: 1, invalidRange: true };
+  }
   return {
     days: Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24))),
     invalidRange: false,
@@ -92,7 +93,7 @@ export default function RentalAndRealEstate({
 
   return (
     <section className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-sm">
         <div className="space-y-1">
           <p className="text-xs font-bold uppercase tracking-wide text-blue-600">
             Alquiler y Bienes Raíces · {country.flag} {country.name} ({country.currency})
@@ -120,6 +121,7 @@ export default function RentalAndRealEstate({
             <label className="font-semibold text-slate-700">Hasta:</label>
             <input
               type="date"
+              min={startDate || undefined}
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
               className="px-2 py-1 rounded border border-slate-300 bg-white text-xs"
@@ -146,7 +148,6 @@ export default function RentalAndRealEstate({
         </div>
       )}
 
-      {/* FILTROS ESPECÍFICOS */}
       <div className="flex flex-wrap gap-2">
         {SPECIAL_CATEGORIES.map((cat) => (
           <button
@@ -164,103 +165,108 @@ export default function RentalAndRealEstate({
         ))}
       </div>
 
-      {/* TARJETAS DE ALQUILER Y VENTA DE CASAS */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {units.map((unit) => {
-          const isSale = unit.category === "Venta de Casas";
-          const baseUsd = Number(unit.basePriceUsd) || 0;
-          const subtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
-          const depositUsd = Number(unit.depositUsd) || 0;
-          const totalUsd = subtotalUsd + depositUsd;
-          const isReserved = reservedId === unit.id;
-          const isReserveDisabled = !isSale && invalidRange;
+      {units.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+          No hay unidades disponibles para el filtro <strong>{filterType}</strong>.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {units.map((unit) => {
+            const isSale = unit.category === "Venta de Casas";
+            const baseUsd = Number(unit.basePriceUsd) || 0;
+            const subtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
+            const depositUsd = Number(unit.depositUsd) || 0;
+            const totalUsd = subtotalUsd + depositUsd;
+            const isReserved = reservedId === unit.id;
+            const isReserveDisabled = !isSale && invalidRange;
 
-          return (
-            <article
-              key={unit.id}
-              className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between shadow-sm"
-            >
-              <div>
-                <div className="relative h-48 bg-slate-100">
-                  <img
-                    src={unit.image}
-                    alt={unit.title}
-                    className="w-full h-full object-cover"
-                  />
-                  <span className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/85 text-white text-xs font-bold">
-                    {renderIcon(unit.category)}
-                    {unit.category}
-                  </span>
-                </div>
-
-                <div className="p-4 space-y-2">
-                  <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                    <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                    <span>
-                      {unit.locationText || "Ubicación disponible"} · {country.name}
+            return (
+              <article
+                key={unit.id}
+                className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between shadow-sm hover:shadow-md transition"
+              >
+                <div>
+                  <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
+                    <img
+                      src={unit.image}
+                      alt={unit.title}
+                      className="w-full h-full object-cover transition-transform duration-300 hover:scale-105"
+                    />
+                    <span className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/85 text-white text-xs font-bold">
+                      {renderIcon(unit.category)}
+                      {unit.category}
                     </span>
                   </div>
-                  <h3 className="font-bold text-base text-slate-900">
-                    {unit.title}
-                  </h3>
-                  <p className="text-xs text-slate-600">{unit.materialOrSpec}</p>
-                </div>
-              </div>
 
-              <div className="p-4 pt-3 border-t border-slate-100 space-y-3 bg-slate-50/50">
-                <div className="space-y-1 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">
-                      {isSale
-                        ? "Precio de venta"
-                        : `Tarifa (${nightsOrDays} × ${formatCountryMoney(
-                            baseUsd,
-                            country
-                          )})`}
-                    </span>
-                    <span className="font-bold text-slate-900">
-                      {formatCountryMoney(subtotalUsd, country)}
-                    </span>
-                  </div>
-                  {!isSale && depositUsd > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Depósito reembolsable</span>
-                      <span className="font-semibold text-slate-700">
-                        {formatCountryMoney(depositUsd, country)}
+                  <div className="p-4 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                      <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                      <span>
+                        {unit.locationText || "Ubicación disponible"} · {country.name}
                       </span>
                     </div>
-                  )}
-                  <div className="flex justify-between text-sm font-extrabold pt-1 border-t border-slate-200">
-                    <span>Total estimado</span>
-                    <span className="text-blue-700">
-                      {formatCountryMoney(totalUsd, country)}
-                    </span>
+                    <h3 className="font-bold text-base text-slate-900">
+                      {unit.title}
+                    </h3>
+                    <p className="text-xs text-slate-600">{unit.materialOrSpec}</p>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isReserveDisabled}
-                  onClick={() => handleReserve(unit)}
-                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition"
-                >
-                  <Wallet className="w-4 h-4" />
-                  {isSale
-                    ? "Continuar con PayPal"
-                    : "Reservar y pagar con PayPal"}
-                </button>
-
-                {isReserved && (
-                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Reserva cargada en Checkout PayPal ({country.currency}).</span>
+                <div className="p-4 pt-3 border-t border-slate-100 space-y-3 bg-slate-50/50">
+                  <div className="space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">
+                        {isSale
+                          ? "Precio de venta"
+                          : `Tarifa (${nightsOrDays} × ${formatCountryMoney(
+                              baseUsd,
+                              country
+                            )})`}
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {formatCountryMoney(subtotalUsd, country)}
+                      </span>
+                    </div>
+                    {!isSale && depositUsd > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Depósito reembolsable</span>
+                        <span className="font-semibold text-slate-700">
+                          {formatCountryMoney(depositUsd, country)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-sm font-extrabold pt-1 border-t border-slate-200">
+                      <span>Total estimado</span>
+                      <span className="text-blue-700">
+                        {formatCountryMoney(totalUsd, country)}
+                      </span>
+                    </div>
                   </div>
-                )}
-              </div>
-            </article>
-          );
-        })}
-      </div>
+
+                  <button
+                    type="button"
+                    disabled={isReserveDisabled}
+                    onClick={() => handleReserve(unit)}
+                    className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition"
+                  >
+                    <Wallet className="w-4 h-4" />
+                    {isSale
+                      ? "Continuar con PayPal"
+                      : "Reservar y pagar con PayPal"}
+                  </button>
+
+                  {isReserved && (
+                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>Reserva cargada en Checkout PayPal ({country.currency}).</span>
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
