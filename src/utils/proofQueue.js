@@ -5,6 +5,8 @@ const STORE_NAME = "pending_proofs";
 const DB_VERSION = 1;
 const MAX_QUEUE_ATTEMPTS = 8;
 
+let activeFlushPromise = null;
+
 function openQueueDb() {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
@@ -41,6 +43,10 @@ function sanitizeHeaders(headers = {}) {
 }
 
 export async function enqueueProofClip(item) {
+  if (!item?.blob) {
+    throw new Error("No se puede encolar una prueba sin blob de video.");
+  }
+
   const db = await openQueueDb();
   try {
     return await new Promise((resolve, reject) => {
@@ -103,7 +109,8 @@ async function markProofAttemptError(queueId, attempts, lastError) {
         if (!current) return;
         current.attempts = attempts;
         current.lastError = String(lastError || "Error desconocido");
-        current.status = attempts >= MAX_QUEUE_ATTEMPTS ? "FAILED_MAX_ATTEMPTS" : "PENDING";
+        current.status =
+          attempts >= MAX_QUEUE_ATTEMPTS ? "FAILED_MAX_ATTEMPTS" : "PENDING";
         store.put(current);
       };
 
@@ -137,10 +144,7 @@ export async function submitOrQueueProofClip(payload) {
   }
 }
 
-/**
- * Drena la cola pendiente cuando vuelve la conexión.
- */
-export async function flushProofQueue({ headers = {}, onItemUploaded } = {}) {
+async function runFlush({ headers = {}, onItemUploaded } = {}) {
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     const pendingOffline = await listPendingProofs();
     return {
@@ -192,4 +196,17 @@ export async function flushProofQueue({ headers = {}, onItemUploaded } = {}) {
   const failed = after.filter((x) => x.status === "FAILED_MAX_ATTEMPTS").length;
   const remaining = after.length - failed;
   return { uploaded, remaining, failed };
+}
+
+/**
+ * Drena la cola pendiente cuando vuelve la conexión (evita ejecuciones paralelas).
+ */
+export async function flushProofQueue(options = {}) {
+  if (activeFlushPromise) {
+    return activeFlushPromise;
+  }
+  activeFlushPromise = runFlush(options).finally(() => {
+    activeFlushPromise = null;
+  });
+  return activeFlushPromise;
 }
