@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import pg from "pg";
 import liveProofsRouter from "./routes/liveProofs.js";
+import trackingRouter from "./routes/tracking.js";
 
 const { Pool } = pg;
 const app = express();
@@ -28,7 +29,13 @@ app.use(
     origin: process.env.FRONTEND_URL || "*",
   })
 );
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString("utf8");
+    },
+  })
+);
 
 async function writeLog({ eventType, actor, countryCode = "GT", detail }) {
   try {
@@ -265,6 +272,43 @@ function buildHeuristicAiResult(task, payload = {}) {
     };
   }
 
+  if (task === "DISPATCH_TRACKING_AUDIT") {
+    const label = payload.dispatchLabel || {};
+    const events = Array.isArray(payload.events) ? payload.events : [];
+    const flags = [];
+
+    if (!label.tracking_number) flags.push("MISSING_TRACKING_NUMBER");
+    if (!label.shipping_address || String(label.shipping_address).trim().length < 6) {
+      flags.push("WEAK_SHIPPING_ADDRESS");
+    }
+    if (!label.authorization_code) flags.push("MISSING_PAYMENT_AUTH");
+
+    const hasDelivered = events.some((e) => e.event_code === "DELIVERED");
+    const hasPickedUp = events.some((e) => e.event_code === "PICKED_UP");
+    if (hasDelivered && !hasPickedUp) {
+      flags.push("DELIVERED_WITHOUT_PICKUP");
+    }
+    const exceptionCount = events.filter((e) => e.event_code === "EXCEPTION").length;
+    if (exceptionCount > 0) {
+      flags.push(`CARRIER_EXCEPTIONS:${exceptionCount}`);
+    }
+
+    return {
+      source: "heuristic",
+      advisoryOnly: true,
+      riskLevel:
+        flags.length >= 2 || exceptionCount > 0
+          ? "ALTO"
+          : flags.length === 1
+          ? "MODERADO"
+          : "BAJO",
+      flags,
+      summary: `Guía ${label.tracking_number || "sin asignar"} · Estado ${label.tracking_status || label.dispatch_status || "N/A"} · Eventos: ${events.length}.`,
+      recommendation:
+        "Revisión orientativa para soporte/POS; no bloquea entregas automáticamente.",
+    };
+  }
+
   const subject = String(payload.subject || "").toLowerCase();
   const body = String(payload.message || "").toLowerCase();
   const combined = `${subject} ${body}`;
@@ -343,7 +387,13 @@ async function callGeminiJson(task, payload) {
 app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
     const { task, payload = {} } = req.body || {};
-    const allowedTasks = ["LISTING_DRAFT", "OFFER_COUNTER", "FRAUD_REVIEW", "SUPPORT_TRIAGE"];
+    const allowedTasks = [
+      "LISTING_DRAFT",
+      "OFFER_COUNTER",
+      "FRAUD_REVIEW",
+      "DISPATCH_TRACKING_AUDIT",
+      "SUPPORT_TRIAGE",
+    ];
 
     if (!allowedTasks.includes(task)) {
       return res.status(400).json({
@@ -369,7 +419,7 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
     const geminiResult = await callGeminiJson(task, payload);
     const result = geminiResult || buildHeuristicAiResult(task, payload);
 
-    if (task === "FRAUD_REVIEW") {
+    if (task === "FRAUD_REVIEW" || task === "DISPATCH_TRACKING_AUDIT") {
       result.advisoryOnly = true;
     }
 
@@ -385,6 +435,9 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
     res.status(500).json({ error: `Error en asistencia IA: ${err.message}` });
   }
 });
+
+// Webhook de transportistas (usa x-carrier-api-key) y consulta por guía
+app.use(trackingRouter);
 
 // Rutas de prueba en vivo protegidas por usuario aprobado
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
