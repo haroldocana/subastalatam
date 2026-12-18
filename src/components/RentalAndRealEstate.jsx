@@ -7,6 +7,7 @@ import {
   MapPin,
   Wallet,
   CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 import { formatCountryMoney } from "../data/catalogData";
 
@@ -18,12 +19,16 @@ const SPECIAL_CATEGORIES = [
 ];
 
 function calcDaysBetween(startStr, endStr) {
-  if (!startStr || !endStr) return 1;
+  if (!startStr || !endStr) return { days: 1, invalidRange: false };
   const start = new Date(`${startStr}T00:00:00`);
   const end = new Date(`${endStr}T00:00:00`);
   const diffMs = end.getTime() - start.getTime();
-  if (Number.isNaN(diffMs) || diffMs <= 0) return 1;
-  return Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24)));
+  if (Number.isNaN(diffMs)) return { days: 1, invalidRange: true };
+  if (diffMs <= 0) return { days: 1, invalidRange: true };
+  return {
+    days: Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24))),
+    invalidRange: false,
+  };
 }
 
 export default function RentalAndRealEstate({
@@ -31,6 +36,7 @@ export default function RentalAndRealEstate({
   listings,
   onPayPalReserve,
   onLogEvent,
+  accessState = null,
 }) {
   const [filterType, setFilterType] = useState("Todos");
   const [startDate, setStartDate] = useState("2026-12-20");
@@ -38,7 +44,7 @@ export default function RentalAndRealEstate({
   const [reservedId, setReservedId] = useState(null);
 
   const units = useMemo(() => {
-    return listings.filter((item) => {
+    return (listings || []).filter((item) => {
       const isSpecial = SPECIAL_CATEGORIES.slice(1).includes(item.category);
       if (!isSpecial) return false;
       if (filterType === "Todos") return true;
@@ -46,17 +52,18 @@ export default function RentalAndRealEstate({
     });
   }, [listings, filterType]);
 
-  const nightsOrDays = useMemo(
+  const { days: nightsOrDays, invalidRange } = useMemo(
     () => calcDaysBetween(startDate, endDate),
     [startDate, endDate]
   );
 
   function handleReserve(item) {
     const isSale = item.category === "Venta de Casas";
-    const rentalSubtotalUsd = isSale
-      ? item.basePriceUsd
-      : item.basePriceUsd * nightsOrDays;
-    const depositUsd = item.depositUsd || 0;
+    if (!isSale && invalidRange) return;
+
+    const baseUsd = Number(item.basePriceUsd) || 0;
+    const rentalSubtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
+    const depositUsd = Number(item.depositUsd) || 0;
     const totalUsd = rentalSubtotalUsd + depositUsd;
 
     setReservedId(item.id);
@@ -124,11 +131,27 @@ export default function RentalAndRealEstate({
         </div>
       </div>
 
+      {invalidRange && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>
+            Selecciona una fecha &ldquo;Hasta&rdquo; posterior a &ldquo;Desde&rdquo; para calcular el alquiler exacto.
+          </span>
+        </div>
+      )}
+
+      {accessState && !accessState.can_buy && (
+        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-xs">
+          Puedes cotizar fechas aquí; para confirmar el pago en Checkout tu registro requiere aprobación del administrador.
+        </div>
+      )}
+
       {/* FILTROS ESPECÍFICOS */}
       <div className="flex flex-wrap gap-2">
         {SPECIAL_CATEGORIES.map((cat) => (
           <button
             key={cat}
+            type="button"
             onClick={() => setFilterType(cat)}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition ${
               filterType === cat
@@ -145,12 +168,12 @@ export default function RentalAndRealEstate({
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {units.map((unit) => {
           const isSale = unit.category === "Venta de Casas";
-          const subtotalUsd = isSale
-            ? unit.basePriceUsd
-            : unit.basePriceUsd * nightsOrDays;
-          const depositUsd = unit.depositUsd || 0;
+          const baseUsd = Number(unit.basePriceUsd) || 0;
+          const subtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
+          const depositUsd = Number(unit.depositUsd) || 0;
           const totalUsd = subtotalUsd + depositUsd;
           const isReserved = reservedId === unit.id;
+          const isReserveDisabled = !isSale && invalidRange;
 
           return (
             <article
@@ -191,7 +214,7 @@ export default function RentalAndRealEstate({
                       {isSale
                         ? "Precio de venta"
                         : `Tarifa (${nightsOrDays} × ${formatCountryMoney(
-                            unit.basePriceUsd,
+                            baseUsd,
                             country
                           )})`}
                     </span>
@@ -216,8 +239,10 @@ export default function RentalAndRealEstate({
                 </div>
 
                 <button
+                  type="button"
+                  disabled={isReserveDisabled}
                   onClick={() => handleReserve(unit)}
-                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition"
+                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition"
                 >
                   <Wallet className="w-4 h-4" />
                   {isSale
