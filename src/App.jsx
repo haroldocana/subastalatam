@@ -2299,6 +2299,9 @@ export default function App() {
               onSelectCarrier={setSelectedCarrierId}
               onRegisterCarrier={(newCar) => setCarriers((prev) => [newCar, ...prev])}
               onLogEvent={addLog}
+              apiUrl={API_URL}
+              currentUser={currentUser}
+              accessState={accessState}
             />
           )}
 
