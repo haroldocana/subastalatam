@@ -25,6 +25,7 @@ export default function AdminTrackingConsole({ currentUser }) {
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [loading, setLoading] = useState(false);
+  const [busyKey, setBusyKey] = useState("");
 
   async function loadAll() {
     if (!currentUser?.email && !currentUser?.id) return;
@@ -70,6 +71,15 @@ export default function AdminTrackingConsole({ currentUser }) {
     loadAll();
   }, [currentUser?.id, currentUser?.email]);
 
+  async function copyText(label, value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setStatusMsg(`${label} copiado al portapapeles.`);
+    } catch {
+      setErrorMsg(`No se pudo copiar ${label}. Cópialo manualmente.`);
+    }
+  }
+
   async function handleCreateCarrier(e) {
     e.preventDefault();
     setStatusMsg("");
@@ -81,6 +91,7 @@ export default function AdminTrackingConsole({ currentUser }) {
       return;
     }
 
+    setBusyKey("create-carrier");
     try {
       const res = await fetch(`${API_BASE}/api/admin/carriers`, {
         method: "POST",
@@ -104,12 +115,15 @@ export default function AdminTrackingConsole({ currentUser }) {
       await loadAll();
     } catch (err) {
       setErrorMsg(err.message);
+    } finally {
+      setBusyKey("");
     }
   }
 
   async function handleRevokeCarrier(id) {
     setStatusMsg("");
     setErrorMsg("");
+    setBusyKey(`revoke-${id}`);
     try {
       const res = await fetch(`${API_BASE}/api/admin/carriers/${id}/revoke`, {
         method: "PATCH",
@@ -121,6 +135,8 @@ export default function AdminTrackingConsole({ currentUser }) {
       await loadAll();
     } catch (err) {
       setErrorMsg(err.message);
+    } finally {
+      setBusyKey("");
     }
   }
 
@@ -133,6 +149,7 @@ export default function AdminTrackingConsole({ currentUser }) {
       return;
     }
 
+    setBusyKey(`save-tracking-${labelId}`);
     try {
       const res = await fetch(`${API_BASE}/api/dispatch-labels/${labelId}/tracking`, {
         method: "PATCH",
@@ -151,6 +168,8 @@ export default function AdminTrackingConsole({ currentUser }) {
       }
     } catch (err) {
       setErrorMsg(err.message);
+    } finally {
+      setBusyKey("");
     }
   }
 
@@ -158,6 +177,7 @@ export default function AdminTrackingConsole({ currentUser }) {
     setSelectedLabelId(labelId);
     setAiAudit(null);
     setErrorMsg("");
+    setBusyKey(`timeline-${labelId}`);
     try {
       const res = await fetch(`${API_BASE}/api/dispatch-labels/${labelId}/tracking`, {
         headers: buildUserHeaders(currentUser),
@@ -165,15 +185,37 @@ export default function AdminTrackingConsole({ currentUser }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "No se pudo cargar tracking.");
       setTrackingDetail(data);
+      return data.events || [];
     } catch (err) {
       setErrorMsg(err.message);
+      return [];
+    } finally {
+      setBusyKey("");
     }
   }
 
-  async function handleAuditWithAi(label, events = []) {
+  async function handleAuditWithAi(label, events = null) {
     setAiAudit(null);
     setErrorMsg("");
+    setBusyKey(`ai-${label.id}`);
     try {
+      let eventsToAudit = Array.isArray(events) ? events : null;
+      if (!eventsToAudit) {
+        if (selectedLabelId === label.id && trackingDetail?.events) {
+          eventsToAudit = trackingDetail.events;
+        } else {
+          const resTl = await fetch(`${API_BASE}/api/dispatch-labels/${label.id}/tracking`, {
+            headers: buildUserHeaders(currentUser),
+          });
+          if (resTl.ok) {
+            const tlData = await resTl.json();
+            eventsToAudit = tlData.events || [];
+          } else {
+            eventsToAudit = [];
+          }
+        }
+      }
+
       const res = await fetch(`${API_BASE}/api/ai/assist`, {
         method: "POST",
         headers: buildUserHeaders(currentUser),
@@ -183,15 +225,17 @@ export default function AdminTrackingConsole({ currentUser }) {
             countryCode: label.country_code || "GT",
             currencyCode: label.currency_code || "GTQ",
             dispatchLabel: label,
-            events,
+            events: eventsToAudit,
           },
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Error en auditoría IA.");
-      setAiAudit(data.result);
+      setAiAudit({ labelId: label.id, ...data.result });
     } catch (err) {
       setErrorMsg(err.message);
+    } finally {
+      setBusyKey("");
     }
   }
 
@@ -230,8 +274,12 @@ export default function AdminTrackingConsole({ currentUser }) {
             />
             Firma HMAC
           </label>
-          <button type="submit" className="sl-btn sl-btn-primary">
-            Generar API Key
+          <button
+            type="submit"
+            disabled={busyKey === "create-carrier"}
+            className="sl-btn sl-btn-primary"
+          >
+            {busyKey === "create-carrier" ? "Generando..." : "Generar API Key"}
           </button>
         </form>
 
@@ -243,16 +291,35 @@ export default function AdminTrackingConsole({ currentUser }) {
               border: "1px solid #f59e0b",
               borderRadius: 8,
               background: "#fffbeb",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
             }}
           >
             <strong>{issuedCredentials.warning}</strong>
             <div>Carrier: {issuedCredentials.carrier.carrier_name}</div>
-            <div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <code>x-carrier-api-key</code>: <code>{issuedCredentials.credentials.apiKey}</code>
+              <button
+                type="button"
+                onClick={() => copyText("API Key", issuedCredentials.credentials.apiKey)}
+                className="sl-btn sl-btn-light"
+              >
+                Copiar API Key
+              </button>
             </div>
             {issuedCredentials.credentials.webhookSecret && (
-              <div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <code>webhookSecret</code>: <code>{issuedCredentials.credentials.webhookSecret}</code>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText("Webhook Secret", issuedCredentials.credentials.webhookSecret)
+                  }
+                  className="sl-btn sl-btn-light"
+                >
+                  Copiar Secret
+                </button>
               </div>
             )}
           </div>
@@ -285,10 +352,11 @@ export default function AdminTrackingConsole({ currentUser }) {
                     {c.status === "ACTIVE" && (
                       <button
                         type="button"
+                        disabled={busyKey === `revoke-${c.id}`}
                         onClick={() => handleRevokeCarrier(c.id)}
                         className="sl-btn sl-btn-light"
                       >
-                        Revocar
+                        {busyKey === `revoke-${c.id}` ? "Revocando..." : "Revocar"}
                       </button>
                     )}
                   </td>
@@ -359,24 +427,27 @@ export default function AdminTrackingConsole({ currentUser }) {
                     <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <button
                         type="button"
+                        disabled={busyKey === `save-tracking-${lbl.id}`}
                         onClick={() => handleAssignTracking(lbl.id)}
                         className="sl-btn sl-btn-primary"
                       >
-                        Guardar guía
+                        {busyKey === `save-tracking-${lbl.id}` ? "Guardando..." : "Guardar guía"}
                       </button>
                       <button
                         type="button"
+                        disabled={busyKey === `timeline-${lbl.id}`}
                         onClick={() => handleInspectLabel(lbl.id)}
                         className="sl-btn sl-btn-light"
                       >
-                        Timeline
+                        {busyKey === `timeline-${lbl.id}` ? "Cargando..." : "Timeline"}
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleAuditWithAi(lbl, [])}
+                        disabled={busyKey === `ai-${lbl.id}`}
+                        onClick={() => handleAuditWithAi(lbl)}
                         className="sl-btn sl-btn-light"
                       >
-                        Auditar IA
+                        {busyKey === `ai-${lbl.id}` ? "Auditando..." : "Auditar IA"}
                       </button>
                     </td>
                   </tr>
@@ -395,6 +466,7 @@ export default function AdminTrackingConsole({ currentUser }) {
               </strong>
               <button
                 type="button"
+                disabled={busyKey === `ai-${trackingDetail.shipment.id}`}
                 onClick={() =>
                   handleAuditWithAi(
                     labels.find((x) => x.id === trackingDetail.shipment.id) ||
@@ -422,7 +494,8 @@ export default function AdminTrackingConsole({ currentUser }) {
         {aiAudit && (
           <div style={{ marginTop: 12, padding: 12, border: "1px solid #3b82f6", borderRadius: 8 }}>
             <strong>
-              Auditoría IA ({aiAudit.source}) · Riesgo: {aiAudit.riskLevel}
+              Auditoría IA (Etiqueta #{aiAudit.labelId} · {aiAudit.source}) · Riesgo:{" "}
+              {aiAudit.riskLevel}
             </strong>
             <p style={{ margin: "6px 0" }}>{aiAudit.summary}</p>
             {Array.isArray(aiAudit.flags) && aiAudit.flags.length > 0 && (
