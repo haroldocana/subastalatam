@@ -6,8 +6,11 @@ import {
   FileCheck2,
   MapPin,
   Clock,
+  Lock,
 } from "lucide-react";
 import { formatCountryMoney } from "../data/catalogData";
+
+const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
 
 export default function CarrierRegistration({
   country,
@@ -16,8 +19,12 @@ export default function CarrierRegistration({
   onSelectCarrier,
   onRegisterCarrier,
   onLogEvent,
+  apiUrl = "",
+  currentUser = null,
+  accessState = null,
 }) {
   const [companyName, setCompanyName] = useState("");
+  const [contactEmail, setContactEmail] = useState(currentUser?.email || "");
   const [serviceType, setServiceType] = useState(
     "Courier nacional y entrega puerta a puerta"
   );
@@ -28,18 +35,23 @@ export default function CarrierRegistration({
   const [acceptedReqs, setAcceptedReqs] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const countryCarriers = useMemo(
     () => carriers.filter((c) => c.countryCode === country.code),
     [carriers, country.code]
   );
 
-  function handleSubmit(e) {
+  const canTransport = Boolean(accessState?.can_transport);
+
+  async function handleSubmit(e) {
     e.preventDefault();
     setErrorMsg("");
     setSuccessMsg("");
 
     const parsedRate = parseFloat(baseRateLocal);
+    const emailToUse = (contactEmail || currentUser?.email || "").trim().toLowerCase();
+
     if (!companyName.trim() || !docNumber.trim() || !coverage.trim()) {
       setErrorMsg(
         "Completa el nombre del transportista, el documento fiscal/identificación y la cobertura."
@@ -59,7 +71,12 @@ export default function CarrierRegistration({
       return;
     }
 
-    const rateUsd = parsedRate / country.rate;
+    const safeRate =
+      Number.isFinite(Number(country.rate)) && Number(country.rate) > 0
+        ? Number(country.rate)
+        : 1;
+    const rateUsd = parsedRate / safeRate;
+
     const newCarrier = {
       id: `car-${Date.now()}`,
       companyName: companyName.trim(),
@@ -72,26 +89,55 @@ export default function CarrierRegistration({
       status: "Pendiente de revisión",
     };
 
-    onRegisterCarrier(newCarrier);
-    onSelectCarrier(newCarrier.id);
+    setIsSubmitting(true);
+    try {
+      if (apiUrl && emailToUse) {
+        const res = await fetch(`${apiUrl}/api/onboarding/apply`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: emailToUse,
+            fullNameOrBusiness: companyName.trim(),
+            roleType: "LOGISTICS_PROVIDER",
+            countryCode: country.code,
+            taxOrNationalId: docNumber.trim(),
+            addressLine: coverage.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setErrorMsg(
+            data.error || "No se pudo registrar el expediente de logística en el servidor."
+          );
+          return;
+        }
+      }
 
-    if (onLogEvent) {
-      onLogEvent({
-        type: "REGISTRO_COURIER",
-        countryCode: country.code,
-        actor: companyName.trim(),
-        detail: `Registro de transportista "${newCarrier.companyName}" (${newCarrier.docNumber}) en ${country.name} con tarifa base ${formatCountryMoney(rateUsd, country)}.`,
-      });
+      onRegisterCarrier(newCarrier);
+      onSelectCarrier(newCarrier.id);
+
+      if (onLogEvent) {
+        onLogEvent({
+          type: "REGISTRO_COURIER",
+          countryCode: country.code,
+          actor: emailToUse || companyName.trim(),
+          detail: `Registro de transportista "${newCarrier.companyName}" (${newCarrier.docNumber}) en ${country.name} con tarifa base ${formatCountryMoney(rateUsd, country)}.`,
+        });
+      }
+
+      setCompanyName("");
+      setDocNumber("");
+      setCoverage("");
+      setBaseRateLocal("");
+      setAcceptedReqs(false);
+      setSuccessMsg(
+        `Transportista registrado para ${country.name}. Quedó bloqueado para operar hasta suscripción activa y aprobación de ${DEFAULT_ADMIN_EMAIL}.`
+      );
+    } catch (err) {
+      setErrorMsg(`Error al enviar el registro: ${err.message}`);
+    } finally {
+      setIsSubmitting(false);
     }
-
-    setCompanyName("");
-    setDocNumber("");
-    setCoverage("");
-    setBaseRateLocal("");
-    setAcceptedReqs(false);
-    setSuccessMsg(
-      `Transportista registrado para ${country.name}. Quedó en estado "Pendiente de revisión" en Administración.`
-    );
   }
 
   return (
@@ -107,7 +153,8 @@ export default function CarrierRegistration({
           </h2>
           <p className="text-xs text-slate-600">
             Inscribe couriers o repartidores locales con los requisitos oficiales de{" "}
-            {country.name} para realizar entregas de subastas y compras.
+            {country.name}. Ninguna empresa puede transportar sin validación y aprobación de{" "}
+            <strong>{DEFAULT_ADMIN_EMAIL}</strong>.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-blue-50 text-blue-800 text-xs font-bold border border-blue-200">
@@ -115,6 +162,17 @@ export default function CarrierRegistration({
           {countryCarriers.length} transportista(s) en {country.name}
         </div>
       </div>
+
+      {accessState && !canTransport && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-start gap-2.5">
+          <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <strong>Transporte bloqueado:</strong> tu cuenta aún no tiene permiso activo de
+            logística (<code>can_transport</code>). Completa tu registro por país, suscripción
+            de logística y espera la aprobación del administrador.
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* COLUMNA IZQUIERDA: REQUISITOS POR PAÍS + FORMULARIO DE REGISTRO */}
@@ -170,6 +228,21 @@ export default function CarrierRegistration({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Correo de contacto / operación
+                </label>
+                <input
+                  type="email"
+                  value={contactEmail}
+                  onChange={(e) => setContactEmail(e.target.value)}
+                  placeholder="logistica@empresa.com"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
                   {country.taxIdLabel} / Registro *
                 </label>
                 <input
@@ -180,9 +253,7 @@ export default function CarrierRegistration({
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Tipo de servicio de transporte
@@ -203,7 +274,9 @@ export default function CarrierRegistration({
                   </option>
                 </select>
               </div>
+            </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Tiempo estimado de entrega
@@ -216,9 +289,7 @@ export default function CarrierRegistration({
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Cobertura geográfica en {country.name} *
@@ -262,9 +333,10 @@ export default function CarrierRegistration({
 
             <button
               type="submit"
-              className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition"
+              disabled={isSubmitting}
+              className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs transition"
             >
-              Enviar registro de transportista
+              {isSubmitting ? "Enviando expediente..." : "Enviar registro de transportista"}
             </button>
           </form>
         </div>
