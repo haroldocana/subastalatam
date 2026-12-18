@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
@@ -36,6 +37,14 @@ app.use(
     },
   })
 );
+
+function sha256Hex(value) {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+function generateSecretToken(prefix, bytes = 24) {
+  return `${prefix}${crypto.randomBytes(bytes).toString("hex")}`;
+}
 
 async function writeLog({ eventType, actor, countryCode = "GT", detail }) {
   try {
@@ -753,6 +762,113 @@ app.post("/api/admin/onboarding/:id/decision", loadUserContext, requireAdmin, as
   }
 });
 
+// Panel Admin: listar API keys de transportistas (nunca expone el hash ni secretos)
+app.get("/api/admin/carriers", loadUserContext, requireAdmin, async (_req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, carrier_name, country_code, provider_user_id, key_prefix,
+              (webhook_secret IS NOT NULL) AS has_webhook_secret,
+              status, created_at, last_used_at
+       FROM public.carrier_api_keys
+       ORDER BY created_at DESC`
+    );
+    res.json({ carriers: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Panel Admin: generar API key y secreto HMAC de webhook para un transportista
+app.post("/api/admin/carriers", loadUserContext, requireAdmin, async (req, res) => {
+  try {
+    const {
+      carrierName,
+      countryCode = "GT",
+      providerUserId = null,
+      withWebhookSecret = true,
+    } = req.body || {};
+
+    const cleanName = String(carrierName || "").trim();
+    if (!cleanName) {
+      return res.status(400).json({ error: "carrierName es obligatorio." });
+    }
+
+    const cleanCountry = String(countryCode || "GT").trim().toUpperCase();
+    const apiKey = generateSecretToken("sl_car_", 24);
+    const keyPrefix = apiKey.slice(0, 12);
+    const keyHash = sha256Hex(apiKey);
+    const webhookSecret = withWebhookSecret ? generateSecretToken("whsec_", 24) : null;
+
+    const { rows } = await pool.query(
+      `INSERT INTO public.carrier_api_keys (
+         carrier_name, country_code, provider_user_id,
+         key_prefix, key_hash_sha256, webhook_secret, status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE')
+       RETURNING id, carrier_name, country_code, provider_user_id, key_prefix, status, created_at`,
+      [
+        cleanName,
+        cleanCountry,
+        providerUserId ? Number(providerUserId) : null,
+        keyPrefix,
+        keyHash,
+        webhookSecret,
+      ]
+    );
+
+    await writeLog({
+      eventType: "ADMIN_CARRIER_KEY_CREATED",
+      actor: req.currentUser.email,
+      countryCode: cleanCountry,
+      detail: `API key ${keyPrefix}... creada para transportista ${cleanName}.`,
+    });
+
+    res.status(201).json({
+      warning: "Guarda apiKey y webhookSecret ahora; no volverán a mostrarse.",
+      carrier: rows[0],
+      credentials: {
+        apiKey,
+        webhookSecret,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Panel Admin: revocar API key de un transportista
+app.patch("/api/admin/carriers/:id/revoke", loadUserContext, requireAdmin, async (req, res) => {
+  try {
+    const carrierId = Number(req.params.id);
+    if (!Number.isInteger(carrierId) || carrierId <= 0) {
+      return res.status(400).json({ error: "ID de transportista inválido." });
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE public.carrier_api_keys
+       SET status = 'REVOKED'
+       WHERE id = $1
+       RETURNING id, carrier_name, country_code, key_prefix, status, last_used_at`,
+      [carrierId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "Transportista no encontrado." });
+    }
+
+    await writeLog({
+      eventType: "ADMIN_CARRIER_KEY_REVOKED",
+      actor: req.currentUser.email,
+      countryCode: rows[0].country_code,
+      detail: `API key ${rows[0].key_prefix}... (${rows[0].carrier_name}) revocada.`,
+    });
+
+    res.json({ carrier: rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Registrar método de pago autorizado/guardado (tarjeta o PayPal) para cobro automático en el Live
 app.post("/api/payment-methods", loadUserContext, requireCanBuy, async (req, res) => {
   try {
@@ -1091,6 +1207,7 @@ app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess
       currencyCode = "GTQ",
       countryCode = "GT",
       carrierName = "",
+      trackingNumber = "",
     } = req.body;
 
     if (
@@ -1112,6 +1229,7 @@ app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess
     const shipNum = Number(shippingAmount) || 0;
     const discNum = Number(promoDiscountAmount) || 0;
     const totalCharged = Math.max(0, Number((itemNum + shipNum - discNum).toFixed(2)));
+    const cleanTracking = String(trackingNumber || "").trim() || null;
 
     const { rows } = await pool.query(
       `INSERT INTO public.dispatch_labels (
@@ -1121,7 +1239,7 @@ app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess
          shipping_address, shipping_city_region, shipping_notes,
          payment_method_type, authorization_code,
          item_amount, shipping_amount, promo_discount_amount, total_charged_amount,
-         carrier_name, dispatch_status
+         carrier_name, tracking_number, tracking_status, dispatch_status
        )
        VALUES (
          $1, $2, $3, $4,
@@ -1130,7 +1248,7 @@ app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess
          $10, $11, $12,
          $13, $14,
          $15, $16, $17, $18,
-         $19, 'READY_TO_PRINT'
+         $19, $20, 'LABEL_CREATED', 'READY_TO_PRINT'
        )
        RETURNING *`,
       [
@@ -1153,6 +1271,7 @@ app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess
         discNum,
         totalCharged,
         String(carrierName).trim(),
+        cleanTracking,
       ]
     );
 
@@ -1173,14 +1292,157 @@ app.get("/api/dispatch-labels", loadUserContext, requireApprovedAccess, async (r
   try {
     const isAdmin = req.currentUser.role_type === "ADMIN";
     const { rows } = isAdmin
-      ? await pool.query("SELECT * FROM public.dispatch_labels ORDER BY created_at DESC LIMIT 50")
+      ? await pool.query(
+          `SELECT dl.*, l.title AS listing_title, l.item_code
+           FROM public.dispatch_labels dl
+           LEFT JOIN public.listings l ON l.id = dl.listing_id
+           ORDER BY dl.created_at DESC LIMIT 50`
+        )
       : await pool.query(
-          `SELECT * FROM public.dispatch_labels
-           WHERE seller_user_id = $1 OR buyer_user_id = $1
-           ORDER BY created_at DESC LIMIT 50`,
+          `SELECT dl.*, l.title AS listing_title, l.item_code
+           FROM public.dispatch_labels dl
+           LEFT JOIN public.listings l ON l.id = dl.listing_id
+           WHERE dl.seller_user_id = $1 OR dl.buyer_user_id = $1
+           ORDER BY dl.created_at DESC LIMIT 50`,
           [req.currentUser.id]
         );
     res.json({ labels: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Asignar o actualizar número de guía y transportista en una etiqueta
+app.patch("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedAccess, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const labelId = Number(req.params.id);
+    if (!Number.isInteger(labelId) || labelId <= 0) {
+      return res.status(400).json({ error: "ID de etiqueta inválido." });
+    }
+
+    const { rows: existing } = await client.query(
+      "SELECT * FROM public.dispatch_labels WHERE id = $1",
+      [labelId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ error: "Etiqueta no encontrada." });
+    }
+
+    const label = existing[0];
+    const allowed =
+      req.currentUser.role_type === "ADMIN" ||
+      req.currentUser.id === label.seller_user_id;
+    if (!allowed) {
+      return res.status(403).json({
+        error: "Solo el vendedor dueño del despacho o el administrador puede asignar guía.",
+      });
+    }
+
+    const trackingNumber = String(req.body?.trackingNumber || "").trim();
+    if (!trackingNumber) {
+      return res.status(400).json({ error: "trackingNumber es obligatorio." });
+    }
+
+    const carrierName =
+      req.body?.carrierName !== undefined
+        ? String(req.body.carrierName).trim()
+        : label.carrier_name;
+
+    await client.query("BEGIN");
+
+    const { rows } = await client.query(
+      `UPDATE public.dispatch_labels
+       SET tracking_number = $1,
+           carrier_name = $2,
+           tracking_status = COALESCE(tracking_status, 'LABEL_CREATED')
+       WHERE id = $3
+       RETURNING *`,
+      [trackingNumber, carrierName, labelId]
+    );
+
+    await client.query(
+      `INSERT INTO public.shipment_tracking_events (
+         dispatch_label_id, tracking_number, event_code, location_text, country_code, note, occurred_at_utc
+       )
+       VALUES ($1, $2, 'LABEL_CREATED', $3, $4, $5, now())`,
+      [
+        labelId,
+        trackingNumber,
+        label.shipping_city_region || label.country_code || "GT",
+        label.country_code || "GT",
+        `Guía asignada por ${req.currentUser.email} (${carrierName || "courier"}).`,
+      ]
+    );
+
+    await client.query("COMMIT");
+
+    await writeLog({
+      eventType: "GUIA_DESPACHO_ASIGNADA",
+      actor: req.currentUser.email,
+      countryCode: label.country_code || "GT",
+      detail: `Etiqueta #${labelId} vinculada a guía ${trackingNumber} (${carrierName || "courier"}).`,
+    });
+
+    res.json({ label: rows[0] });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
+  }
+});
+
+// Consultar historial de tracking de una etiqueta (comprador, vendedor o admin)
+app.get("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedAccess, async (req, res) => {
+  try {
+    const labelId = Number(req.params.id);
+    if (!Number.isInteger(labelId) || labelId <= 0) {
+      return res.status(400).json({ error: "ID de etiqueta inválido." });
+    }
+
+    const { rows: labelRows } = await pool.query(
+      "SELECT * FROM public.dispatch_labels WHERE id = $1",
+      [labelId]
+    );
+    if (labelRows.length === 0) {
+      return res.status(404).json({ error: "Etiqueta no encontrada." });
+    }
+
+    const label = labelRows[0];
+    const allowed =
+      req.currentUser.role_type === "ADMIN" ||
+      req.currentUser.id === label.seller_user_id ||
+      req.currentUser.id === label.buyer_user_id;
+    if (!allowed) {
+      return res.status(403).json({ error: "No autorizado para ver el tracking de esta compra." });
+    }
+
+    const { rows: events } = await pool.query(
+      `SELECT id, event_code, location_text, country_code, latitude, longitude, note, occurred_at_utc
+       FROM public.shipment_tracking_events
+       WHERE dispatch_label_id = $1
+       ORDER BY occurred_at_utc DESC, id DESC`,
+      [labelId]
+    );
+
+    res.json({
+      ok: true,
+      shipment: {
+        id: label.id,
+        listing_id: label.listing_id,
+        carrier_name: label.carrier_name,
+        country_code: label.country_code,
+        tracking_number: label.tracking_number,
+        tracking_status: label.tracking_status,
+        dispatch_status: label.dispatch_status,
+        last_tracking_location: label.last_tracking_location,
+        last_tracking_at: label.last_tracking_at,
+        shipping_address: label.shipping_address,
+        authorization_code: label.authorization_code,
+      },
+      events,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
