@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Truck,
   ShieldCheck,
@@ -36,6 +36,12 @@ export default function CarrierRegistration({
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (currentUser?.email && !contactEmail) {
+      setContactEmail(currentUser.email);
+    }
+  }, [currentUser?.email, contactEmail]);
 
   const countryCarriers = useMemo(
     () => carriers.filter((c) => c.countryCode === country.code),
