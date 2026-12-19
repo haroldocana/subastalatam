@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import http from "http";
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
@@ -12,6 +13,7 @@ import {
 } from "./routes/aiValidation.js";
 import createCounterOffersRouter from "./routes/counterOffers.js";
 import createMarketplaceAuctionsRouter from "./routes/marketplaceAuctions.js";
+import attachLiveRealtimeSocket from "./routes/liveRealtimeSocket.js";
 
 const { Pool } = pg;
 const app = express();
@@ -1354,6 +1356,7 @@ app.get("/health", async (_req, res) => {
     res.json({
       ok: true,
       service: "subastalatam-api",
+      realtime: "socket.io",
       authMode: ALLOW_LEGACY_HEADER_AUTH ? "jwt+legacy" : "jwt-strict",
       aiConfigured: Boolean(GEMINI_API_KEY),
       timestamp: new Date().toISOString(),
@@ -2177,6 +2180,14 @@ app.patch(
         return res.status(403).json({
           error:
             "Solo el vendedor dueño del lote o el administrador puede configurar este Live.",
+        });
+      }
+
+      if (item.auction_locked && item.auction_ends_at) {
+        return res.status(403).json({
+          code: "AUCTION_IMMUTABLE",
+          error:
+            "Este producto tiene una subasta Marketplace en curso e inalterable. Solo puede detenerse eliminando el producto.",
         });
       }
 
@@ -3413,8 +3424,22 @@ app.use(
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
 
+// Servidor HTTP + WebSockets Socket.IO en tiempo real para SubastaLatam Live
+const httpServer = http.createServer(app);
+
+attachLiveRealtimeSocket({
+  httpServer,
+  pool,
+  verifyAuthJwt,
+  isAdminUser,
+  allowedOrigins,
+  writeLog,
+});
+
 ensureAuthSchemaAndAdminBootstrap().finally(() => {
-  app.listen(PORT, () => {
-    console.log(`SubastaLatam API escuchando en puerto ${PORT}`);
+  httpServer.listen(PORT, () => {
+    console.log(
+      `SubastaLatam API + WebSockets Live escuchando en puerto ${PORT}`
+    );
   });
 });
