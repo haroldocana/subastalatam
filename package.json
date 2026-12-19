@@ -1,6 +1,3 @@
-Ese `package.json` ya está actualizado; la única mejora adicional recomendada es ampliar `check:api` para validar también las rutas de `routes/`:
-
-```json
 {
   "name": "subastalatam",
   "private": true,
