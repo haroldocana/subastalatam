@@ -1,23 +1,3 @@
-### Mejoras y correcciones aplicadas a `src/utils/uploadProofClip.js`
-
-1. **Errores tipados con código HTTP (`err.status` y `err.retriable`):** se eliminó la detección frágil por regex (`/Error 4\d\d|no autorizado.../`), que provocaba reintentos innecesarios cuando el servidor devolvía mensajes distintos en `403`/`413`. Ahora `proofQueue.js` también recibe `err.status` exacto para distinguir errores permanentes (`400`/`413`/`415`/`422`) de temporales.
-2. **Manejo correcto de `408`, `429` y `5xx` en el último intento:**
-   - `408` (Request Timeout) y `429` (Too Many Requests) ahora se reintentan correctamente.
-   - Si el último intento falla con `5xx`/`429`, se preserva y lanza el error real del servidor (con su `status`) en lugar de perderlo.
-   - Soporta `Retry-After` tanto en segundos como en formato fecha HTTP, y agrega *backoff* exponencial con *jitter*.
-3. **Integración directa con el `proofQueue.js` actualizado:**
-   - Reutiliza `clientSha256` si ya fue calculado (evita hashear dos veces un video grande) y envía `closedAtUtc` en el `FormData` si está presente.
-   - Exporta `computeBlobSha256` con respaldo seguro si `crypto.subtle` no está disponible (por ejemplo, en pruebas locales sin HTTPS).
-4. **Validaciones y estabilidad de red:**
-   - Rechaza clips vacíos (`blob.size === 0`) antes de subir para evitar registrar pruebas corruptas.
-   - Parsea respuestas con `parseSafeJson` (evita crashes si un proxy devuelve HTML en un `502`/`504`).
-   - Soporta `signal` externo opcional y callback `onAttempt` para mostrar progreso de reintentos en la UI.
-
----
-
-### `src/utils/uploadProofClip.js` actualizado
-
-```javascript
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
 export async function computeBlobSha256(blob) {
@@ -297,4 +277,4 @@ export async function uploadProofClipWithRetry({
     })
   );
 }
-```
+
