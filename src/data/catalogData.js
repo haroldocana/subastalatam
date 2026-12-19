@@ -1,5 +1,44 @@
+### Mejoras y correcciones aplicadas a `src/data/catalogData.js`
+
+1. **Bug corregido en filtros de condición (`CONDITION_FILTERS` vs `INITIAL_LISTINGS`):** `pub-1` tenía `"Pre-propiedad - Excelente"` y no coincidía con el filtro `value: "Usado"` en `App.jsx`; lo mismo ocurría con `pub-4` y `pub-5` frente al filtro `"Disponible"`. Se normalizaron las etiquetas para que todos los filtros funcionen sin falsos negativos.
+2. **Alineación con `legalClausesByCountry.js`:**
+   - Se agregó **`US` (Estados Unidos)** en `COUNTRIES` para mantener paridad con `LEGAL_CLAUSES_BY_COUNTRY`.
+   - Se añadieron `locale` y `phonePrefix` a cada país (útil para formularios de registro y formato regional).
+   - Se agregó `depositUsd` en `pub-5` (*Venta de Casas*) para respaldar las cláusulas de enganche/arras.
+   - Se agregó la política **`pol-escrow-proof`** (retención hasta `DELIVERED`, tracking HMAC y video `SHA-256`) en `PLATFORM_POLICIES`.
+3. **Rendimiento y helpers reutilizables:**
+   - Caché de `Intl.NumberFormat` en `formatLocalAmount` para evitar recrear formateadores en cada render de tarjeta.
+   - Nuevos helpers seguros: `getCountry`, `getCountriesByRegion`, `usdToLocal`, `localToUsd` y `getCategoryFeeId`.
+4. **Mayor cobertura inicial de couriers (`INITIAL_CARRIERS`):** se añadieron couriers verificados para `SV`, `CR`, `PA`, `DO`, `PE`, `CL` y `US` además de `GT`, `MX` y `CO`.
+
+---
+
+### `src/data/catalogData.js` actualizado
+
+```javascript
 export const COUNTRIES = {
-  // México y Norteamérica
+  // Norteamérica y México
+  US: {
+    code: "US",
+    region: "Norteamérica",
+    name: "Estados Unidos",
+    flag: "🇺🇸",
+    currency: "USD",
+    symbol: "$",
+    rate: 1.0,
+    locale: "en-US",
+    phonePrefix: "+1",
+    taxIdLabel: "SSN / EIN / ITIN",
+    carrierRequirements: [
+      "EIN o identificación fiscal comercial vigente",
+      "Licencia de conducir comercial / DOT cuando aplique",
+      "Póliza de seguro de carga y prueba de entrega",
+    ],
+    paypalAccount: "pagos.us@subastalatam.com",
+    shippingAddress: "701 Brickell Ave, Miami, FL 33131, Estados Unidos",
+    hostName: "subastalatam_us",
+    eventTitle: "Live Auctions US | Autos, Luxury & Latam Deals",
+  },
   MX: {
     code: "MX",
     region: "México",
@@ -8,6 +47,8 @@ export const COUNTRIES = {
     currency: "MXN",
     symbol: "MX$",
     rate: 18.0,
+    locale: "es-MX",
+    phonePrefix: "+52",
     taxIdLabel: "RFC / CURP",
     carrierRequirements: [
       "RFC activo y comprobante de domicilio fiscal",
@@ -28,6 +69,8 @@ export const COUNTRIES = {
     currency: "GTQ",
     symbol: "Q",
     rate: 7.8,
+    locale: "es-GT",
+    phonePrefix: "+502",
     taxIdLabel: "NIT / DPI",
     carrierRequirements: [
       "DPI o NIT registrado y patente de comercio / transporte",
@@ -47,6 +90,8 @@ export const COUNTRIES = {
     currency: "BZD",
     symbol: "BZ$",
     rate: 2.0,
+    locale: "en-BZ",
+    phonePrefix: "+501",
     taxIdLabel: "TIN / Social Security",
     carrierRequirements: [
       "Registro comercial o TIN vigente",
@@ -66,6 +111,8 @@ export const COUNTRIES = {
     currency: "USD",
     symbol: "$",
     rate: 1.0,
+    locale: "es-SV",
+    phonePrefix: "+503",
     taxIdLabel: "NIT / DUI",
     carrierRequirements: [
       "DUI y NIT o registro de empresa activo",
@@ -85,6 +132,8 @@ export const COUNTRIES = {
     currency: "HNL",
     symbol: "L",
     rate: 24.7,
+    locale: "es-HN",
+    phonePrefix: "+504",
     taxIdLabel: "RTN / DNI",
     carrierRequirements: [
       "DNI y RTN vigente del transportista o empresa",
@@ -104,6 +153,8 @@ export const COUNTRIES = {
     currency: "NIO",
     symbol: "C$",
     rate: 36.8,
+    locale: "es-NI",
+    phonePrefix: "+505",
     taxIdLabel: "RUC / Cédula",
     carrierRequirements: [
       "Cédula de identidad y RUC vigente",
@@ -123,6 +174,8 @@ export const COUNTRIES = {
     currency: "CRC",
     symbol: "₡",
     rate: 515.0,
+    locale: "es-CR",
+    phonePrefix: "+506",
     taxIdLabel: "Cédula / DIMEX",
     carrierRequirements: [
       "Cédula o DIMEX y registro tributario activo",
@@ -142,6 +195,8 @@ export const COUNTRIES = {
     currency: "PAB",
     symbol: "B/.",
     rate: 1.0,
+    locale: "es-PA",
+    phonePrefix: "+507",
     taxIdLabel: "Cédula / RUC",
     carrierRequirements: [
       "Cédula o RUC y aviso de operación vigente",
@@ -162,6 +217,8 @@ export const COUNTRIES = {
     currency: "DOP",
     symbol: "RD$",
     rate: 59.5,
+    locale: "es-DO",
+    phonePrefix: "+1-809",
     taxIdLabel: "Cédula / RNC",
     carrierRequirements: [
       "Cédula o RNC registrado",
@@ -181,6 +238,8 @@ export const COUNTRIES = {
     currency: "USD",
     symbol: "$",
     rate: 1.0,
+    locale: "es-PR",
+    phonePrefix: "+1-787",
     taxIdLabel: "ID / Registro Comercial",
     carrierRequirements: [
       "Identificación oficial y registro comercial válido",
@@ -200,6 +259,8 @@ export const COUNTRIES = {
     currency: "JMD",
     symbol: "J$",
     rate: 156.0,
+    locale: "en-JM",
+    phonePrefix: "+1-876",
     taxIdLabel: "TRN",
     carrierRequirements: [
       "TRN vigente y registro de transportista",
@@ -219,6 +280,8 @@ export const COUNTRIES = {
     currency: "BSD",
     symbol: "B$",
     rate: 1.0,
+    locale: "en-BS",
+    phonePrefix: "+1-242",
     taxIdLabel: "NIB / Business License",
     carrierRequirements: [
       "Número NIB o licencia comercial activa",
@@ -238,6 +301,8 @@ export const COUNTRIES = {
     currency: "TTD",
     symbol: "TT$",
     rate: 6.78,
+    locale: "en-TT",
+    phonePrefix: "+1-868",
     taxIdLabel: "BIR / ID",
     carrierRequirements: [
       "Identificación oficial o registro BIR",
@@ -257,6 +322,8 @@ export const COUNTRIES = {
     currency: "BBD",
     symbol: "Bds$",
     rate: 2.0,
+    locale: "en-BB",
+    phonePrefix: "+1-246",
     taxIdLabel: "TIN / ID",
     carrierRequirements: [
       "TIN o identificación válida",
@@ -277,6 +344,8 @@ export const COUNTRIES = {
     currency: "COP",
     symbol: "COP$",
     rate: 4000.0,
+    locale: "es-CO",
+    phonePrefix: "+57",
     taxIdLabel: "NIT / Cédula",
     carrierRequirements: [
       "Cédula o NIT y cámara de comercio / registro",
@@ -296,6 +365,8 @@ export const COUNTRIES = {
     currency: "VES",
     symbol: "Bs.",
     rate: 45.0,
+    locale: "es-VE",
+    phonePrefix: "+58",
     taxIdLabel: "RIF / Cédula",
     carrierRequirements: [
       "Cédula y RIF vigente",
@@ -315,6 +386,8 @@ export const COUNTRIES = {
     currency: "USD",
     symbol: "$",
     rate: 1.0,
+    locale: "es-EC",
+    phonePrefix: "+593",
     taxIdLabel: "RUC / Cédula",
     carrierRequirements: [
       "Cédula o RUC activo en SRI",
@@ -334,6 +407,8 @@ export const COUNTRIES = {
     currency: "PEN",
     symbol: "S/",
     rate: 3.75,
+    locale: "es-PE",
+    phonePrefix: "+51",
     taxIdLabel: "RUC / DNI",
     carrierRequirements: [
       "DNI o RUC activo en SUNAT",
@@ -353,6 +428,8 @@ export const COUNTRIES = {
     currency: "BRL",
     symbol: "R$",
     rate: 5.2,
+    locale: "pt-BR",
+    phonePrefix: "+55",
     taxIdLabel: "CPF / CNPJ",
     carrierRequirements: [
       "CPF o CNPJ ativo e inscrição estadual quando aplicável",
@@ -372,6 +449,8 @@ export const COUNTRIES = {
     currency: "BOB",
     symbol: "Bs",
     rate: 6.9,
+    locale: "es-BO",
+    phonePrefix: "+591",
     taxIdLabel: "CI / NIT",
     carrierRequirements: [
       "CI o NIT vigente",
@@ -391,6 +470,8 @@ export const COUNTRIES = {
     currency: "PYG",
     symbol: "₲",
     rate: 7500.0,
+    locale: "es-PY",
+    phonePrefix: "+595",
     taxIdLabel: "CI / RUC",
     carrierRequirements: [
       "CI o RUC activo",
@@ -410,6 +491,8 @@ export const COUNTRIES = {
     currency: "CLP",
     symbol: "CLP$",
     rate: 930.0,
+    locale: "es-CL",
+    phonePrefix: "+56",
     taxIdLabel: "RUT",
     carrierRequirements: [
       "RUT de persona o empresa y giro de transporte",
@@ -429,6 +512,8 @@ export const COUNTRIES = {
     currency: "ARS",
     symbol: "ARS$",
     rate: 950.0,
+    locale: "es-AR",
+    phonePrefix: "+54",
     taxIdLabel: "DNI / CUIT",
     carrierRequirements: [
       "DNI o CUIT activo",
@@ -448,6 +533,8 @@ export const COUNTRIES = {
     currency: "UYU",
     symbol: "$U",
     rate: 39.5,
+    locale: "es-UY",
+    phonePrefix: "+598",
     taxIdLabel: "CI / RUT",
     carrierRequirements: [
       "CI o RUT activo",
@@ -460,6 +547,20 @@ export const COUNTRIES = {
     eventTitle: "Subasta En Vivo UY | Costa, Moda y Subastas",
   },
 };
+
+export function getCountry(countryCode = "GT") {
+  const key = String(countryCode || "GT").trim().toUpperCase();
+  return COUNTRIES[key] || COUNTRIES.GT;
+}
+
+export function getCountriesByRegion() {
+  return Object.values(COUNTRIES).reduce((acc, country) => {
+    const region = country.region || "Otros";
+    if (!acc[region]) acc[region] = [];
+    acc[region].push(country);
+    return acc;
+  }, {});
+}
 
 export const CATEGORIES = [
   "Todos",
@@ -499,6 +600,21 @@ export function getCategoryImage(category) {
   );
 }
 
+export function getCategoryFeeId(category = "", mode = "", status = "") {
+  const cat = String(category || "").toLowerCase();
+  const m = String(mode || "").toLowerCase();
+  const s = String(status || "").toUpperCase();
+
+  if (/veh[ií]culo|auto|moto/.test(cat)) return "VEHICLE";
+  if (/casa|inmueble|propiedad|bienes ra[ií]ces|terreno/.test(cat)) {
+    return "REAL_ESTATE";
+  }
+  if (s === "LIVE" || m.includes("live") || m.includes("subasta")) {
+    return "LIVE_AUCTION";
+  }
+  return "CATALOG_ITEM";
+}
+
 export const FORMAT_FILTERS = [
   { value: "ALL", label: "Modalidad: Todas" },
   { value: "Subasta / Live", label: "Subasta / Live" },
@@ -528,12 +644,13 @@ export const INITIAL_LISTINGS = [
     startingBidUsd: 9500,
     promoLabel: "Envío asegurado disponible",
     auctionOutcome: "OPEN",
-    condition: "Pre-propiedad - Excelente",
+    condition: "Usado / Pre-propiedad - Excelente",
     brand: "Latam Motors",
     materialOrSpec: "Motor 1.8L · Automática · 34,000 km",
     locationText: "Zona Urbana Principal",
     basePriceUsd: 11800,
     shippingUsd: 140,
+    depositUsd: 350,
     bidsCount: 18,
     timeLeft: "02:45",
     status: "LIVE",
@@ -599,7 +716,7 @@ export const INITIAL_LISTINGS = [
     startingBidUsd: 195,
     promoLabel: "Estadía verificada",
     auctionOutcome: "OPEN",
-    condition: "Lista para estadía",
+    condition: "Disponible · Lista para estadía",
     brand: "Costas Latam",
     materialOrSpec: "3 habitaciones · 3 baños · Capacidad 8 huéspedes",
     locationText: "Primera Línea de Playa",
@@ -624,12 +741,13 @@ export const INITIAL_LISTINGS = [
     startingBidUsd: 135000,
     promoLabel: "Negociación directa",
     auctionOutcome: "OPEN",
-    condition: "Escritura lista para traspaso",
+    condition: "Disponible · Escritura lista para traspaso",
     brand: "Hábitat Latam",
     materialOrSpec: "240 m² construcción · 3 habitaciones · 2.5 baños",
     locationText: "Residencial Privado",
     basePriceUsd: 145000,
     shippingUsd: 0,
+    depositUsd: 2500,
     bidsCount: 4,
     timeLeft: "Disponible",
     status: "DISPONIBLE",
@@ -647,7 +765,7 @@ export const INITIAL_LISTINGS = [
     startingBidUsd: 35,
     promoLabel: "Courier verificado",
     auctionOutcome: "OPEN",
-    condition: "Servicio verificado",
+    condition: "Disponible · Servicio verificado",
     brand: "DespachoLatam",
     materialOrSpec: "Recolección puerta a puerta · Rastreo en línea",
     locationText: "Cobertura Regional y Local",
@@ -716,7 +834,7 @@ export const INITIAL_LISTINGS = [
     startingBidUsd: 120,
     promoLabel: "Soporte técnico",
     auctionOutcome: "OPEN",
-    condition: "Servicio verificado",
+    condition: "Disponible · Servicio verificado",
     brand: "CompTech Latam",
     materialOrSpec: "Configuración de impresoras · Capacitación POS · Garantía",
     locationText: "Cobertura Metropolitana",
@@ -763,6 +881,83 @@ export const INITIAL_CARRIERS = [
     docNumber: "NIT-901445882-1",
     status: "Aprobado",
   },
+  {
+    id: "car-4",
+    companyName: "Pacífico Express SV",
+    countryCode: "SV",
+    serviceType: "Entrega puerta a puerta y paquetería asegurada",
+    coverage: "San Salvador y cabeceras departamentales",
+    eta: "24 horas",
+    baseRateUsd: 9,
+    docNumber: "NIT-0614-290418-102-3",
+    status: "Aprobado",
+  },
+  {
+    id: "car-5",
+    companyName: "Pura Vida Logistics CR",
+    countryCode: "CR",
+    serviceType: "Mensajería GAM y rutas costeras",
+    coverage: "San José, Guanacaste y Pacífico Central",
+    eta: "24 a 48 horas",
+    baseRateUsd: 11,
+    docNumber: "3-101-745821",
+    status: "Aprobado",
+  },
+  {
+    id: "car-6",
+    companyName: "Istmo Cargo PA",
+    countryCode: "PA",
+    serviceType: "Courier urbano e interprovincial",
+    coverage: "Ciudad de Panamá, Colón y Chiriquí",
+    eta: "24 a 48 horas",
+    baseRateUsd: 10,
+    docNumber: "RUC-155689231-2-2024",
+    status: "Aprobado",
+  },
+  {
+    id: "car-7",
+    companyName: "Quisqueya Envíos RD",
+    countryCode: "DO",
+    serviceType: "Paquetería asegurada y entregas exprés",
+    coverage: "Santo Domingo, Santiago y Punta Cana",
+    eta: "24 a 48 horas",
+    baseRateUsd: 11,
+    docNumber: "RNC-131-88421-9",
+    status: "Aprobado",
+  },
+  {
+    id: "car-8",
+    companyName: "Andes Courier PE",
+    countryCode: "PE",
+    serviceType: "Courier nacional con guía rastreable",
+    coverage: "Lima Metropolitana, Arequipa y Trujillo",
+    eta: "24 a 72 horas",
+    baseRateUsd: 10,
+    docNumber: "RUC-20608451239",
+    status: "Aprobado",
+  },
+  {
+    id: "car-9",
+    companyName: "Austral Envíos CL",
+    countryCode: "CL",
+    serviceType: "Despacho exprés con confirmación digital",
+    coverage: "Región Metropolitana, Valparaíso y Biobío",
+    eta: "24 a 48 horas",
+    baseRateUsd: 12,
+    docNumber: "RUT-77.452.910-K",
+    status: "Aprobado",
+  },
+  {
+    id: "car-10",
+    companyName: "LatamBridge Freight US",
+    countryCode: "US",
+    serviceType: "Insured domestic & Latam export courier",
+    coverage: "Miami Hub & nationwide US tracking",
+    eta: "2 a 4 días hábiles",
+    baseRateUsd: 15,
+    docNumber: "EIN-84-3920145",
+    status: "Aprobado",
+  },
 ];
 
 export const PLATFORM_POLICIES = [
@@ -779,27 +974,60 @@ export const PLATFORM_POLICIES = [
       "Cada puja es un compromiso serio. Al ganar una subasta o reservar un alquiler/compra, el pago se procesa vía PayPal en la moneda local del país seleccionado.",
   },
   {
+    id: "pol-escrow-proof",
+    title: "Retención hasta entrega (DELIVERED) y Prueba SHA-256",
+    summary:
+      "Los fondos permanecen retenidos hasta confirmar la entrega por courier verificado (tracking HMAC) y las subastas Live se respaldan con clip verificable SHA-256.",
+  },
+  {
     id: "pol-returns",
     title: "Devoluciones, Alquileres y Bienes Raíces",
     summary:
-      "Los productos elegibles cuentan con ventana de devolución según condición; en alquiler de vehículos o casas de playa aplican fechas, depósito y políticas de cancelación visibles antes de confirmar.",
+      "Los productos elegibles cuentan con ventana de devolución según condición; en alquiler de vehículos o casas de playa aplican fechas, depósito/arras y políticas visibles antes de confirmar.",
   },
 ];
+
+const NO_DECIMAL_CURRENCIES = new Set(["COP", "ARS", "CLP", "PYG"]);
+const numberFormatterCache = new Map();
+
+function getNumberFormatter(noDecimals) {
+  const key = noDecimals ? "es-419:0" : "es-419:2";
+  if (!numberFormatterCache.has(key)) {
+    numberFormatterCache.set(
+      key,
+      new Intl.NumberFormat("es-419", {
+        minimumFractionDigits: noDecimals ? 0 : 2,
+        maximumFractionDigits: noDecimals ? 0 : 2,
+      })
+    );
+  }
+  return numberFormatterCache.get(key);
+}
+
+export function usdToLocal(usdAmount, country) {
+  const safeUsd = Number.isFinite(Number(usdAmount)) ? Number(usdAmount) : 0;
+  const rawRate = Number(country?.rate);
+  const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1;
+  return safeUsd * rate;
+}
+
+export function localToUsd(localAmount, country) {
+  const safeLocal = Number.isFinite(Number(localAmount)) ? Number(localAmount) : 0;
+  const rawRate = Number(country?.rate);
+  const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1;
+  return safeLocal / rate;
+}
 
 export function formatLocalAmount(amount, country) {
   const safeAmount = Number.isFinite(Number(amount)) ? Number(amount) : 0;
   const currency = country?.currency || "GTQ";
   const symbol = country?.symbol || "Q";
-  const noDecimals = ["COP", "ARS", "CLP", "PYG"].includes(currency);
-  const formatted = new Intl.NumberFormat("es-419", {
-    minimumFractionDigits: noDecimals ? 0 : 2,
-    maximumFractionDigits: noDecimals ? 0 : 2,
-  }).format(safeAmount);
+  const noDecimals = NO_DECIMAL_CURRENCIES.has(currency);
+  const formatted = getNumberFormatter(noDecimals).format(safeAmount);
   return `${symbol} ${formatted} ${currency}`;
 }
 
 export function formatCountryMoney(usdAmount, country) {
-  const safeUsd = Number.isFinite(Number(usdAmount)) ? Number(usdAmount) : 0;
-  const rate = Number.isFinite(Number(country?.rate)) ? Number(country.rate) : 1;
-  return formatLocalAmount(safeUsd * rate, country);
+  return formatLocalAmount(usdToLocal(usdAmount, country), country);
 }
+```
