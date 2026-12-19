@@ -1,6 +1,3 @@
-El error se debe a que al copiar `package.json` se incluyeron las comillas invertidas `` ``` `` y el texto final después de la última llave `}`. Reemplaza **todo** el contenido de `package.json` únicamente con este JSON (de `{` hasta `}`):
-
-```json
 {
   "name": "subastalatam",
   "private": true,
@@ -38,4 +35,3 @@ El error se debe a que al copiar `package.json` se incluyeron las comillas inver
     "vite": "^6.0.0"
   }
 }
-```
