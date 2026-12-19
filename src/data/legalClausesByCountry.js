@@ -1,0 +1,303 @@
+export const SUBSCRIPTION_PLANS = {
+  CATALOG_FREE: {
+    id: "CATALOG_FREE",
+    label: "Entrada / Catálogo",
+    monthlyFeeUsd: 0,
+    commissionRatePercent: 10,
+    commissionDiscountPercent: 0,
+  },
+  SELLER_BASIC: {
+    id: "SELLER_BASIC",
+    label: "Vendedor Live Básico",
+    monthlyFeeUsd: 19,
+    commissionRatePercent: 7,
+    commissionDiscountPercent: 15,
+  },
+  SELLER_LIVE_PRO: {
+    id: "SELLER_LIVE_PRO",
+    label: "Live Pro",
+    monthlyFeeUsd: 49,
+    commissionRatePercent: 4.5,
+    commissionDiscountPercent: 30,
+  },
+};
+
+export const CATEGORY_FEE_CAPS = {
+  CATALOG_ITEM: {
+    id: "CATALOG_ITEM",
+    label: "Catálogo general",
+    feeModel: "PERCENT",
+    minFeeUsd: 0.75,
+    capFeeUsd: 250,
+    depositSplit: null,
+  },
+  LIVE_AUCTION: {
+    id: "LIVE_AUCTION",
+    label: "Subasta en vivo (Live)",
+    feeModel: "PERCENT",
+    minFeeUsd: 1.0,
+    capFeeUsd: 400,
+    depositSplit: null,
+  },
+  VEHICLE: {
+    id: "VEHICLE",
+    label: "Vehículos",
+    feeModel: "FIXED_PLUS_PERCENT",
+    minFeeUsd: 25,
+    capFeeUsd: 1200,
+    depositSplit: {
+      platformFeePercent: 35,
+      sellerCompensationPercent: 50,
+      disputeReservePercent: 15,
+    },
+  },
+  REAL_ESTATE: {
+    id: "REAL_ESTATE",
+    label: "Bienes raíces / Casas",
+    feeModel: "DEPOSIT_PLUS_CLOSING",
+    minFeeUsd: 50,
+    capFeeUsd: 2500,
+    depositSplit: {
+      platformFeePercent: 35,
+      sellerCompensationPercent: 50,
+      disputeReservePercent: 15,
+    },
+  },
+};
+
+export const DEFAULT_LEGAL_CONFIG = {
+  countryCode: "GT",
+  countryName: "Guatemala",
+  taxLabel: "IVA",
+  taxRatePercent: 12,
+  platformCommissionPercent: 8,
+  realEstateDepositSplit: {
+    platformFeePercent: 35,
+    sellerCompensationPercent: 50,
+    disputeReservePercent: 15,
+  },
+  graceHoursForBalance: 48,
+  notaryRequiredForHighValue: true,
+  consumerNotice:
+    "La operación se rige por las leyes locales aplicables, el contrato de adhesión aceptado electrónicamente y la verificación de entrega.",
+};
+
+export const LEGAL_CLAUSES_BY_COUNTRY = {
+  GT: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "GT",
+    countryName: "Guatemala",
+    taxLabel: "IVA / Timbres",
+    taxRatePercent: 12,
+    platformCommissionPercent: 8,
+    consumerNotice:
+      "En Guatemala, compraventa de inmuebles y traspaso vehicular requieren escritura pública o trámites registrales correspondientes; el enganche en app actúa como garantía/arras sujetas a términos aceptados.",
+  },
+  MX: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "MX",
+    countryName: "México",
+    taxLabel: "IVA",
+    taxRatePercent: 16,
+    platformCommissionPercent: 8.5,
+    consumerNotice:
+      "Sujeto a disposiciones fiscales y de comercio electrónico vigentes en México; operaciones inmobiliarias y automotrices requieren formalización notarial o vehicular local.",
+  },
+  CO: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "CO",
+    countryName: "Colombia",
+    taxLabel: "IVA",
+    taxRatePercent: 19,
+    platformCommissionPercent: 8.5,
+    consumerNotice:
+      "Sujeto a normativa tributaria y de protección al consumidor en Colombia; la liberación de fondos al vendedor y transportista depende de evidencia de entrega sin controversia.",
+  },
+  US: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "US",
+    countryName: "Estados Unidos",
+    taxLabel: "Sales Tax",
+    taxRatePercent: 7,
+    platformCommissionPercent: 7.9,
+    consumerNotice:
+      "Impuestos estatales/locales aplican según jurisdicción; disputas de tarjeta o PayPal se respaldan con registro de consentimiento, trazabilidad de envío y prueba SHA-256.",
+  },
+};
+
+export function getLegalConfig(countryCode) {
+  const code = String(countryCode || "GT").toUpperCase();
+  return (
+    LEGAL_CLAUSES_BY_COUNTRY[code] || {
+      ...DEFAULT_LEGAL_CONFIG,
+      countryCode: code,
+      countryName: code,
+    }
+  );
+}
+
+export function getSubscriptionPlan(planId) {
+  const key = String(planId || "CATALOG_FREE").toUpperCase();
+  return SUBSCRIPTION_PLANS[key] || SUBSCRIPTION_PLANS.CATALOG_FREE;
+}
+
+export function getCategoryFeeCap(categoryId) {
+  const key = String(categoryId || "LIVE_AUCTION").toUpperCase();
+  return CATEGORY_FEE_CAPS[key] || CATEGORY_FEE_CAPS.LIVE_AUCTION;
+}
+
+export function calculateCappedCommissionUsd({
+  grossAmountUsd = 0,
+  planId = "CATALOG_FREE",
+  categoryId = "LIVE_AUCTION",
+  countryFallbackRatePercent = 8,
+}) {
+  const gross = Math.max(0, Number(grossAmountUsd) || 0);
+  const plan = getSubscriptionPlan(planId);
+  const capRule = getCategoryFeeCap(categoryId);
+
+  const baseRate = Number(
+    plan.commissionRatePercent ?? countryFallbackRatePercent
+  );
+  const rawCommission = (gross * baseRate) / 100;
+  const discountedCommission =
+    rawCommission * (1 - (Number(plan.commissionDiscountPercent) || 0) / 100);
+
+  if (gross === 0) {
+    return {
+      planId: plan.id,
+      categoryId: capRule.id,
+      feeModel: capRule.feeModel,
+      effectiveRatePercent: baseRate,
+      minFeeUsd: capRule.minFeeUsd,
+      capFeeUsd: capRule.capFeeUsd,
+      cappedApplied: false,
+      minApplied: false,
+      commissionUsd: 0,
+      depositSplit: capRule.depositSplit,
+    };
+  }
+
+  let finalCommission = discountedCommission;
+  let minApplied = false;
+  let cappedApplied = false;
+
+  if (finalCommission < capRule.minFeeUsd) {
+    finalCommission = capRule.minFeeUsd;
+    minApplied = true;
+  }
+
+  if (finalCommission > capRule.capFeeUsd) {
+    finalCommission = capRule.capFeeUsd;
+    cappedApplied = true;
+  }
+
+  return {
+    planId: plan.id,
+    categoryId: capRule.id,
+    feeModel: capRule.feeModel,
+    effectiveRatePercent: baseRate,
+    minFeeUsd: capRule.minFeeUsd,
+    capFeeUsd: capRule.capFeeUsd,
+    minApplied,
+    cappedApplied,
+    commissionUsd: Number(finalCommission.toFixed(2)),
+    depositSplit: capRule.depositSplit,
+  };
+}
+
+export function buildTransactionClauses({
+  countryCode = "GT",
+  role = "BUYER",
+  operationType = "AUCTION_PURCHASE",
+  planId = "CATALOG_FREE",
+  categoryId = "LIVE_AUCTION",
+  grossAmountUsd = 0,
+  shippingUsd = 0,
+}) {
+  const cfg = getLegalConfig(countryCode);
+  const plan = getSubscriptionPlan(planId);
+  const capRule = getCategoryFeeCap(categoryId);
+  const gross = Math.max(0, Number(grossAmountUsd) || 0);
+  const shipping = Math.max(0, Number(shippingUsd) || 0);
+
+  const feeCalc = calculateCappedCommissionUsd({
+    grossAmountUsd: gross,
+    planId: plan.id,
+    categoryId: capRule.id,
+    countryFallbackRatePercent: cfg.platformCommissionPercent,
+  });
+
+  const estimatedTaxUsd = Number(
+    (((gross + shipping) * cfg.taxRatePercent) / 100).toFixed(2)
+  );
+
+  const split = capRule.depositSplit || cfg.realEstateDepositSplit;
+  const isDeposit = operationType === "DEPOSIT_RESERVATION";
+  const penaltySummary = isDeposit
+    ? `Si el comprador incumple el saldo tras ${cfg.graceHoursForBalance}h sin causa imputable al vendedor, el enganche se liquida bajo arras/penalidad: ${split.platformFeePercent}% SubastaLatam, ${split.sellerCompensationPercent}% vendedor y ${split.disputeReservePercent}% reserva de disputa. Si incumple el vendedor, reembolso íntegro al comprador.`
+    : `Incumplimiento, fraude o contracargo improcedente habilita retención preventiva, suspensión de cuenta, débito compensatorio y uso de prueba SHA-256 + tracking HMAC. Tope vigente en ${capRule.label}: $${capRule.capFeeUsd} USD (mínimo $${capRule.minFeeUsd} USD).`;
+
+  const accessScopeByRole = {
+    BUYER:
+      "Pujar, pagar con métodos tokenizados, descargar certificado SHA-256 y rastrear envío.",
+    SELLER:
+      "Publicar, transmitir Live, recibir saldo neto tras DELIVERED y gestionar cuentas de cobro verificadas.",
+    LOGISTICS_PROVIDER:
+      "Recibir despachos asignados, firmar webhooks HMAC y cobrar tarifa tras DELIVERED.",
+    ADMIN:
+      "Aprobar expedientes, auditar disputas, revocar claves courier y liberar retenciones.",
+  };
+
+  return {
+    version: "2026.12-latam-v2",
+    countryCode: cfg.countryCode,
+    countryName: cfg.countryName,
+    role,
+    operationType,
+    subscriptionPlan: plan,
+    categoryFeeRule: capRule,
+    accessScope: accessScopeByRole[role] || accessScopeByRole.BUYER,
+    financialBreakdownUsd: {
+      grossAmountUsd: gross,
+      shippingUsd: shipping,
+      subscriptionMonthlyUsd: plan.monthlyFeeUsd,
+      platformCommissionPercent: feeCalc.effectiveRatePercent,
+      platformCommissionUsd: feeCalc.commissionUsd,
+      minFeeUsd: feeCalc.minFeeUsd,
+      capFeeUsd: feeCalc.capFeeUsd,
+      minApplied: feeCalc.minApplied,
+      cappedApplied: feeCalc.cappedApplied,
+      taxLabel: cfg.taxLabel,
+      taxRatePercent: cfg.taxRatePercent,
+      estimatedTaxUsd,
+    },
+    clauses: [
+      {
+        id: "MANDATE_INTERMEDIATION",
+        title: "Mandato de intermediación y no responsabilidad por vicios ocultos",
+        text: "SubastaLatam actúa como plataforma tecnológica de intermediación; no es propietario del bien salvo indicación expresa ni garantiza títulos registrales sin revisión notarial.",
+      },
+      {
+        id: "PLAN_AND_CAP_RULES",
+        title: `Plan ${plan.label} y tope en ${capRule.label}`,
+        text: `Suscripción mensual referencial: $${plan.monthlyFeeUsd} USD. Comisión calculada: $${feeCalc.commissionUsd} USD (rango $${capRule.minFeeUsd}–$${capRule.capFeeUsd} USD).`,
+      },
+      {
+        id: "ESCROW_RELEASE",
+        title: "Retención hasta entrega verificada",
+        text: "Los fondos de venta y tarifa de transporte permanecen retenidos hasta confirmar DELIVERED y vencer la ventana de disputa.",
+      },
+      {
+        id: "PENALTIES_CHARGEBACKS",
+        title: "Penalizaciones, enganche y contracargos",
+        text: penaltySummary,
+      },
+      {
+        id: "JURISDICTION_NOTICE",
+        title: `Cumplimiento local (${cfg.countryName})`,
+        text: cfg.consumerNotice,
+      },
+    ],
+  };
+}
