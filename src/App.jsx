@@ -20,6 +20,7 @@ import {
   History,
   Lock,
   PackageCheck,
+  BarChart3,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -43,6 +44,7 @@ import AdminTrackingConsole from "./components/AdminTrackingConsole";
 import BuyerPurchasesTracking from "./components/BuyerPurchasesTracking";
 import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
+import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import { flushProofQueue, listPendingProofs } from "./utils/proofQueue";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
@@ -138,7 +140,7 @@ export default function App() {
   const [selectedCarrierId, setSelectedCarrierId] = useState(INITIAL_CARRIERS[0].id);
   const [selectedItemId, setSelectedItemId] = useState(INITIAL_LISTINGS[0].id);
 
-  // Filtros ampliados estilo eBay
+  // Filtros avanzados del catálogo
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("Todos");
   const [selectedFormatFilter, setSelectedFormatFilter] = useState("ALL");
@@ -146,12 +148,26 @@ export default function App() {
   const [maxPriceLocalFilter, setMaxPriceLocalFilter] = useState("");
   const [watchlist, setWatchlist] = useState(["pub-1"]);
 
-  // Subasta en vivo y cobro automático al ganador
+  // Subasta en vivo, chat interactivo y cobro automático al ganador
   const [activeBidByItem, setActiveBidByItem] = useState({});
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
   const [liveChatMessages, setLiveChatMessages] = useState([
-    { user: "andrea_latam", text: "¡Excelente lote y pago directo con PayPal!" },
-    { user: "diego_r", text: "¿Disponible para envío con courier en el país?" },
+    {
+      id: "chat-init-1",
+      user: "andrea_latam",
+      role: "BUYER",
+      isQuestion: false,
+      text: "¡Excelente lote y pago directo con PayPal protegido hasta entrega!",
+      time: "Ahora",
+    },
+    {
+      id: "chat-init-2",
+      user: "diego_r",
+      role: "BUYER",
+      isQuestion: true,
+      text: "¿Disponible para envío combinado con courier en el país?",
+      time: "Ahora",
+    },
   ]);
   const [wonModalData, setWonModalData] = useState(null);
   const [proofStatusText, setProofStatusText] = useState("");
@@ -264,7 +280,7 @@ export default function App() {
       type: "SISTEMA",
       actor: DEFAULT_ADMIN_EMAIL,
       detail:
-        "Plataforma inicializada con cobertura regional, control antifraude y PayPal.",
+        "Plataforma inicializada con cobertura regional, control antifraude, custodia hasta entrega y PayPal.",
     },
     {
       id: "log-2",
@@ -335,7 +351,7 @@ export default function App() {
         return withHash;
       }
     } catch {
-      // Mantiene registro local en bitácora si el endpoint aún no existe en backend
+      // Mantiene registro local en bitácora si el endpoint aún no responde
     }
     return enriched;
   }
@@ -676,7 +692,10 @@ export default function App() {
   }
 
   const selectedItem = useMemo(
-    () => listings.find((item) => item.id === selectedItemId) || listings[0],
+    () =>
+      listings.find((item) => item.id === selectedItemId) ||
+      listings[0] ||
+      INITIAL_LISTINGS[0],
     [listings, selectedItemId]
   );
 
@@ -833,14 +852,29 @@ export default function App() {
     }
   }
 
-  function handleSendLiveChatText(text) {
-    setLiveChatMessages((prev) => [
-      ...prev,
-      {
-        user: getUserDisplayName(currentUser) || `usuario_${country.code.toLowerCase()}`,
-        text,
-      },
-    ]);
+  function handleSendLiveChatText(payload) {
+    const isObj = payload && typeof payload === "object";
+    const text = String(isObj ? payload.text : payload || "").trim();
+    if (!text) return;
+
+    const nowTime = new Date().toLocaleTimeString("es-419", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const entry = {
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user:
+        (isObj && payload.user) ||
+        getUserDisplayName(currentUser) ||
+        `usuario_${country.code.toLowerCase()}`,
+      role: (isObj && payload.role) || (accessState.can_sell ? "HOST" : "BUYER"),
+      isQuestion: Boolean(isObj ? payload.isQuestion : text.includes("?")),
+      text,
+      time: (isObj && payload.time) || nowTime,
+    };
+
+    setLiveChatMessages((prev) => [...prev.slice(-79), entry]);
   }
 
   function handleProviderLogin(providerName) {
@@ -1326,15 +1360,19 @@ export default function App() {
     );
   }
 
-  const subtotalUsd = currentBidUsd;
   const shippingUsd =
     selectedItem.category === "Alquiler de Vehículos" ||
     selectedItem.category === "Casas de Playa" ||
     selectedItem.category === "Venta de Casas"
       ? 0
       : activeCarrier.baseRateUsd || selectedItem.shippingUsd || 0;
+
+  const effectiveSubtotalUsd =
+    checkoutAmountUsd !== null
+      ? Math.max(0, checkoutAmountUsd - shippingUsd)
+      : currentBidUsd;
   const computedTotalUsd =
-    checkoutAmountUsd !== null ? checkoutAmountUsd : subtotalUsd + shippingUsd;
+    checkoutAmountUsd !== null ? checkoutAmountUsd : currentBidUsd + shippingUsd;
 
   const checkoutCategoryId = resolveFeeCategoryId(
     selectedItem.category,
@@ -1352,7 +1390,7 @@ export default function App() {
         operationType: checkoutOperationType,
         planId: activePlanId,
         categoryId: checkoutCategoryId,
-        grossAmountUsd: subtotalUsd,
+        grossAmountUsd: effectiveSubtotalUsd,
         shippingUsd,
       }),
     [
@@ -1360,7 +1398,7 @@ export default function App() {
       checkoutOperationType,
       activePlanId,
       checkoutCategoryId,
-      subtotalUsd,
+      effectiveSubtotalUsd,
       shippingUsd,
     ]
   );
@@ -1391,6 +1429,7 @@ export default function App() {
     { id: "marketplace", label: "Marketplace", icon: null },
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
+    { id: "analytics", label: "Analítica IA", icon: BarChart3 },
     { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
     { id: "purchases", label: "Mis compras", icon: PackageCheck },
     { id: "rentals", label: "Alquiler y Casas", icon: Building2 },
@@ -1408,7 +1447,11 @@ export default function App() {
     <div className="sl-shell">
       <header className="sl-header">
         <div className="sl-container sl-header-top">
-          <button onClick={() => setView("marketplace")} className="sl-brand">
+          <button
+            type="button"
+            onClick={() => setView("marketplace")}
+            className="sl-brand"
+          >
             <span className="sl-logo-badge">SL</span>
             <span className="sl-brand-name">
               Subasta<span>Latam</span>
@@ -1446,6 +1489,7 @@ export default function App() {
             </label>
 
             <button
+              type="button"
               onClick={() => {
                 setAuthMessage("");
                 setView("auth");
@@ -1457,6 +1501,7 @@ export default function App() {
             </button>
 
             <button
+              type="button"
               onClick={() => setView("subscriptions")}
               className="sl-btn sl-btn-primary"
             >
@@ -1474,6 +1519,7 @@ export default function App() {
               return (
                 <button
                   key={tab.id}
+                  type="button"
                   onClick={() => {
                     if (tab.id === "publish") {
                       setPublishError("");
@@ -1700,15 +1746,17 @@ export default function App() {
                     <span>{country.name}</span>
                   </h1>
                   <p>
-                    Compra directa, puja en tiempo real con cobro automático en Live,
-                    negocia con <strong>Mejor oferta</strong> y gestiona envíos en{" "}
+                    Compra directa, puja en tiempo real con cobro automático en Live y
+                    prueba verificable SHA-256, negocia con <strong>Mejor oferta</strong> y
+                    gestiona envíos en{" "}
                     <strong>
                       {country.symbol} ({country.currency})
                     </strong>{" "}
-                    con control antifraude por país y validación administrativa.
+                    con custodia hasta entrega confirmada y analítica IA.
                   </p>
                   <div className="sl-hero-actions">
                     <button
+                      type="button"
                       onClick={() => setView("live")}
                       className="sl-btn sl-btn-live"
                     >
@@ -1716,13 +1764,15 @@ export default function App() {
                       Entrar a Live ({country.code})
                     </button>
                     <button
-                      onClick={() => setView("offers")}
+                      type="button"
+                      onClick={() => setView("analytics")}
                       className="sl-btn sl-btn-light"
                     >
-                      <MessageSquare size={15} />
-                      Ofertas y Bitácora
+                      <BarChart3 size={15} />
+                      Analítica IA
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         setPublishError("");
                         setPublishSuccess("");
@@ -1834,6 +1884,7 @@ export default function App() {
                   {CATEGORIES.map((cat) => (
                     <button
                       key={cat}
+                      type="button"
                       onClick={() => setSelectedCategory(cat)}
                       className={`sl-cat-btn ${
                         selectedCategory === cat ? "is-active" : ""
@@ -1880,6 +1931,7 @@ export default function App() {
                               </span>
                             </div>
                             <button
+                              type="button"
                               onClick={() => toggleWatchlist(item.id)}
                               aria-label="Guardar en seguimiento"
                               className="sl-fav-btn"
@@ -1915,6 +1967,7 @@ export default function App() {
                           </p>
                           <div className="sl-card-actions">
                             <button
+                              type="button"
                               onClick={() => {
                                 setSelectedItemId(item.id);
                                 setOfferFeedback("");
@@ -1926,6 +1979,7 @@ export default function App() {
                               Ver / Ofertar
                             </button>
                             <button
+                              type="button"
                               onClick={() => {
                                 setSelectedItemId(item.id);
                                 setView("live");
@@ -1935,6 +1989,7 @@ export default function App() {
                               Live
                             </button>
                             <button
+                              type="button"
                               onClick={() => openCheckoutForItem(item, null)}
                               className="sl-btn sl-btn-primary"
                             >
@@ -1953,6 +2008,7 @@ export default function App() {
           {view === "item" && (
             <div className="sl-stack">
               <button
+                type="button"
                 onClick={() => setView("marketplace")}
                 className="sl-btn sl-btn-light"
                 style={{ width: "fit-content" }}
@@ -2047,12 +2103,14 @@ export default function App() {
 
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                     <button
+                      type="button"
                       onClick={() => setView("live")}
                       className="sl-btn sl-btn-live"
                     >
                       Entrar a SubastaLatam Live
                     </button>
                     <button
+                      type="button"
                       onClick={() => openCheckoutForItem(selectedItem, null)}
                       className="sl-btn sl-btn-primary"
                     >
@@ -2308,6 +2366,35 @@ export default function App() {
               chatMessages={liveChatMessages}
               onSendChat={handleSendLiveChatText}
               proofStatusText={proofStatusText}
+              apiUrl={API_URL}
+              onOpenAnalytics={() => setView("analytics")}
+            />
+          )}
+
+          {view === "analytics" && (
+            <AiAnalyticsPanel
+              country={country}
+              listings={listings}
+              activeBidByItem={activeBidByItem}
+              watchlist={watchlist}
+              offers={offersList}
+              logs={logs}
+              currentUser={currentUser}
+              accessState={accessState}
+              apiUrl={API_URL}
+              onOpenLive={(itemId) => {
+                if (itemId) setSelectedItemId(itemId);
+                setView("live");
+              }}
+              onOpenPublish={() => {
+                setPublishError("");
+                setPublishSuccess("");
+                setView("publish");
+              }}
+              onSelectItem={(itemId) => {
+                if (itemId) setSelectedItemId(itemId);
+                setView("item");
+              }}
             />
           )}
 
@@ -2608,6 +2695,7 @@ export default function App() {
                   category: newCategory,
                   condition: newCondition,
                   spec: newSpec,
+                  price: Number(newPriceLocal) || 0,
                   priceLocal: newPriceLocal,
                 }}
                 onApplyDraft={(draft) => {
@@ -2621,7 +2709,14 @@ export default function App() {
                     setNewMinOfferLocal(String(draft.suggestedMinOffer));
                   }
                 }}
-                onPostLiveReply={(reply) => handleSendLiveChatText(reply)}
+                onPostLiveReply={(reply) =>
+                  handleSendLiveChatText({
+                    user: getUserDisplayName(currentUser) || "Anfitrión IA",
+                    role: "HOST",
+                    isQuestion: false,
+                    text: reply,
+                  })
+                }
               />
             </div>
           )}
@@ -2905,6 +3000,8 @@ export default function App() {
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
                   }}
                 >
                   <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
@@ -2922,7 +3019,7 @@ export default function App() {
                 {applications.length === 0 ? (
                   <p className="sl-card-desc">
                     No hay solicitudes cargadas desde el backend todavía (o falta
-                    iniciar/usar {DEFAULT_ADMIN_EMAIL} con `VITE_API_URL` activo).
+                    iniciar/usar {DEFAULT_ADMIN_EMAIL} con <code>VITE_API_URL</code> activo).
                   </p>
                 ) : (
                   applications.map((app) => {
@@ -3074,6 +3171,7 @@ export default function App() {
                         </div>
                       </div>
                       <button
+                        type="button"
                         onClick={() => handleToggleListingStatus(item.id)}
                         className="sl-btn sl-btn-dark"
                       >
@@ -3111,6 +3209,7 @@ export default function App() {
                         </div>
                       </div>
                       <button
+                        type="button"
                         onClick={() => handleToggleCarrierStatus(car.id)}
                         className="sl-btn sl-btn-primary"
                       >
@@ -3126,6 +3225,7 @@ export default function App() {
           {view === "checkout" && (
             <div className="sl-stack">
               <button
+                type="button"
                 onClick={() => setView("marketplace")}
                 className="sl-btn sl-btn-light"
                 style={{ width: "fit-content" }}
@@ -3218,7 +3318,7 @@ export default function App() {
                     operationType={checkoutOperationType}
                     planId={activePlanId}
                     categoryId={checkoutCategoryId}
-                    grossAmountUsd={subtotalUsd}
+                    grossAmountUsd={effectiveSubtotalUsd}
                     shippingUsd={shippingUsd}
                     accessState={accessState}
                     accepted={acceptedPolicies}
@@ -3243,7 +3343,7 @@ export default function App() {
                     }}
                   >
                     <span>Subtotal</span>
-                    <strong>{formatCountryMoney(subtotalUsd, country)}</strong>
+                    <strong>{formatCountryMoney(effectiveSubtotalUsd, country)}</strong>
                   </div>
                   <div
                     style={{
@@ -3398,11 +3498,24 @@ export default function App() {
             Centroamérica, el Caribe y Sudamérica · Pagos con PayPal en moneda local.
           </div>
           <div className="sl-footer-links">
-            <button onClick={() => setView("subscriptions")}>Suscripciones</button>
-            <button onClick={() => setView("purchases")}>Mis compras</button>
-            <button onClick={() => setView("carriers")}>Registro de Couriers</button>
-            <button onClick={() => setView("support")}>Soporte y Bitácoras</button>
-            <button onClick={() => setView("admin")}>Administración</button>
+            <button type="button" onClick={() => setView("subscriptions")}>
+              Suscripciones
+            </button>
+            <button type="button" onClick={() => setView("analytics")}>
+              Analítica IA
+            </button>
+            <button type="button" onClick={() => setView("purchases")}>
+              Mis compras
+            </button>
+            <button type="button" onClick={() => setView("carriers")}>
+              Registro de Couriers
+            </button>
+            <button type="button" onClick={() => setView("support")}>
+              Soporte y Bitácoras
+            </button>
+            <button type="button" onClick={() => setView("admin")}>
+              Administración
+            </button>
           </div>
         </div>
       </footer>
