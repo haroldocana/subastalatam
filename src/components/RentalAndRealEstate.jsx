@@ -1,17 +1,3 @@
-### Mejoras y correcciones aplicadas a `src/components/RentalAndRealEstate.jsx`
-
-1. **Bug corregido en `Venta de Casas` (`depositUsd` oculto pero sumado):** antes se ocultaba la fila de depósito en `Venta de Casas`, pero igual se sumaba silenciosamente al precio total. Ahora:
-   - En **Venta de Casas**, muestra el precio total del inmueble y separa claramente la **Reserva con Enganche / Arras en PayPal** (con aviso de formalización notarial y plazo de gracia de `48h` desde `legalClausesByCountry.js`).
-   - En **Alquileres**, calcula `tarifa × días/noches + depósito reembolsable` de forma transparente.
-2. **Fechas dinámicas y ajuste automático:** reemplaza las fechas fijas `"2026-12-20"` por fechas dinámicas relativas a hoy (`+1` a `+4` días), bloquea fechas pasadas y ajusta automáticamente `Hasta` si el usuario mueve `Desde` hacia adelante.
-3. **Respeto a moderación Admin (`status === "PAUSADO"`):** si el administrador pausa una unidad desde el panel Admin, el botón de reserva se deshabilita y se muestra su estado.
-4. **Integración con `legalClausesByCountry.js` y sistema `sl-*`:** muestra impuesto local (`IVA`/`ITBMS`/`Sales Tax`), comisión con tope de categoría (`VEHICLE` / `REAL_ESTATE`), regla de arras y usa las clases `.sl-panel`, `.sl-card`, `.sl-grid-3`, `.sl-btn` y `.sl-alert-*` para total consistencia visual con `App.jsx`.
-5. **Contadores en filtros y ordenamiento por precio:** cada pestaña muestra cuántas unidades tiene disponibles y permite ordenar por menor/mayor precio.
-
----
-
-### `src/components/RentalAndRealEstate.jsx` actualizado
-
 ```jsx
 import React, { useMemo, useState } from "react";
 import {
