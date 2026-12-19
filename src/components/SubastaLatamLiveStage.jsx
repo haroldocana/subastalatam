@@ -22,6 +22,11 @@ import {
   Settings2,
   Plus,
   Camera,
+  Share2,
+  Pin,
+  Bot,
+  BarChart3,
+  Eye,
 } from "lucide-react";
 import { formatCountryMoney, localToUsd } from "../data/catalogData";
 import { getLegalConfig } from "../data/legalClausesByCountry";
@@ -36,6 +41,15 @@ const DURATION_PRESETS = [
 ];
 
 const ANTISNIPE_OPTIONS = [5, 8, 10, 15];
+
+const QUICK_LIVE_QUESTIONS = [
+  "¿Cuánto sale el envío?",
+  "¿Condición y talla?",
+  "¿Aceptan PayPal?",
+  "¿Tiene garantía?",
+];
+
+const REACTION_EMOJIS = ["❤️", "🔥", "👏", "💎"];
 
 function playLiveTone(freq = 660, durationSec = 0.08) {
   if (typeof window === "undefined") return;
@@ -132,12 +146,22 @@ export default function SubastaLatamLiveStage({
   chatMessages = [],
   onSendChat,
   proofStatusText = "",
+  apiUrl = "",
+  onOpenAnalytics,
 }) {
-  const [drawerTab, setDrawerTab] = useState("items"); // "items" | "proof"
+  const [drawerTab, setDrawerTab] = useState("items"); // "items" | "proof" | "ai"
   const [showSellerConfig, setShowSellerConfig] = useState(true);
   const [chatInput, setChatInput] = useState("");
   const [maxBidLocal, setMaxBidLocal] = useState("");
   const [soundEnabled, setSoundEnabled] = useState(true);
+
+  // Chat tipo TikTok: mensaje fijado, reacciones flotantes y respuestas IA
+  const [pinnedMessage, setPinnedMessage] = useState(null);
+  const [floatingReactions, setFloatingReactions] = useState([]);
+  const [reactionCount, setReactionCount] = useState(14);
+  const [aiReplyLoadingIdx, setAiReplyLoadingIdx] = useState(null);
+  const [liveAiTip, setLiveAiTip] = useState("");
+  const [aiTipLoading, setAiTipLoading] = useState(false);
 
   // Configuración del vendedor para tiempos y pujas
   const [configuredDurationSec, setConfiguredDurationSec] = useState(30);
@@ -150,20 +174,20 @@ export default function SubastaLatamLiveStage({
   // Estado del reloj y lote
   const [secondsLeft, setSecondsLeft] = useState(30);
   const [timerPaused, setTimerPaused] = useState(false);
-  const [lotState, setLotState] = useState("LIVE"); // "LIVE" | "WINNING" | "SOLD_OUT" | "PAYMENT_FAILED"
+  const [lotState, setLotState] = useState("LIVE");
   const [leaderByItem, setLeaderByItem] = useState({});
   const [bidCountByItem, setBidCountByItem] = useState({});
   const [bannerNotice, setBannerNotice] = useState("");
   const [autoAdvance, setAutoAdvance] = useState(false);
   const [settling, setSettling] = useState(false);
 
-  // Estudio de transmisión en vivo (Cámara / Mic / Grabación SHA-256 / Stream externo)
-  const [streamMode, setStreamMode] = useState("CAMERA"); // "CAMERA" | "EXTERNAL"
+  // Estudio de transmisión en vivo
+  const [streamMode, setStreamMode] = useState("CAMERA");
   const [externalStreamInput, setExternalStreamInput] = useState("");
   const [activeExternalStream, setActiveExternalStream] = useState(null);
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
-  const [facingMode, setFacingMode] = useState("user"); // "user" | "environment"
+  const [facingMode, setFacingMode] = useState("user");
   const [cameraError, setCameraError] = useState("");
   const [isRecordingProof, setIsRecordingProof] = useState(false);
   const [localProofStatus, setLocalProofStatus] = useState("");
@@ -216,7 +240,6 @@ export default function SubastaLatamLiveStage({
     ((selectedItem && bidCountByItem[selectedItem.id]) || 0);
   const effectiveProofStatus = localProofStatus || proofStatusText;
 
-  // Vincula el MediaStream al elemento <video> cuando está en vivo
   useEffect(() => {
     if (liveVideoRef.current && mediaStreamRef.current && isBroadcasting) {
       liveVideoRef.current.srcObject = mediaStreamRef.current;
@@ -224,7 +247,6 @@ export default function SubastaLatamLiveStage({
     }
   }, [isBroadcasting, streamMode]);
 
-  // Limpieza total de cámara y grabación al desmontar
   useEffect(() => {
     return () => {
       if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
@@ -242,7 +264,6 @@ export default function SubastaLatamLiveStage({
     };
   }, []);
 
-  // Reinicio limpio al cambiar de lote respetando la duración configurada por el vendedor
   useEffect(() => {
     if (advanceTimerRef.current) {
       clearTimeout(advanceTimerRef.current);
@@ -251,20 +272,19 @@ export default function SubastaLatamLiveStage({
     setSecondsLeft(configuredDurationSec);
     setTimerPaused(manualStartMode);
     setMaxBidLocal("");
+    setLiveAiTip("");
     setLotState(selectedItem?.status === "LIVE" ? "LIVE" : "WINNING");
     setBannerNotice(
       manualStartMode
-        ? `Lote listo (${formatClock(configuredDurationSec)}). Pulsa 'Iniciar reloj' para abrir la cuenta regresiva.`
+        ? `Lote listo (${formatClock(configuredDurationSec)}). Pulsa 'Iniciar reloj'.`
         : ""
     );
   }, [selectedItem?.id, selectedItem?.status, configuredDurationSec, manualStartMode]);
 
-  // Scroll automático del chat
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [chatMessages.length]);
 
-  // Cuenta regresiva pura
   useEffect(() => {
     if (
       timerPaused ||
@@ -283,7 +303,6 @@ export default function SubastaLatamLiveStage({
     return () => clearInterval(timer);
   }, [timerPaused, isPausedByAdmin, lotState, secondsLeft]);
 
-  // Sonido suave en los últimos 3 segundos
   useEffect(() => {
     if (
       soundEnabled &&
@@ -297,7 +316,6 @@ export default function SubastaLatamLiveStage({
     }
   }, [secondsLeft, soundEnabled, timerPaused, lotState]);
 
-  // Cierre limpio cuando el contador llega a 0
   useEffect(() => {
     if (
       secondsLeft !== 0 ||
@@ -309,7 +327,7 @@ export default function SubastaLatamLiveStage({
 
     setLotState("SOLD_OUT");
     setBannerNotice(
-      "Tiempo finalizado · Pulsa 'Liquidar ganador' o verifica el cobro automático y prueba SHA-256."
+      "Tiempo finalizado · Pulsa 'Liquidar ganador' o verifica cobro y prueba SHA-256."
     );
     if (soundEnabled) playLiveTone(880, 0.14);
 
@@ -321,6 +339,143 @@ export default function SubastaLatamLiveStage({
       }, 3000);
     }
   }, [secondsLeft, lotState, autoAdvance, listings, selectedItem, onSelectItem, soundEnabled]);
+
+  // === REACCIONES TIPO TIKTOK LIVE ===
+  function triggerReaction(emoji) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const rightOffset = 8 + Math.floor(Math.random() * 28);
+    setReactionCount((c) => c + 1);
+    setFloatingReactions((prev) => [...prev.slice(-14), { id, emoji, rightOffset }]);
+    setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 1900);
+  }
+
+  // === IA EN VIVO PARA RESPONDER CONSULTAS DEL CHAT Y ANALÍTICA RÁPIDA ===
+  async function handleAiReplyToChat(msg, idx) {
+    if (!selectedItem || aiReplyLoadingIdx !== null) return;
+    setAiReplyLoadingIdx(idx);
+
+    const localFallback = `Sobre "${selectedItem.title}": pago protegido con PayPal en ${
+      country.currency
+    }, ${
+      hasPhysicalShipping
+        ? `envío combinado desde ${formatCountryMoney(baseShipUsd, country)}`
+        : `entrega coordinada en ${country.name}`
+    } y fondos retenidos hasta entrega (DELIVERED).`;
+
+    try {
+      let replyText = localFallback;
+      if (apiUrl) {
+        const headers = { "Content-Type": "application/json" };
+        if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
+        if (currentUser?.email) headers["x-user-email"] = String(currentUser.email);
+
+        const res = await fetch(`${apiUrl}/api/ai/assist`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            task: "LIVE_SELLER_REPLY",
+            payload: {
+              countryCode: country.code,
+              currencyCode: country.currency,
+              title: selectedItem.title,
+              question: msg.text,
+              price: Number((currentBidUsd * (country.rate || 1)).toFixed(2)),
+            },
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          replyText = data?.result?.reply || data?.result?.summary || localFallback;
+        }
+      }
+
+      const formatted = `@${msg.user} ${replyText}`;
+      onSendChat?.(formatted, { role: "AI_SELLER", badge: "IA Vendedor" });
+      setPinnedMessage({ user: "IA Vendedor", text: formatted });
+    } catch {
+      const formatted = `@${msg.user} ${localFallback}`;
+      onSendChat?.(formatted, { role: "AI_SELLER", badge: "IA Vendedor" });
+    } finally {
+      setAiReplyLoadingIdx(null);
+    }
+  }
+
+  async function handleQuickLiveAiAnalytics(perspective = "SELLER") {
+    if (!selectedItem || aiTipLoading) return;
+    setAiTipLoading(true);
+    setDrawerTab("ai");
+
+    const task = perspective === "SELLER" ? "SELLER_ANALYTICS" : "BUYER_ANALYTICS";
+    const smartCapUsd = Number((currentBidUsd * 1.12).toFixed(2));
+    const fallbackTip =
+      perspective === "SELLER"
+        ? `IA Vendedor: "${selectedItem.title}" lleva ${liveBidsCount} pujas (${formatCountryMoney(
+            currentBidUsd,
+            country
+          )}). Recomendación: mantén anti-sniping en +${antiSnipingAddSec}s y destaca el envío combinado.`
+        : `IA Comprador: total estimado con envío ${formatCountryMoney(
+            currentBidUsd + baseShipUsd,
+            country
+          )}. Tope sugerido (Max bid): ${formatCountryMoney(
+            smartCapUsd,
+            country
+          )} con protección escrow hasta DELIVERED.`;
+
+    try {
+      if (!apiUrl) {
+        setLiveAiTip(fallbackTip);
+        return;
+      }
+      const headers = { "Content-Type": "application/json" };
+      if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
+      if (currentUser?.email) headers["x-user-email"] = String(currentUser.email);
+
+      const res = await fetch(`${apiUrl}/api/ai/assist`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          task,
+          payload: {
+            countryCode: country.code,
+            currencyCode: country.currency,
+            focusTitle: selectedItem.title,
+            currentUsd: currentBidUsd,
+            shippingUsd: baseShipUsd,
+            totalBids: liveBidsCount,
+            suggestedSmartCapUsd: smartCapUsd,
+          },
+        }),
+      });
+      if (!res.ok) {
+        setLiveAiTip(fallbackTip);
+        return;
+      }
+      const data = await res.json();
+      const r = data?.result;
+      setLiveAiTip(
+        r?.headline || r?.summary || (Array.isArray(r?.insights) ? r.insights[0] : fallbackTip)
+      );
+    } catch {
+      setLiveAiTip(fallbackTip);
+    } finally {
+      setAiTipLoading(false);
+    }
+  }
+
+  function handleShareWhatsApp() {
+    if (!selectedItem || typeof window === "undefined") return;
+    const text = `🔴 ¡En vivo en SubastaLatam (${country.name})! "${selectedItem.title}" va en ${formatCountryMoney(
+      currentBidUsd,
+      country
+    )} con pago protegido PayPal y prueba SHA-256. Entra aquí: ${window.location.href}`;
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(text)}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+  }
 
   // === CONTROLES DE TRANSMISIÓN EN VIVO (CÁMARA + GRABACIÓN SHA-256) ===
   function startProofRecorder(stream) {
@@ -375,7 +530,6 @@ export default function SubastaLatamLiveStage({
 
     setIsRecordingProof(false);
 
-    // Reinicia grabación automáticamente si la cámara sigue encendida para el siguiente lote
     if (mediaStreamRef.current && mediaStreamRef.current.active) {
       startProofRecorder(mediaStreamRef.current);
     }
@@ -404,7 +558,7 @@ export default function SubastaLatamLiveStage({
       setLocalProofStatus(
         res?.queued
           ? `Clip en cola offline (SHA-256 ${sha ? sha.slice(0, 10) : "listo"})`
-          : `Prueba SHA-256 guardada en Wasabi`
+          : "Prueba SHA-256 guardada en Wasabi"
       );
       return { sha256: sha, queued: Boolean(res?.queued) };
     } catch (err) {
@@ -554,6 +708,7 @@ export default function SubastaLatamLiveStage({
       [selectedItem.id]: (prev[selectedItem.id] || 0) + 1,
     }));
     setLotState("WINNING");
+    triggerReaction("🔥");
     if (soundEnabled) playLiveTone(740, 0.07);
     activateAntiSnipingIfNeeded(
       `Vas ganando con ${formatCountryMoney(nextBidUsd, country)}.`
@@ -584,6 +739,7 @@ export default function SubastaLatamLiveStage({
     }));
     setLotState("WINNING");
     setMaxBidLocal("");
+    triggerReaction("💎");
     if (soundEnabled) playLiveTone(780, 0.09);
     activateAntiSnipingIfNeeded(
       `Oferta máxima registrada en ${country.currency}.`
@@ -631,7 +787,7 @@ export default function SubastaLatamLiveStage({
   function handleChatSubmit(e) {
     e.preventDefault();
     if (!chatInput.trim()) return;
-    onSendChat?.(chatInput.trim());
+    onSendChat?.(chatInput.trim(), { role: "VIEWER" });
     setChatInput("");
   }
 
@@ -652,9 +808,8 @@ export default function SubastaLatamLiveStage({
         alignItems: "start",
       }}
     >
-      {/* COLUMNA IZQUIERDA: ESTUDIO DEL VENDEDOR, TIEMPOS Y COLA */}
+      {/* COLUMNA IZQUIERDA: ESTUDIO DEL VENDEDOR, TIEMPOS, ANALÍTICA Y COLA */}
       <aside className="sl-stack" style={{ gap: 16 }}>
-        {/* PANEL DE CONTROL DE TRANSMISIÓN Y TIEMPOS DEL VENDEDOR */}
         <div className="sl-panel sl-stack" style={{ gap: 13 }}>
           <div
             style={{
@@ -866,7 +1021,7 @@ export default function SubastaLatamLiveStage({
 
                   <div>
                     <label className="sl-card-meta" style={{ fontSize: 11, marginBottom: 3 }}>
-                      Incremento mínimo ({country.currency}, opcional)
+                      Incremento mínimo ({country.currency})
                     </label>
                     <input
                       type="number"
@@ -987,7 +1142,7 @@ export default function SubastaLatamLiveStage({
                       checked={manualStartMode}
                       onChange={(e) => setManualStartMode(e.target.checked)}
                     />
-                    Iniciar reloj manualmente en cada lote
+                    Iniciar reloj manualmente
                   </label>
                   <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
                     <input
@@ -995,8 +1150,55 @@ export default function SubastaLatamLiveStage({
                       checked={autoAdvance}
                       onChange={(e) => setAutoAdvance(e.target.checked)}
                     />
-                    Avanzar automáticamente al cerrar
+                    Avanzar automáticamente
                   </label>
+                </div>
+              </div>
+
+              {/* 3. ASISTENTE IA RÁPIDO EN VIVO */}
+              <div
+                className="sl-stack"
+                style={{
+                  gap: 6,
+                  paddingTop: 10,
+                  borderTop: "1px solid var(--line)",
+                }}
+              >
+                <strong style={{ fontSize: 12.5 }}>
+                  3. Inteligencia Artificial en vivo (Vendedor / Comprador)
+                </strong>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <button
+                    type="button"
+                    disabled={aiTipLoading}
+                    onClick={() => handleQuickLiveAiAnalytics("SELLER")}
+                    className="sl-btn sl-btn-light"
+                    style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                  >
+                    <Bot size={13} />
+                    IA Vendedor
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiTipLoading}
+                    onClick={() => handleQuickLiveAiAnalytics("BUYER")}
+                    className="sl-btn sl-btn-light"
+                    style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                  >
+                    <Sparkles size={13} />
+                    IA Comprador
+                  </button>
+                  {onOpenAnalytics && (
+                    <button
+                      type="button"
+                      onClick={onOpenAnalytics}
+                      className="sl-btn sl-btn-dark"
+                      style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                    >
+                      <BarChart3 size={13} />
+                      Panel Analítica IA
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1109,7 +1311,7 @@ export default function SubastaLatamLiveStage({
 
           <div
             className="sl-stack"
-            style={{ gap: 6, maxHeight: 280, overflowY: "auto", paddingRight: 2 }}
+            style={{ gap: 6, maxHeight: 260, overflowY: "auto", paddingRight: 2 }}
           >
             {listings.map((item, idx) => {
               const active = item.id === selectedItem.id;
@@ -1155,7 +1357,7 @@ export default function SubastaLatamLiveStage({
         </div>
       </aside>
 
-      {/* COLUMNA DERECHA: ESCENARIO VERTICAL TIPO LIVE */}
+      {/* COLUMNA DERECHA: ESCENARIO VERTICAL TIPO TIKTOK LIVE */}
       <div
         style={{
           position: "relative",
@@ -1165,13 +1367,13 @@ export default function SubastaLatamLiveStage({
           color: "#ffffff",
           border: "1px solid #1e293b",
           boxShadow: "var(--shadow-md)",
-          minHeight: 680,
+          minHeight: 700,
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
         }}
       >
-        {/* CAPA DE VIDEO EN VIVO (CÁMARA / STREAM EXTERNO / PORTADA DEL LOTE) */}
+        {/* VIDEO EN VIVO / STREAM EXTERNO / PORTADA */}
         {isBroadcasting && streamMode === "CAMERA" ? (
           <video
             ref={liveVideoRef}
@@ -1237,15 +1439,39 @@ export default function SubastaLatamLiveStage({
             inset: 0,
             pointerEvents: "none",
             background:
-              "linear-gradient(180deg, rgba(2,6,23,0.72) 0%, rgba(2,6,23,0.14) 38%, rgba(2,6,23,0.9) 100%)",
+              "linear-gradient(180deg, rgba(2,6,23,0.72) 0%, rgba(2,6,23,0.12) 38%, rgba(2,6,23,0.92) 100%)",
           }}
         />
+
+        {/* REACCIONES FLOTANTES ANIMADAS (ESTILO TIKTOK LIVE) */}
+        <div
+          style={{
+            position: "absolute",
+            right: 14,
+            bottom: 215,
+            width: 72,
+            height: 220,
+            pointerEvents: "none",
+            zIndex: 4,
+            overflow: "hidden",
+          }}
+        >
+          {floatingReactions.map((r) => (
+            <span
+              key={r.id}
+              className="sl-float-bubble"
+              style={{ right: r.rightOffset }}
+            >
+              {r.emoji}
+            </span>
+          ))}
+        </div>
 
         {/* BARRA SUPERIOR */}
         <div
           style={{
             position: "relative",
-            zIndex: 2,
+            zIndex: 3,
             padding: 16,
             display: "flex",
             alignItems: "center",
@@ -1260,7 +1486,10 @@ export default function SubastaLatamLiveStage({
                 ? `EN VIVO · ${country.code}`
                 : `SALA LIVE · ${country.code}`}
             </span>
-            <span className="sl-badge">{selectedItem.itemCode || selectedItem.id}</span>
+            <span className="sl-badge">
+              <Eye size={12} /> {Math.max(1, chatMessages.length + liveBidsCount)} activos
+            </span>
+            <span className="sl-badge">❤️ {reactionCount}</span>
             {isRecordingProof && (
               <span
                 style={{
@@ -1276,35 +1505,19 @@ export default function SubastaLatamLiveStage({
                 ● REC SHA-256
               </span>
             )}
-            {effectiveProofStatus && (
-              <span
-                style={{
-                  padding: "4px 10px",
-                  borderRadius: 999,
-                  background: "rgba(16, 185, 129, 0.22)",
-                  border: "1px solid rgba(52, 211, 153, 0.45)",
-                  color: "#a7f3d0",
-                  fontSize: 11,
-                  fontWeight: 700,
-                }}
-              >
-                {effectiveProofStatus}
-              </span>
-            )}
           </div>
 
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            {!isBroadcasting && streamMode === "CAMERA" && (
-              <button
-                type="button"
-                onClick={() => handleStartCameraBroadcast(facingMode)}
-                className="sl-btn sl-btn-live"
-                style={{ minHeight: 32, padding: "5px 11px", fontSize: 11.5 }}
-              >
-                <Video size={13} />
-                Emitir cámara
-              </button>
-            )}
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <button
+              type="button"
+              onClick={handleShareWhatsApp}
+              className="sl-btn sl-btn-ghost-white"
+              style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+              title="Compartir Live por WhatsApp"
+            >
+              <Share2 size={13} />
+              Compartir
+            </button>
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
@@ -1342,25 +1555,62 @@ export default function SubastaLatamLiveStage({
           </div>
         </div>
 
-        {/* CAPA CENTRAL */}
+        {/* CAPA CENTRAL: BANNER, PINNED, DRAWERS Y CHAT TIPO TIKTOK */}
         <div
           style={{
             position: "relative",
-            zIndex: 2,
+            zIndex: 3,
             padding: "0 16px",
             flex: 1,
             display: "flex",
             flexDirection: "column",
             justifyContent: "flex-end",
-            gap: 10,
+            gap: 8,
             pointerEvents: "none",
           }}
         >
+          {pinnedMessage && (
+            <div
+              style={{
+                pointerEvents: "auto",
+                padding: "7px 11px",
+                borderRadius: 12,
+                background: "rgba(29, 78, 216, 0.82)",
+                border: "1px solid rgba(147, 197, 253, 0.55)",
+                fontSize: 11.5,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                maxWidth: 460,
+              }}
+            >
+              <span>
+                <Pin size={12} style={{ display: "inline", marginRight: 5 }} />
+                <strong>{pinnedMessage.user}:</strong> {pinnedMessage.text}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPinnedMessage(null)}
+                style={{
+                  background: "transparent",
+                  border: 0,
+                  color: "#dbeafe",
+                  cursor: "pointer",
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           {bannerNotice && (
             <div
               style={{
                 pointerEvents: "auto",
-                padding: "8px 12px",
+                padding: "7px 12px",
                 borderRadius: 12,
                 background: "rgba(2, 6, 23, 0.78)",
                 border: "1px solid rgba(255,255,255,0.16)",
@@ -1469,11 +1719,40 @@ export default function SubastaLatamLiveStage({
               )}
               <div style={{ color: "#94a3b8", fontSize: 11 }}>
                 Jurisdicción {legalCfg.countryName} ({legalCfg.taxLabel}{" "}
-                {legalCfg.taxRatePercent}%) · Retención hasta DELIVERED ·{" "}
-                {antiSnipingEnabled
-                  ? `Anti-sniping +${antiSnipingAddSec}s`
-                  : "Muerte súbita"}
-                .
+                {legalCfg.taxRatePercent}%) · Retención hasta DELIVERED.
+              </div>
+            </div>
+          )}
+
+          {drawerTab === "ai" && (liveAiTip || aiTipLoading) && (
+            <div
+              style={{
+                pointerEvents: "auto",
+                padding: 12,
+                borderRadius: 14,
+                background: "rgba(15, 23, 42, 0.94)",
+                border: "1px solid rgba(147, 197, 253, 0.45)",
+                maxWidth: 460,
+                fontSize: 12,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ color: "#93c5fd", display: "inline-flex", gap: 6, alignItems: "center" }}>
+                  <Bot size={14} /> Analítica IA en vivo
+                </strong>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab("items")}
+                  style={{ background: "transparent", border: 0, color: "#cbd5e1", cursor: "pointer", fontSize: 11 }}
+                >
+                  Cerrar
+                </button>
+              </div>
+              <div style={{ color: "#e2e8f0", lineHeight: 1.45 }}>
+                {aiTipLoading ? "Analizando pujas y margen con IA..." : liveAiTip}
               </div>
             </div>
           )}
@@ -1481,25 +1760,24 @@ export default function SubastaLatamLiveStage({
           {captionsEnabled && (
             <div
               style={{
-                padding: "8px 12px",
+                padding: "7px 11px",
                 borderRadius: 12,
-                background: "rgba(2, 6, 23, 0.68)",
+                background: "rgba(2, 6, 23, 0.65)",
                 border: "1px solid rgba(255,255,255,0.12)",
-                fontSize: 12,
+                fontSize: 11.5,
                 color: "#fef3c7",
-                maxWidth: 540,
+                maxWidth: 520,
               }}
             >
-              Subtítulos en vivo: Lote <strong>{selectedItem.title}</strong> · Tiempo{" "}
+              Subtítulos: <strong>{selectedItem.title}</strong> · Reloj{" "}
               <strong>{formatClock(configuredDurationSec)}</strong> ·{" "}
               {antiSnipingEnabled
                 ? `Anti-sniping +${antiSnipingAddSec}s`
                 : "Muerte súbita"}
-              .
             </div>
           )}
 
-          {/* CHAT SUPERPUESTO + BOTÓN DE PRUEBA */}
+          {/* CHAT FLOTANTE TIPO TIKTOK LIVE + BARRA LATERAL DE REACCIONES */}
           <div
             style={{
               pointerEvents: "auto",
@@ -1509,47 +1787,180 @@ export default function SubastaLatamLiveStage({
               gap: 10,
             }}
           >
-            <div
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                maxHeight: 145,
-                overflowY: "auto",
-                paddingRight: 4,
-              }}
-            >
-              {chatMessages.slice(-6).map((m, idx) => (
-                <div
-                  key={`${m.user}-${idx}`}
-                  style={{
-                    padding: "6px 10px",
-                    borderRadius: 11,
-                    background: "rgba(2, 6, 23, 0.62)",
-                    fontSize: 12,
-                    width: "fit-content",
-                    maxWidth: "100%",
-                  }}
-                >
-                  <strong style={{ color: "#6ee7b7" }}>{m.user}:</strong>{" "}
-                  <span style={{ color: "#f1f5f9" }}>{m.text}</span>
-                </div>
-              ))}
+            <div className="sl-tiktok-chat" style={{ flex: 1, maxWidth: "82%" }}>
+              {chatMessages.slice(-10).map((m, idx) => {
+                const isAiMsg = m.role === "AI_SELLER" || m.badge === "IA Vendedor";
+                const isHostMsg = m.role === "HOST";
+                return (
+                  <div
+                    key={`${m.user}-${idx}`}
+                    style={{
+                      padding: "6px 10px",
+                      borderRadius: 14,
+                      background: isAiMsg
+                        ? "rgba(29, 78, 216, 0.62)"
+                        : "rgba(2, 6, 23, 0.54)",
+                      backdropFilter: "blur(6px)",
+                      border: isAiMsg
+                        ? "1px solid rgba(147, 197, 253, 0.45)"
+                        : "1px solid rgba(255,255,255,0.1)",
+                      fontSize: 12,
+                      width: "fit-content",
+                      maxWidth: "100%",
+                      display: "flex",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 6,
+                    }}
+                  >
+                    {(m.badge || isHostMsg) && (
+                      <span
+                        style={{
+                          padding: "1px 6px",
+                          borderRadius: 999,
+                          fontSize: 10,
+                          fontWeight: 800,
+                          background: isAiMsg ? "#38bdf8" : "#f43f5e",
+                          color: "#0f172a",
+                        }}
+                      >
+                        {m.badge || "HOST"}
+                      </span>
+                    )}
+                    <strong style={{ color: isAiMsg ? "#bae6fd" : "#6ee7b7" }}>
+                      {m.user}:
+                    </strong>
+                    <span style={{ color: "#f8fafc" }}>{m.text}</span>
+
+                    {!isAiMsg && (
+                      <span style={{ display: "inline-flex", gap: 4, marginLeft: 2 }}>
+                        <button
+                          type="button"
+                          disabled={aiReplyLoadingIdx === idx}
+                          onClick={() => handleAiReplyToChat(m, idx)}
+                          title="Responder consulta con IA"
+                          style={{
+                            background: "rgba(255,255,255,0.14)",
+                            border: 0,
+                            borderRadius: 999,
+                            color: "#bae6fd",
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          {aiReplyLoadingIdx === idx ? "..." : "IA"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPinnedMessage(m)}
+                          title="Fijar consulta en pantalla"
+                          style={{
+                            background: "rgba(255,255,255,0.12)",
+                            border: 0,
+                            borderRadius: 999,
+                            color: "#e2e8f0",
+                            fontSize: 10,
+                            padding: "2px 5px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          📌
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
               <div ref={chatEndRef} />
             </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                setDrawerTab(drawerTab === "items" ? "proof" : "items")
-              }
-              className="sl-btn sl-btn-ghost-white"
-              style={{ flexShrink: 0, fontSize: 11.5, padding: "7px 11px" }}
+            {/* BARRA VERTICAL DE REACCIONES + ACCESOS RÁPIDOS (ESTILO TIKTOK) */}
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 7,
+                flexShrink: 0,
+              }}
             >
-              <FileCheck2 size={13} />
-              {drawerTab === "items" ? "Prueba SHA-256" : "Ocultar prueba"}
-            </button>
+              {REACTION_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => triggerReaction(emoji)}
+                  aria-label={`Enviar reacción ${emoji}`}
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.2)",
+                    background: "rgba(2, 6, 23, 0.62)",
+                    fontSize: 17,
+                    cursor: "pointer",
+                    display: "grid",
+                    placeItems: "center",
+                  }}
+                >
+                  {emoji}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() =>
+                  setDrawerTab(drawerTab === "proof" ? "items" : "proof")
+                }
+                title="Estado de prueba SHA-256"
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 999,
+                  border: "1px solid rgba(52, 211, 153, 0.45)",
+                  background: "rgba(2, 6, 23, 0.72)",
+                  color: "#6ee7b7",
+                  cursor: "pointer",
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <FileCheck2 size={16} />
+              </button>
+            </div>
+          </div>
+
+          {/* CONSULTAS RÁPIDAS DE UN TOCA SOBRE EL LIVE */}
+          <div
+            style={{
+              pointerEvents: "auto",
+              display: "flex",
+              gap: 6,
+              overflowX: "auto",
+              paddingBottom: 2,
+              scrollbarWidth: "none",
+            }}
+          >
+            {QUICK_LIVE_QUESTIONS.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => onSendChat?.(q, { role: "VIEWER", badge: "Consulta" })}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.2)",
+                  background: "rgba(2, 6, 23, 0.58)",
+                  color: "#e2e8f0",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  whiteSpace: "nowrap",
+                  cursor: "pointer",
+                }}
+              >
+                {q}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1557,9 +1968,9 @@ export default function SubastaLatamLiveStage({
         <div
           style={{
             position: "relative",
-            zIndex: 2,
-            marginTop: 12,
-            background: "rgba(2, 6, 23, 0.92)",
+            zIndex: 3,
+            marginTop: 8,
+            background: "rgba(2, 6, 23, 0.94)",
             borderTop: "1px solid rgba(255,255,255,0.12)",
           }}
         >
@@ -1579,7 +1990,7 @@ export default function SubastaLatamLiveStage({
             />
           </div>
 
-          <div className="sl-stack" style={{ padding: 16, gap: 12 }}>
+          <div className="sl-stack" style={{ padding: 14, gap: 10 }}>
             <div
               style={{
                 display: "flex",
@@ -1732,7 +2143,7 @@ export default function SubastaLatamLiveStage({
                 type="text"
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Agregar comentario al Live..."
+                placeholder="Escribe una consulta o comentario en el Live..."
                 className="sl-input"
               />
               <button type="submit" className="sl-btn sl-btn-ghost-white">
