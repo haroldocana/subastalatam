@@ -1,21 +1,3 @@
-### Mejoras y correcciones aplicadas a `src/data/catalogData.js`
-
-1. **Bug corregido en filtros de condición (`CONDITION_FILTERS` vs `INITIAL_LISTINGS`):** `pub-1` tenía `"Pre-propiedad - Excelente"` y no coincidía con el filtro `value: "Usado"` en `App.jsx`; lo mismo ocurría con `pub-4` y `pub-5` frente al filtro `"Disponible"`. Se normalizaron las etiquetas para que todos los filtros funcionen sin falsos negativos.
-2. **Alineación con `legalClausesByCountry.js`:**
-   - Se agregó **`US` (Estados Unidos)** en `COUNTRIES` para mantener paridad con `LEGAL_CLAUSES_BY_COUNTRY`.
-   - Se añadieron `locale` y `phonePrefix` a cada país (útil para formularios de registro y formato regional).
-   - Se agregó `depositUsd` en `pub-5` (*Venta de Casas*) para respaldar las cláusulas de enganche/arras.
-   - Se agregó la política **`pol-escrow-proof`** (retención hasta `DELIVERED`, tracking HMAC y video `SHA-256`) en `PLATFORM_POLICIES`.
-3. **Rendimiento y helpers reutilizables:**
-   - Caché de `Intl.NumberFormat` en `formatLocalAmount` para evitar recrear formateadores en cada render de tarjeta.
-   - Nuevos helpers seguros: `getCountry`, `getCountriesByRegion`, `usdToLocal`, `localToUsd` y `getCategoryFeeId`.
-4. **Mayor cobertura inicial de couriers (`INITIAL_CARRIERS`):** se añadieron couriers verificados para `SV`, `CR`, `PA`, `DO`, `PE`, `CL` y `US` además de `GT`, `MX` y `CO`.
-
----
-
-### `src/data/catalogData.js` actualizado
-
-```javascript
 export const COUNTRIES = {
   // Norteamérica y México
   US: {
@@ -1030,4 +1012,4 @@ export function formatLocalAmount(amount, country) {
 export function formatCountryMoney(usdAmount, country) {
   return formatLocalAmount(usdToLocal(usdAmount, country), country);
 }
-```
+
