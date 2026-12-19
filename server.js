@@ -5,6 +5,8 @@ import cors from "cors";
 import pg from "pg";
 import liveProofsRouter from "./routes/liveProofs.js";
 import trackingRouter from "./routes/tracking.js";
+import createMarketplaceOrdersRouter from "./routes/marketplaceOrders.js";
+import { evaluateOnboardingOptionB, createAiExtensionsRouter } from "./routes/aiValidation.js";
 
 const { Pool } = pg;
 const app = express();
@@ -693,23 +695,40 @@ app.post("/api/auth/register", async (req, res) => {
       ]
     );
 
-    const token = signAuthJwt(user);
+    const aiEval = await evaluateOnboardingOptionB({
+      pool,
+      user,
+      application: appRows[0],
+      callGeminiJson,
+      writeLog,
+      legalConsent,
+    });
+    const finalUser = aiEval.user || user;
+    const finalApplication = aiEval.application || appRows[0];
+    const token = signAuthJwt(finalUser);
 
     await writeLog({
       eventType: "REGISTRO_AUTH_JWT",
       actor: cleanEmail,
       countryCode: declaredCountry,
-      detail: `Cuenta creada con contraseña cifrada (rol ${safeRole}, riesgo=${fraudRiskScore}, legal=${legalConsent?.clauseVersion || "N/D"}). Pendiente de validación administrativa.`,
+      detail: `Cuenta creada (rol ${safeRole}, riesgo=${aiEval.riskScore}, decisión IA=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
     });
 
+    const registerMsg =
+      aiEval.decision === "AUTO_APPROVED"
+        ? "Cuenta de comprador verificada y aprobada automáticamente por IA. ¡Ya puedes comprar y participar!"
+        : aiEval.decision === "REJECTED"
+        ? "Tu solicitud fue retenida/rechazada automáticamente por seguridad antifraude. El administrador recibió el reporte."
+        : "Cuenta registrada y pre-auditada por IA. Pendiente de suscripción/aprobación final del administrador.";
+
     res.status(201).json({
-      message:
-        "Cuenta registrada y sesión iniciada. Las operaciones permanecen pendientes hasta la aprobación del administrador.",
+      message: registerMsg,
       token,
       expiresInSeconds: JWT_TTL_SECONDS,
-      isAdmin: isAdminUser(user),
-      user: sanitizeUser(user),
-      application: appRows[0],
+      isAdmin: isAdminUser(finalUser),
+      user: sanitizeUser(finalUser),
+      application: finalApplication,
+      aiValidation: aiEval.report,
     });
   } catch (err) {
     res.status(500).json({ error: `Error al registrar cuenta: ${err.message}` });
@@ -1574,21 +1593,34 @@ app.post("/api/onboarding/apply", async (req, res) => {
       ]
     );
 
-    const token = existingUsers.length === 0 ? signAuthJwt(user) : undefined;
+    const aiEval = await evaluateOnboardingOptionB({
+      pool,
+      user,
+      application: appRows[0],
+      callGeminiJson,
+      writeLog,
+      legalConsent,
+    });
+    const finalUser = aiEval.user || user;
+    const finalApplication = aiEval.application || appRows[0];
+    const token = existingUsers.length === 0 ? signAuthJwt(finalUser) : undefined;
 
     await writeLog({
       eventType: "SOLICITUD_REGISTRO_ANTIFRAUDE",
       actor: cleanEmail,
       countryCode: declaredCountry,
-      detail: `Rol ${safeRole} enviado a revisión del administrador (riesgo=${fraudRiskScore}, flags=${fraudFlags.join(",") || "ninguno"}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
+      detail: `Rol ${safeRole} evaluado por IA (riesgo=${aiEval.riskScore}, decisión=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
     });
 
     res.status(201).json({
       message:
-        "Registro enviado. Permanece bloqueado para operar hasta la validación del administrador del sistema.",
+        aiEval.decision === "AUTO_APPROVED"
+          ? "Registro de comprador aprobado automáticamente por validación IA (Opción B)."
+          : "Registro enviado y pre-auditado por IA. Queda pendiente de validación administrativa.",
       ...(token ? { token, expiresInSeconds: JWT_TTL_SECONDS } : {}),
-      application: appRows[0],
-      user: sanitizeUser(user),
+      application: finalApplication,
+      user: sanitizeUser(finalUser),
+      aiValidation: aiEval.report,
     });
   } catch (err) {
     res.status(500).json({ error: `Error en registro antifraude: ${err.message}` });
@@ -2972,6 +3004,32 @@ app.post("/api/webhooks/paypal", async (req, res) => {
     return res.status(500).json({ error: err.message });
   }
 });
+
+// Rutas Paso 2A: Marketplace real, Wasabi fotos, PayPal Orders v2, Analítica CSV/JSON, Reporte IA Admin, Feedback, Strikes y Sesiones Live
+app.use(
+  createMarketplaceOrdersRouter({
+    pool,
+    loadUserContext,
+    requireApprovedAccess,
+    requireCanBuy,
+    requireAdmin,
+    isAdminUser,
+    getPayPalAccessToken,
+    paypalApiBase: PAYPAL_API_BASE,
+    writeLog,
+  })
+);
+
+app.use(
+  createAiExtensionsRouter({
+    pool,
+    loadUserContext,
+    requireApprovedAccess,
+    isAdminUser,
+    callGeminiJson,
+    writeLog,
+  })
+);
 
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
