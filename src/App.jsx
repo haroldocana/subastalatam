@@ -1,3 +1,6 @@
+Aquí tienes `src/App.jsx` completo y actualizado con `LegalTermsGate`, `legalClausesByCountry` y el nuevo `LiveWonModal` (incluyendo manejo de estado `PAID` / `FAILED` / `PREVIEW` y recuperación directa con PayPal si el ganador no tiene método guardado):
+
+```jsx
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Search,
@@ -756,12 +759,26 @@ export default function App() {
     });
   }
 
-  async function handleSettleLiveWinnerFromStage(item, bidUsd) {
+  async function handleSettleLiveWinnerFromStage(item, bidUsd, proofMeta = null) {
     const winnerIdNum = Number(currentUser?.id) || 1;
+    const winnerLabel = getUserDisplayName(currentUser) || `Usuario #${winnerIdNum}`;
+    const settledAt = new Date().toLocaleString("es-419", {
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+
+    if (item?.id) {
+      setSelectedItemId(item.id);
+      setActiveBidByItem((prev) => ({ ...prev, [item.id]: bidUsd }));
+    }
+
     if (!API_URL) {
       setWonModalData({
-        winnerLabel: getUserDisplayName(currentUser) || `Usuario #${winnerIdNum}`,
+        winnerLabel,
         captureId: "PREVIEW-LOCAL",
+        chargeStatus: "PREVIEW",
+        proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
+        settledAt,
       });
       return true;
     }
@@ -778,10 +795,40 @@ export default function App() {
         }),
       });
       const data = await res.json();
+
+      if (res.status === 402) {
+        setWonModalData({
+          winnerLabel,
+          captureId: "",
+          chargeStatus: "FAILED",
+          proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
+          settledAt,
+        });
+        addLog({
+          type: "COBRO_LIVE_FALLIDO",
+          actor: currentUser?.email || winnerLabel,
+          detail: `Cobro automático rechazado en "${item.title}": sin método guardado activo. Se ofrece pago con PayPal.`,
+        });
+        return false;
+      }
+
       if (!res.ok) return false;
+
+      const captureId = data.charge?.provider_capture_id || "OK";
       setWonModalData({
-        winnerLabel: getUserDisplayName(currentUser) || `Usuario #${winnerIdNum}`,
-        captureId: data.charge?.provider_capture_id || "OK",
+        winnerLabel,
+        captureId,
+        chargeStatus: data.charge?.status || "PAID",
+        proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
+        settledAt,
+      });
+      addLog({
+        type: "COBRO_LIVE_APROBADO",
+        actor: currentUser?.email || winnerLabel,
+        detail: `Lote "${item.title}" adjudicado y cobrado (${captureId}) por ${formatCountryMoney(
+          bidUsd,
+          country
+        )}.`,
       });
       return true;
     } catch {
@@ -3323,8 +3370,22 @@ export default function App() {
         item={selectedItem}
         winnerLabel={wonModalData?.winnerLabel || "Ganador"}
         captureId={wonModalData?.captureId || ""}
+        chargeStatus={wonModalData?.chargeStatus || ""}
         formattedAmount={formatCountryMoney(currentBidUsd, country)}
         formattedShipping={formatCountryMoney(shippingUsd, country)}
+        formattedTotal={formatCountryMoney(currentBidUsd + shippingUsd, country)}
+        countryCode={country.code}
+        planId={activePlanId}
+        categoryId={checkoutCategoryId}
+        operationType={checkoutOperationType}
+        grossAmountUsd={currentBidUsd}
+        shippingUsd={shippingUsd}
+        proofHash={wonModalData?.proofHash || ""}
+        consentHash={lastLegalConsent?.consentHash || ""}
+        settledAt={wonModalData?.settledAt || ""}
+        onRetryCheckout={() =>
+          openCheckoutForItem(selectedItem, currentBidUsd + shippingUsd)
+        }
         onPrintReceipt={() => {
           setWonModalData(null);
           setView("live");
@@ -3351,3 +3412,4 @@ export default function App() {
     </div>
   );
 }
+```
