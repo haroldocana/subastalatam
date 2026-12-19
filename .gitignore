@@ -1,6 +1,3 @@
-Aquí tienes tu `.gitignore` actualizado y adaptado al stack de **SubastaLatam** (Vite/React, Node/Express, Supabase/PostgreSQL, PayPal, Gemini, Wasabi y pruebas de video locales):
-
-```gitignore
 # Dependencias y cachés
 node_modules/
 .pnpm-store/
@@ -70,4 +67,4 @@ Desktop.ini
 *.swp
 *.swo
 *~
-```
+
