@@ -846,6 +846,33 @@ p.sl-card-meta {
   border-bottom: 0;
 }
 
+/* CHAT FLOTANTE Y REACCIONES TIPO TIKTOK LIVE */
+.sl-tiktok-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding-top: 22px;
+  padding-right: 4px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 100%);
+}
+
+.sl-tiktok-chat::-webkit-scrollbar {
+  display: none;
+}
+
+.sl-float-bubble {
+  position: absolute;
+  bottom: 0;
+  font-size: 22px;
+  line-height: 1;
+  animation: sl-float-up 1.85s ease-out forwards;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
+}
+
 /* MODALES Y REPRODUCTOR */
 [role="dialog"] > .sl-panel {
   animation: sl-modal-in 0.18s ease-out;
@@ -915,6 +942,20 @@ p.sl-card-meta {
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sl-float-up {
+  0% {
+    transform: translateY(0) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-195px) translateX(-12px) scale(1.25);
+    opacity: 0;
   }
 }
 
