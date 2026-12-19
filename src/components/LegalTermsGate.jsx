@@ -61,6 +61,8 @@ export default function LegalTermsGate({
         acceptedAtUtc: new Date().toISOString(),
         snapshot: pack.financialBreakdownUsd,
       });
+    } catch {
+      // El componente padre gestiona el registro/fallback
     } finally {
       setSubmitting(false);
     }
@@ -70,10 +72,25 @@ export default function LegalTermsGate({
 
   return (
     <div className="sl-panel sl-stack" style={{ gap: 12, padding: 16 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-        <strong style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          gap: 8,
+          flexWrap: "wrap",
+        }}
+      >
+        <strong
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            fontSize: 13,
+          }}
+        >
           <ShieldAlert size={16} />
-          Cláusulas legales, comisiones e impuestos · {pack.countryName} ({pack.version})
+          Cláusulas legales, comisiones e impuestos · {pack.countryName} (
+          {pack.version})
         </strong>
         <span className="sl-card-meta">
           Rol: {role} · Plan: {pack.subscriptionPlan.label}
@@ -95,7 +112,8 @@ export default function LegalTermsGate({
         >
           <Lock size={15} />
           <span>
-            Acceso restringido para este rol hasta aprobación administrativa y suscripción activa.
+            Acceso restringido para este rol hasta aprobación administrativa y
+            suscripción activa.
           </span>
         </div>
       )}
@@ -113,12 +131,17 @@ export default function LegalTermsGate({
         }}
       >
         <div className="sl-card-meta">
-          Comisión: <strong>${fb.platformCommissionUsd.toFixed(2)}</strong> ({fb.platformCommissionPercent}%)
+          Comisión: <strong>${fb.platformCommissionUsd.toFixed(2)}</strong> (
+          {fb.platformCommissionPercent}%)
+          {fb.commissionDiscountPercent > 0
+            ? ` · -${fb.commissionDiscountPercent}% plan`
+            : ""}
           {fb.minApplied ? " · mín" : ""}
           {fb.cappedApplied ? " · tope" : ""}
         </div>
         <div className="sl-card-meta">
-          {fb.taxLabel} estimado: <strong>{fb.taxRatePercent}%</strong>
+          {fb.taxLabel} estimado: <strong>{fb.taxRatePercent}%</strong> ($
+          {fb.estimatedTaxUsd.toFixed(2)})
         </div>
         <div className="sl-card-meta">
           Envío base: <strong>${fb.shippingUsd.toFixed(2)}</strong>
@@ -150,9 +173,17 @@ export default function LegalTermsGate({
           onChange={(e) => handleToggle(e.target.checked)}
           style={{ marginTop: 3 }}
         />
-        <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+        <span
+          style={{
+            display: "inline-flex",
+            gap: 6,
+            alignItems: "center",
+            flexWrap: "wrap",
+          }}
+        >
           <CheckSquare size={15} />
-          Acepto las cláusulas de compraventa, comisiones, impuestos, penalizaciones y retención hasta entrega.
+          Acepto las cláusulas de compraventa, comisiones, impuestos,
+          penalizaciones y retención hasta entrega.
         </span>
       </label>
     </div>
