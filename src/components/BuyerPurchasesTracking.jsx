@@ -1,4 +1,3 @@
-```jsx
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   PackageCheck,
@@ -851,4 +850,3 @@ export default function BuyerPurchasesTracking({ currentUser }) {
     </section>
   );
 }
-```
