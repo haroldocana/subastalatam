@@ -1,4 +1,3 @@
-```jsx
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Truck,
@@ -688,4 +687,3 @@ export default function CarrierRegistration({
     </section>
   );
 }
-```
