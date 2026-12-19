@@ -103,6 +103,54 @@ export const LEGAL_CLAUSES_BY_COUNTRY = {
     consumerNotice:
       "Sujeto a disposiciones fiscales y de comercio electrónico vigentes en México; operaciones inmobiliarias y automotrices requieren formalización notarial o vehicular local.",
   },
+  SV: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "SV",
+    countryName: "El Salvador",
+    taxLabel: "IVA",
+    taxRatePercent: 13,
+    platformCommissionPercent: 8,
+  },
+  HN: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "HN",
+    countryName: "Honduras",
+    taxLabel: "ISV",
+    taxRatePercent: 15,
+    platformCommissionPercent: 8,
+  },
+  NI: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "NI",
+    countryName: "Nicaragua",
+    taxLabel: "IVA",
+    taxRatePercent: 15,
+    platformCommissionPercent: 8,
+  },
+  CR: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "CR",
+    countryName: "Costa Rica",
+    taxLabel: "IVA",
+    taxRatePercent: 13,
+    platformCommissionPercent: 8.5,
+  },
+  PA: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "PA",
+    countryName: "Panamá",
+    taxLabel: "ITBMS",
+    taxRatePercent: 7,
+    platformCommissionPercent: 8,
+  },
+  DO: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "DO",
+    countryName: "República Dominicana",
+    taxLabel: "ITBIS",
+    taxRatePercent: 18,
+    platformCommissionPercent: 8.5,
+  },
   CO: {
     ...DEFAULT_LEGAL_CONFIG,
     countryCode: "CO",
@@ -112,6 +160,38 @@ export const LEGAL_CLAUSES_BY_COUNTRY = {
     platformCommissionPercent: 8.5,
     consumerNotice:
       "Sujeto a normativa tributaria y de protección al consumidor en Colombia; la liberación de fondos al vendedor y transportista depende de evidencia de entrega sin controversia.",
+  },
+  PE: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "PE",
+    countryName: "Perú",
+    taxLabel: "IGV",
+    taxRatePercent: 18,
+    platformCommissionPercent: 8.5,
+  },
+  CL: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "CL",
+    countryName: "Chile",
+    taxLabel: "IVA",
+    taxRatePercent: 19,
+    platformCommissionPercent: 8.5,
+  },
+  AR: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "AR",
+    countryName: "Argentina",
+    taxLabel: "IVA",
+    taxRatePercent: 21,
+    platformCommissionPercent: 8.5,
+  },
+  EC: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "EC",
+    countryName: "Ecuador",
+    taxLabel: "IVA",
+    taxRatePercent: 15,
+    platformCommissionPercent: 8.5,
   },
   US: {
     ...DEFAULT_LEGAL_CONFIG,
@@ -159,16 +239,21 @@ export function calculateCappedCommissionUsd({
   const baseRate = Number(
     plan.commissionRatePercent ?? countryFallbackRatePercent
   );
+  const discountPercent = Number(plan.commissionDiscountPercent) || 0;
+  const effectiveRatePercent = Number(
+    (baseRate * (1 - discountPercent / 100)).toFixed(2)
+  );
   const rawCommission = (gross * baseRate) / 100;
-  const discountedCommission =
-    rawCommission * (1 - (Number(plan.commissionDiscountPercent) || 0) / 100);
+  const discountedCommission = rawCommission * (1 - discountPercent / 100);
 
   if (gross === 0) {
     return {
       planId: plan.id,
       categoryId: capRule.id,
       feeModel: capRule.feeModel,
-      effectiveRatePercent: baseRate,
+      baseRatePercent: baseRate,
+      commissionDiscountPercent: discountPercent,
+      effectiveRatePercent,
       minFeeUsd: capRule.minFeeUsd,
       capFeeUsd: capRule.capFeeUsd,
       cappedApplied: false,
@@ -196,7 +281,9 @@ export function calculateCappedCommissionUsd({
     planId: plan.id,
     categoryId: capRule.id,
     feeModel: capRule.feeModel,
-    effectiveRatePercent: baseRate,
+    baseRatePercent: baseRate,
+    commissionDiscountPercent: discountPercent,
+    effectiveRatePercent,
     minFeeUsd: capRule.minFeeUsd,
     capFeeUsd: capRule.capFeeUsd,
     minApplied,
@@ -262,6 +349,8 @@ export function buildTransactionClauses({
       grossAmountUsd: gross,
       shippingUsd: shipping,
       subscriptionMonthlyUsd: plan.monthlyFeeUsd,
+      baseCommissionPercent: feeCalc.baseRatePercent,
+      commissionDiscountPercent: feeCalc.commissionDiscountPercent,
       platformCommissionPercent: feeCalc.effectiveRatePercent,
       platformCommissionUsd: feeCalc.commissionUsd,
       minFeeUsd: feeCalc.minFeeUsd,
@@ -281,7 +370,7 @@ export function buildTransactionClauses({
       {
         id: "PLAN_AND_CAP_RULES",
         title: `Plan ${plan.label} y tope en ${capRule.label}`,
-        text: `Suscripción mensual referencial: $${plan.monthlyFeeUsd} USD. Comisión calculada: $${feeCalc.commissionUsd} USD (rango $${capRule.minFeeUsd}–$${capRule.capFeeUsd} USD).`,
+        text: `Suscripción mensual referencial: $${plan.monthlyFeeUsd} USD. Comisión efectiva: ${feeCalc.effectiveRatePercent}% ($${feeCalc.commissionUsd} USD; rango $${capRule.minFeeUsd}–$${capRule.capFeeUsd} USD).`,
       },
       {
         id: "ESCROW_RELEASE",
