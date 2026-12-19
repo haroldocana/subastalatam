@@ -15,11 +15,27 @@ import {
   Play,
   Send,
   Gavel,
+  Video,
+  VideoOff,
+  Mic,
+  MicOff,
+  Settings2,
+  Plus,
+  Camera,
 } from "lucide-react";
 import { formatCountryMoney, localToUsd } from "../data/catalogData";
 import { getLegalConfig } from "../data/legalClausesByCountry";
+import { submitOrQueueProofClip } from "../utils/proofQueue";
 
-const INITIAL_LOT_SECONDS = 18;
+const DURATION_PRESETS = [
+  { label: "15s", seconds: 15 },
+  { label: "30s", seconds: 30 },
+  { label: "60s", seconds: 60 },
+  { label: "2m", seconds: 120 },
+  { label: "5m", seconds: 300 },
+];
+
+const ANTISNIPE_OPTIONS = [5, 8, 10, 15];
 
 function playLiveTone(freq = 660, durationSec = 0.08) {
   if (typeof window === "undefined") return;
@@ -43,6 +59,63 @@ function playLiveTone(freq = 660, durationSec = 0.08) {
   }
 }
 
+function formatClock(totalSeconds) {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function parseExternalStreamUrl(rawUrl = "") {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return null;
+
+  try {
+    const u = new URL(clean);
+    const host = u.hostname.toLowerCase();
+
+    if (host.includes("youtube.com") || host.includes("youtu.be")) {
+      let videoId = "";
+      if (host.includes("youtu.be")) {
+        videoId = u.pathname.replace(/^\/+/, "").split("/")[0];
+      } else if (u.pathname.startsWith("/live/")) {
+        videoId = u.pathname.split("/live/")[1]?.split("/")[0] || "";
+      } else if (u.pathname.startsWith("/embed/")) {
+        videoId = u.pathname.split("/embed/")[1]?.split("/")[0] || "";
+      } else {
+        videoId = u.searchParams.get("v") || "";
+      }
+      if (videoId) {
+        return {
+          kind: "iframe",
+          src: `https://www.youtube.com/embed/${encodeURIComponent(
+            videoId
+          )}?autoplay=1&mute=1&rel=0`,
+        };
+      }
+    }
+
+    if (/\.(mp4|webm|ogg)(\?|$)/i.test(u.pathname)) {
+      return { kind: "video", src: clean };
+    }
+
+    return { kind: "iframe", src: clean };
+  } catch {
+    return null;
+  }
+}
+
+function pickSupportedRecorderMime() {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = [
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+    "video/mp4",
+  ];
+  return candidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || "";
+}
+
 export default function SubastaLatamLiveStage({
   country,
   listings = [],
@@ -61,20 +134,49 @@ export default function SubastaLatamLiveStage({
   proofStatusText = "",
 }) {
   const [drawerTab, setDrawerTab] = useState("items"); // "items" | "proof"
+  const [showSellerConfig, setShowSellerConfig] = useState(true);
   const [chatInput, setChatInput] = useState("");
   const [maxBidLocal, setMaxBidLocal] = useState("");
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [secondsLeft, setSecondsLeft] = useState(INITIAL_LOT_SECONDS);
+
+  // Configuración del vendedor para tiempos y pujas
+  const [configuredDurationSec, setConfiguredDurationSec] = useState(30);
+  const [customDurationInput, setCustomDurationInput] = useState("30");
+  const [antiSnipingEnabled, setAntiSnipingEnabled] = useState(true);
+  const [antiSnipingAddSec, setAntiSnipingAddSec] = useState(8);
+  const [customStepLocal, setCustomStepLocal] = useState("");
+  const [manualStartMode, setManualStartMode] = useState(false);
+
+  // Estado del reloj y lote
+  const [secondsLeft, setSecondsLeft] = useState(30);
   const [timerPaused, setTimerPaused] = useState(false);
   const [lotState, setLotState] = useState("LIVE"); // "LIVE" | "WINNING" | "SOLD_OUT" | "PAYMENT_FAILED"
   const [leaderByItem, setLeaderByItem] = useState({});
   const [bidCountByItem, setBidCountByItem] = useState({});
   const [bannerNotice, setBannerNotice] = useState("");
-  const [autoAdvance, setAutoAdvance] = useState(true);
+  const [autoAdvance, setAutoAdvance] = useState(false);
   const [settling, setSettling] = useState(false);
+
+  // Estudio de transmisión en vivo (Cámara / Mic / Grabación SHA-256 / Stream externo)
+  const [streamMode, setStreamMode] = useState("CAMERA"); // "CAMERA" | "EXTERNAL"
+  const [externalStreamInput, setExternalStreamInput] = useState("");
+  const [activeExternalStream, setActiveExternalStream] = useState(null);
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
+  const [micMuted, setMicMuted] = useState(false);
+  const [facingMode, setFacingMode] = useState("user"); // "user" | "environment"
+  const [cameraError, setCameraError] = useState("");
+  const [isRecordingProof, setIsRecordingProof] = useState(false);
+  const [localProofStatus, setLocalProofStatus] = useState("");
+  const [lastProofSha, setLastProofSha] = useState("");
 
   const advanceTimerRef = useRef(null);
   const chatEndRef = useRef(null);
+  const liveVideoRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const recordedChunksRef = useRef([]);
+  const recordingStartedAtRef = useRef(0);
+  const liveSessionIdRef = useRef(`live-${Date.now()}`);
 
   const legalCfg = useMemo(() => getLegalConfig(country?.code), [country?.code]);
 
@@ -84,15 +186,18 @@ export default function SubastaLatamLiveStage({
   }, [selectedItem, activeBidByItem]);
 
   const stepUsd = useMemo(() => {
+    const customNum = parseFloat(customStepLocal);
+    if (Number.isFinite(customNum) && customNum > 0) {
+      return Number(localToUsd(customNum, country).toFixed(4));
+    }
     if (currentBidUsd >= 500) return 25;
     if (currentBidUsd >= 100) return 10;
     if (currentBidUsd >= 20) return 2;
     return 1;
-  }, [currentBidUsd]);
+  }, [currentBidUsd, customStepLocal, country]);
 
   const nextBidUsd = Number((currentBidUsd + stepUsd).toFixed(2));
 
-  // Envío combinado transparente por país (respeta shippingUsd === 0)
   const hasPhysicalShipping =
     selectedItem?.shippingUsd === undefined ||
     selectedItem?.shippingUsd === null ||
@@ -109,34 +214,57 @@ export default function SubastaLatamLiveStage({
   const liveBidsCount =
     (selectedItem?.bidsCount || 0) +
     ((selectedItem && bidCountByItem[selectedItem.id]) || 0);
+  const effectiveProofStatus = localProofStatus || proofStatusText;
 
-  // Reinicio limpio al cambiar de lote
+  // Vincula el MediaStream al elemento <video> cuando está en vivo
+  useEffect(() => {
+    if (liveVideoRef.current && mediaStreamRef.current && isBroadcasting) {
+      liveVideoRef.current.srcObject = mediaStreamRef.current;
+      liveVideoRef.current.play?.().catch(() => {});
+    }
+  }, [isBroadcasting, streamMode]);
+
+  // Limpieza total de cámara y grabación al desmontar
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignorar
+        }
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
+    };
+  }, []);
+
+  // Reinicio limpio al cambiar de lote respetando la duración configurada por el vendedor
   useEffect(() => {
     if (advanceTimerRef.current) {
       clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = null;
     }
-    setSecondsLeft(INITIAL_LOT_SECONDS);
-    setTimerPaused(false);
+    setSecondsLeft(configuredDurationSec);
+    setTimerPaused(manualStartMode);
     setMaxBidLocal("");
     setLotState(selectedItem?.status === "LIVE" ? "LIVE" : "WINNING");
-    setBannerNotice("");
-  }, [selectedItem?.id, selectedItem?.status]);
+    setBannerNotice(
+      manualStartMode
+        ? `Lote listo (${formatClock(configuredDurationSec)}). Pulsa 'Iniciar reloj' para abrir la cuenta regresiva.`
+        : ""
+    );
+  }, [selectedItem?.id, selectedItem?.status, configuredDurationSec, manualStartMode]);
 
-  useEffect(() => {
-    return () => {
-      if (advanceTimerRef.current) {
-        clearTimeout(advanceTimerRef.current);
-      }
-    };
-  }, []);
-
-  // Scroll automático del chat Live
+  // Scroll automático del chat
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [chatMessages.length]);
 
-  // Cuenta regresiva pura (sin efectos secundarios dentro del updater)
+  // Cuenta regresiva pura
   useEffect(() => {
     if (
       timerPaused ||
@@ -181,7 +309,7 @@ export default function SubastaLatamLiveStage({
 
     setLotState("SOLD_OUT");
     setBannerNotice(
-      "Lote cerrado · Verificando cobro automático y prueba SHA-256."
+      "Tiempo finalizado · Pulsa 'Liquidar ganador' o verifica el cobro automático y prueba SHA-256."
     );
     if (soundEnabled) playLiveTone(880, 0.14);
 
@@ -190,14 +318,225 @@ export default function SubastaLatamLiveStage({
       const next = listings[(idx + 1) % listings.length];
       advanceTimerRef.current = setTimeout(() => {
         onSelectItem?.(next.id);
-      }, 2800);
+      }, 3000);
     }
   }, [secondsLeft, lotState, autoAdvance, listings, selectedItem, onSelectItem, soundEnabled]);
 
+  // === CONTROLES DE TRANSMISIÓN EN VIVO (CÁMARA + GRABACIÓN SHA-256) ===
+  function startProofRecorder(stream) {
+    if (typeof MediaRecorder === "undefined" || !stream) return;
+    try {
+      recordedChunksRef.current = [];
+      const mimeType = pickSupportedRecorderMime();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.start(1000);
+      mediaRecorderRef.current = recorder;
+      recordingStartedAtRef.current = Date.now();
+      setIsRecordingProof(true);
+      setLocalProofStatus("Grabando prueba SHA-256 en vivo...");
+    } catch {
+      setIsRecordingProof(false);
+    }
+  }
+
+  async function finalizeAndUploadProof(item, bidUsd) {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === "inactive") {
+      return lastProofSha ? { sha256: lastProofSha } : null;
+    }
+
+    const offsetSec = Math.max(
+      0,
+      Math.floor((Date.now() - recordingStartedAtRef.current) / 1000)
+    );
+
+    const blob = await new Promise((resolve) => {
+      const prevOnStop = recorder.onstop;
+      recorder.onstop = () => {
+        prevOnStop?.();
+        const mime = recorder.mimeType || "video/webm";
+        resolve(new Blob(recordedChunksRef.current, { type: mime }));
+      };
+      try {
+        recorder.stop();
+      } catch {
+        resolve(null);
+      }
+    });
+
+    setIsRecordingProof(false);
+
+    // Reinicia grabación automáticamente si la cámara sigue encendida para el siguiente lote
+    if (mediaStreamRef.current && mediaStreamRef.current.active) {
+      startProofRecorder(mediaStreamRef.current);
+    }
+
+    if (!blob || blob.size <= 0) return null;
+
+    setLocalProofStatus("Calculando SHA-256 y subiendo clip...");
+    try {
+      const headers = {};
+      if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
+      if (currentUser?.email) headers["x-user-email"] = currentUser.email;
+
+      const res = await submitOrQueueProofClip({
+        blob,
+        listingId: item.dbId || 1,
+        winnerId: currentUser?.id || 1,
+        winningBidAmount: Number((bidUsd * (country?.rate || 1)).toFixed(2)),
+        currency: country?.currency || "USD",
+        liveSessionId: liveSessionIdRef.current,
+        wonOffsetSeconds: offsetSec,
+        headers,
+      });
+
+      const sha = res?.clientSha256 || res?.response?.integrity?.sha256 || "";
+      if (sha) setLastProofSha(sha);
+      setLocalProofStatus(
+        res?.queued
+          ? `Clip en cola offline (SHA-256 ${sha ? sha.slice(0, 10) : "listo"})`
+          : `Prueba SHA-256 guardada en Wasabi`
+      );
+      return { sha256: sha, queued: Boolean(res?.queued) };
+    } catch (err) {
+      setLocalProofStatus(`Error guardando prueba: ${err.message}`);
+      return null;
+    }
+  }
+
+  async function handleStartCameraBroadcast(nextFacing = facingMode) {
+    setCameraError("");
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      setCameraError(
+        "Tu navegador no permite acceso a cámara/micrófono (requiere HTTPS)."
+      );
+      return;
+    }
+
+    try {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: nextFacing,
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: true,
+      });
+
+      mediaStreamRef.current = stream;
+      setStreamMode("CAMERA");
+      setActiveExternalStream(null);
+      setIsBroadcasting(true);
+      setMicMuted(false);
+      setFacingMode(nextFacing);
+      liveSessionIdRef.current = `live-${country.code.toLowerCase()}-${Date.now()}`;
+
+      if (liveVideoRef.current) {
+        liveVideoRef.current.srcObject = stream;
+        liveVideoRef.current.play?.().catch(() => {});
+      }
+
+      startProofRecorder(stream);
+      setBannerNotice("Transmisión en vivo iniciada con cámara y grabación SHA-256.");
+    } catch (err) {
+      setCameraError(
+        err?.name === "NotAllowedError"
+          ? "Permiso de cámara/micrófono denegado en el navegador."
+          : `No se pudo iniciar la cámara: ${err.message}`
+      );
+    }
+  }
+
+  function handleStopCameraBroadcast() {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignorar
+      }
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (liveVideoRef.current) {
+      liveVideoRef.current.srcObject = null;
+    }
+    setIsBroadcasting(false);
+    setIsRecordingProof(false);
+    setLocalProofStatus("Transmisión detenida");
+    setBannerNotice("Transmisión en vivo finalizada.");
+  }
+
+  function handleToggleMic() {
+    if (!mediaStreamRef.current) return;
+    const nextMuted = !micMuted;
+    mediaStreamRef.current.getAudioTracks().forEach((track) => {
+      track.enabled = !nextMuted;
+    });
+    setMicMuted(nextMuted);
+  }
+
+  function handleSwitchCamera() {
+    const nextFacing = facingMode === "user" ? "environment" : "user";
+    handleStartCameraBroadcast(nextFacing);
+  }
+
+  function handleConnectExternalStream(e) {
+    e.preventDefault();
+    setCameraError("");
+    const parsed = parseExternalStreamUrl(externalStreamInput);
+    if (!parsed) {
+      setCameraError(
+        "Ingresa una URL válida (YouTube Live, embed HLS o video en vivo HTTPS)."
+      );
+      return;
+    }
+    if (isBroadcasting) handleStopCameraBroadcast();
+    setStreamMode("EXTERNAL");
+    setActiveExternalStream(parsed);
+    setBannerNotice("Transmisión externa conectada al escenario Live.");
+  }
+
+  // === CONTROLES DE TIEMPO DEL VENDEDOR ===
+  function applyLotDuration(sec) {
+    const clamped = Math.min(600, Math.max(10, Math.floor(Number(sec) || 30)));
+    setConfiguredDurationSec(clamped);
+    setCustomDurationInput(String(clamped));
+    setSecondsLeft(clamped);
+    if (lotState === "SOLD_OUT") setLotState("LIVE");
+    setBannerNotice(`Tiempo de puja configurado a ${formatClock(clamped)}.`);
+  }
+
+  function handleAddSeconds(deltaSec) {
+    if (isPausedByAdmin) return;
+    if (lotState === "SOLD_OUT") setLotState("LIVE");
+    setSecondsLeft((prev) => Math.min(600, prev + deltaSec));
+    setBannerNotice(`Vendedor extendió el tiempo en +${deltaSec}s.`);
+  }
+
   function activateAntiSnipingIfNeeded(defaultNotice) {
-    if (secondsLeft <= 5) {
-      setSecondsLeft(8);
-      setBannerNotice("Anti-sniping activado: +8s para pujas justas.");
+    if (antiSnipingEnabled && secondsLeft <= antiSnipingAddSec) {
+      setSecondsLeft(antiSnipingAddSec);
+      setBannerNotice(
+        `Anti-sniping activado: +${antiSnipingAddSec}s para pujas justas.`
+      );
     } else {
       setBannerNotice(defaultNotice);
     }
@@ -205,6 +544,7 @@ export default function SubastaLatamLiveStage({
 
   function handleQuickBid() {
     if (!selectedItem || isPausedByAdmin || lotState === "SOLD_OUT") return;
+    if (timerPaused) setTimerPaused(false);
     onQuickBidUsd?.(selectedItem, nextBidUsd);
     const bidder =
       currentUser?.name || currentUser?.email || `comprador_${country.code.toLowerCase()}`;
@@ -234,9 +574,9 @@ export default function SubastaLatamLiveStage({
       return;
     }
 
+    if (timerPaused) setTimerPaused(false);
     onMaxBidUsd?.(selectedItem, usdVal, val);
-    const bidder =
-      currentUser?.name || currentUser?.email || "tu_oferta_maxima";
+    const bidder = currentUser?.name || currentUser?.email || "tu_oferta_maxima";
     setLeaderByItem((prev) => ({ ...prev, [selectedItem.id]: bidder }));
     setBidCountByItem((prev) => ({
       ...prev,
@@ -258,7 +598,8 @@ export default function SubastaLatamLiveStage({
     }
     setSettling(true);
     try {
-      const ok = await onSettleWinner?.(selectedItem, currentBidUsd);
+      const proofMeta = await finalizeAndUploadProof(selectedItem, currentBidUsd);
+      const ok = await onSettleWinner?.(selectedItem, currentBidUsd, proofMeta);
       if (ok === false) {
         setLotState("PAYMENT_FAILED");
         setBannerNotice(
@@ -281,8 +622,10 @@ export default function SubastaLatamLiveStage({
     }
     setLotState("LIVE");
     setTimerPaused(false);
-    setSecondsLeft(INITIAL_LOT_SECONDS);
-    setBannerNotice("Lote reabierto para nuevas pujas en vivo.");
+    setSecondsLeft(configuredDurationSec);
+    setBannerNotice(
+      `Lote reabierto con ${formatClock(configuredDurationSec)} para nuevas pujas.`
+    );
   }
 
   function handleChatSubmit(e) {
@@ -296,7 +639,7 @@ export default function SubastaLatamLiveStage({
 
   const progressPct = Math.max(
     0,
-    Math.min(100, (secondsLeft / INITIAL_LOT_SECONDS) * 100)
+    Math.min(100, (secondsLeft / Math.max(1, configuredDurationSec)) * 100)
   );
   const canBid = !isPausedByAdmin && lotState !== "SOLD_OUT";
 
@@ -309,9 +652,10 @@ export default function SubastaLatamLiveStage({
         alignItems: "start",
       }}
     >
-      {/* COLUMNA IZQUIERDA: CONFIANZA, REGLAS Y COLA DE LOTES */}
+      {/* COLUMNA IZQUIERDA: ESTUDIO DEL VENDEDOR, TIEMPOS Y COLA */}
       <aside className="sl-stack" style={{ gap: 16 }}>
-        <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+        {/* PANEL DE CONTROL DE TRANSMISIÓN Y TIEMPOS DEL VENDEDOR */}
+        <div className="sl-panel sl-stack" style={{ gap: 13 }}>
           <div
             style={{
               display: "flex",
@@ -340,37 +684,329 @@ export default function SubastaLatamLiveStage({
                 {country.eventTitle}
               </p>
             </div>
-            <span
-              style={{
-                padding: "4px 10px",
-                borderRadius: 999,
-                fontSize: 11,
-                fontWeight: 800,
-                background: "#ecfdf5",
-                color: "#065f46",
-                border: "1px solid #a7f3d0",
-                whiteSpace: "nowrap",
-              }}
+            <button
+              type="button"
+              onClick={() => setShowSellerConfig((v) => !v)}
+              className="sl-btn sl-btn-light"
+              style={{ minHeight: 30, padding: "5px 10px", fontSize: 11.5 }}
             >
-              99.7% confianza
-            </span>
+              <Settings2 size={13} />
+              {showSellerConfig ? "Ocultar estudio" : "Estudio vendedor"}
+            </button>
           </div>
 
-          <div className="sl-grid-3" style={{ gap: 8, textAlign: "center" }}>
+          {showSellerConfig && (
             <div
+              className="sl-stack"
               style={{
-                padding: "9px 6px",
-                borderRadius: 12,
+                gap: 12,
+                padding: 12,
+                borderRadius: 14,
                 background: "var(--surface-soft)",
                 border: "1px solid var(--line)",
               }}
             >
-              <strong style={{ fontSize: 13 }}>4.9 ★</strong>
-              <div style={{ fontSize: 11, color: "var(--muted)" }}>Descripción</div>
+              {/* 1. TRANSMISIÓN EN VIVO */}
+              <div className="sl-stack" style={{ gap: 8 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <strong style={{ fontSize: 12.5 }}>
+                    1. Transmisión en vivo (Estudio)
+                  </strong>
+                  <div style={{ display: "inline-flex", gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => setStreamMode("CAMERA")}
+                      className={`sl-cat-btn ${streamMode === "CAMERA" ? "is-active" : ""}`}
+                      style={{ padding: "3px 9px", fontSize: 11 }}
+                    >
+                      Cámara
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStreamMode("EXTERNAL")}
+                      className={`sl-cat-btn ${streamMode === "EXTERNAL" ? "is-active" : ""}`}
+                      style={{ padding: "3px 9px", fontSize: 11 }}
+                    >
+                      YouTube / URL
+                    </button>
+                  </div>
+                </div>
+
+                {streamMode === "CAMERA" ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {!isBroadcasting ? (
+                      <button
+                        type="button"
+                        onClick={() => handleStartCameraBroadcast(facingMode)}
+                        className="sl-btn sl-btn-live"
+                        style={{ flex: 1 }}
+                      >
+                        <Video size={14} />
+                        Iniciar transmisión en vivo (Cámara)
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleStopCameraBroadcast}
+                          className="sl-btn sl-btn-dark"
+                          style={{ flex: 1 }}
+                        >
+                          <VideoOff size={14} />
+                          Detener en vivo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleMic}
+                          className="sl-btn sl-btn-light"
+                          title={micMuted ? "Activar micrófono" : "Silenciar micrófono"}
+                        >
+                          {micMuted ? <MicOff size={14} /> : <Mic size={14} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSwitchCamera}
+                          className="sl-btn sl-btn-light"
+                          title="Cambiar cámara frontal / trasera"
+                        >
+                          <Camera size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleConnectExternalStream}
+                    style={{ display: "flex", gap: 6 }}
+                  >
+                    <input
+                      type="url"
+                      value={externalStreamInput}
+                      onChange={(e) => setExternalStreamInput(e.target.value)}
+                      placeholder="https://youtube.com/live/... o URL video"
+                      className="sl-input"
+                      style={{ fontSize: 12 }}
+                    />
+                    <button type="submit" className="sl-btn sl-btn-primary">
+                      Conectar
+                    </button>
+                  </form>
+                )}
+
+                {cameraError && (
+                  <div className="sl-alert sl-alert-danger" style={{ padding: 8, fontSize: 11.5 }}>
+                    <AlertTriangle size={14} />
+                    <span>{cameraError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. TIEMPOS DE PUJA CONFIGURABLES */}
+              <div
+                className="sl-stack"
+                style={{
+                  gap: 8,
+                  paddingTop: 10,
+                  borderTop: "1px solid var(--line)",
+                }}
+              >
+                <strong style={{ fontSize: 12.5 }}>
+                  2. Tiempo de puja configurable por el vendedor
+                </strong>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {DURATION_PRESETS.map((p) => (
+                    <button
+                      key={p.seconds}
+                      type="button"
+                      onClick={() => applyLotDuration(p.seconds)}
+                      className={`sl-cat-btn ${
+                        configuredDurationSec === p.seconds ? "is-active" : ""
+                      }`}
+                      style={{ padding: "4px 10px", fontSize: 11.5 }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="sl-grid-2" style={{ gap: 8 }}>
+                  <div>
+                    <label className="sl-card-meta" style={{ fontSize: 11, marginBottom: 3 }}>
+                      Segundos personalizados (10–600)
+                    </label>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        type="number"
+                        min="10"
+                        max="600"
+                        value={customDurationInput}
+                        onChange={(e) => setCustomDurationInput(e.target.value)}
+                        className="sl-input"
+                        style={{ padding: "6px 9px", fontSize: 12 }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => applyLotDuration(customDurationInput)}
+                        className="sl-btn sl-btn-dark"
+                        style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                      >
+                        Aplicar
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="sl-card-meta" style={{ fontSize: 11, marginBottom: 3 }}>
+                      Incremento mínimo ({country.currency}, opcional)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={customStepLocal}
+                      onChange={(e) => setCustomStepLocal(e.target.value)}
+                      placeholder="Automático"
+                      className="sl-input"
+                      style={{ padding: "6px 9px", fontSize: 12 }}
+                    />
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={antiSnipingEnabled}
+                      onChange={(e) => setAntiSnipingEnabled(e.target.checked)}
+                    />
+                    <span>
+                      {antiSnipingEnabled
+                        ? "Anti-sniping activo"
+                        : "Muerte súbita (sin extensión)"}
+                    </span>
+                  </label>
+
+                  {antiSnipingEnabled && (
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <span style={{ fontSize: 11, color: "var(--muted)" }}>Extiende:</span>
+                      {ANTISNIPE_OPTIONS.map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setAntiSnipingAddSec(sec)}
+                          className={`sl-cat-btn ${
+                            antiSnipingAddSec === sec ? "is-active" : ""
+                          }`}
+                          style={{ padding: "2px 7px", fontSize: 11 }}
+                        >
+                          +{sec}s
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <button
+                    type="button"
+                    disabled={lotState === "SOLD_OUT" || isPausedByAdmin}
+                    onClick={() => setTimerPaused((p) => !p)}
+                    className="sl-btn sl-btn-light"
+                    style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                  >
+                    {timerPaused ? <Play size={13} /> : <Pause size={13} />}
+                    {timerPaused ? "Iniciar reloj" : "Pausar reloj"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isPausedByAdmin}
+                    onClick={() => handleAddSeconds(10)}
+                    className="sl-btn sl-btn-light"
+                    style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                  >
+                    <Plus size={12} /> 10s
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isPausedByAdmin}
+                    onClick={() => handleAddSeconds(30)}
+                    className="sl-btn sl-btn-light"
+                    style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                  >
+                    <Plus size={12} /> 30s
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isPausedByAdmin}
+                    onClick={handleReopenLot}
+                    className="sl-btn sl-btn-light"
+                    style={{ minHeight: 32, padding: "5px 10px", fontSize: 11.5 }}
+                  >
+                    <RotateCcw size={12} /> Reiniciar
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 12,
+                    fontSize: 11.5,
+                    color: "#334155",
+                  }}
+                >
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={manualStartMode}
+                      onChange={(e) => setManualStartMode(e.target.checked)}
+                    />
+                    Iniciar reloj manualmente en cada lote
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={autoAdvance}
+                      onChange={(e) => setAutoAdvance(e.target.checked)}
+                    />
+                    Avanzar automáticamente al cerrar
+                  </label>
+                </div>
+              </div>
             </div>
+          )}
+
+          {/* MÉTRICAS Y LIQUIDACIÓN */}
+          <div className="sl-grid-3" style={{ gap: 8, textAlign: "center" }}>
             <div
               style={{
-                padding: "9px 6px",
+                padding: "8px 6px",
                 borderRadius: 12,
                 background: "var(--surface-soft)",
                 border: "1px solid var(--line)",
@@ -381,14 +1017,29 @@ export default function SubastaLatamLiveStage({
             </div>
             <div
               style={{
-                padding: "9px 6px",
+                padding: "8px 6px",
                 borderRadius: 12,
                 background: "var(--surface-soft)",
                 border: "1px solid var(--line)",
               }}
             >
-              <strong style={{ fontSize: 13 }}>SHA-256</strong>
-              <div style={{ fontSize: 11, color: "var(--muted)" }}>Clip auditado</div>
+              <strong style={{ fontSize: 13 }}>{formatClock(configuredDurationSec)}</strong>
+              <div style={{ fontSize: 11, color: "var(--muted)" }}>Tiempo lote</div>
+            </div>
+            <div
+              style={{
+                padding: "8px 6px",
+                borderRadius: 12,
+                background: "var(--surface-soft)",
+                border: "1px solid var(--line)",
+              }}
+            >
+              <strong style={{ fontSize: 13 }}>
+                {isRecordingProof ? "REC ●" : "SHA-256"}
+              </strong>
+              <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                {isRecordingProof ? "Grabando clip" : "Clip auditado"}
+              </div>
             </div>
           </div>
 
@@ -414,58 +1065,21 @@ export default function SubastaLatamLiveStage({
             )}
           </div>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 10,
-              fontSize: 12,
-            }}
+          <button
+            type="button"
+            disabled={settling || isPausedByAdmin}
+            onClick={handleSettleNow}
+            className="sl-btn sl-btn-primary"
+            style={{ width: "100%" }}
           >
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 7,
-                fontWeight: 700,
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={autoAdvance}
-                onChange={(e) => setAutoAdvance(e.target.checked)}
-              />
-              Avanzar al siguiente lote
-            </label>
-
-            <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                disabled={lotState === "SOLD_OUT" || isPausedByAdmin}
-                onClick={() => setTimerPaused((p) => !p)}
-                className="sl-btn sl-btn-light"
-                style={{ minHeight: 32, padding: "6px 10px", fontSize: 11.5 }}
-              >
-                {timerPaused ? <Play size={13} /> : <Pause size={13} />}
-                {timerPaused ? "Reanudar" : "Pausar"}
-              </button>
-              <button
-                type="button"
-                disabled={settling || isPausedByAdmin}
-                onClick={handleSettleNow}
-                className="sl-btn sl-btn-primary"
-                style={{ minHeight: 32, padding: "6px 12px", fontSize: 11.5 }}
-              >
-                <Gavel size={13} />
-                {settling ? "Liquidando..." : "Liquidar ganador"}
-              </button>
-            </div>
-          </div>
+            <Gavel size={14} />
+            {settling
+              ? "Guardando prueba SHA-256 y liquidando..."
+              : "Cerrar y liquidar ganador ahora"}
+          </button>
         </div>
 
+        {/* COLA DEL SHOW */}
         <div className="sl-panel sl-stack" style={{ gap: 10 }}>
           <div
             style={{
@@ -495,7 +1109,7 @@ export default function SubastaLatamLiveStage({
 
           <div
             className="sl-stack"
-            style={{ gap: 6, maxHeight: 300, overflowY: "auto", paddingRight: 2 }}
+            style={{ gap: 6, maxHeight: 280, overflowY: "auto", paddingRight: 2 }}
           >
             {listings.map((item, idx) => {
               const active = item.id === selectedItem.id;
@@ -551,30 +1165,79 @@ export default function SubastaLatamLiveStage({
           color: "#ffffff",
           border: "1px solid #1e293b",
           boxShadow: "var(--shadow-md)",
-          minHeight: 650,
+          minHeight: 680,
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
         }}
       >
-        <img
-          src={selectedItem.image}
-          alt={selectedItem.title}
-          style={{
-            position: "absolute",
-            inset: 0,
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            opacity: 0.78,
-          }}
-        />
+        {/* CAPA DE VIDEO EN VIVO (CÁMARA / STREAM EXTERNO / PORTADA DEL LOTE) */}
+        {isBroadcasting && streamMode === "CAMERA" ? (
+          <video
+            ref={liveVideoRef}
+            autoPlay
+            playsInline
+            muted
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+            }}
+          />
+        ) : streamMode === "EXTERNAL" && activeExternalStream ? (
+          activeExternalStream.kind === "video" ? (
+            <video
+              src={activeExternalStream.src}
+              autoPlay
+              playsInline
+              controls
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+              }}
+            />
+          ) : (
+            <iframe
+              src={activeExternalStream.src}
+              title="Transmisión en vivo SubastaLatam"
+              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+              allowFullScreen
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                border: 0,
+              }}
+            />
+          )
+        ) : (
+          <img
+            src={selectedItem.image}
+            alt={selectedItem.title}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              opacity: 0.78,
+            }}
+          />
+        )}
+
         <div
           style={{
             position: "absolute",
             inset: 0,
+            pointerEvents: "none",
             background:
-              "linear-gradient(180deg, rgba(2,6,23,0.74) 0%, rgba(2,6,23,0.2) 38%, rgba(2,6,23,0.92) 100%)",
+              "linear-gradient(180deg, rgba(2,6,23,0.72) 0%, rgba(2,6,23,0.14) 38%, rgba(2,6,23,0.9) 100%)",
           }}
         />
 
@@ -592,19 +1255,28 @@ export default function SubastaLatamLiveStage({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span className="sl-badge sl-badge-live">LIVE · {country.code}</span>
-            <span className="sl-badge">
-              {selectedItem.itemCode || selectedItem.id}
+            <span className="sl-badge sl-badge-live">
+              {isBroadcasting || activeExternalStream
+                ? `EN VIVO · ${country.code}`
+                : `SALA LIVE · ${country.code}`}
             </span>
-            {isPausedByAdmin && (
+            <span className="sl-badge">{selectedItem.itemCode || selectedItem.id}</span>
+            {isRecordingProof && (
               <span
-                className="sl-badge"
-                style={{ background: "#92400e", color: "#fef3c7" }}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  background: "rgba(225, 29, 72, 0.3)",
+                  border: "1px solid rgba(251, 113, 133, 0.6)",
+                  color: "#fecdd3",
+                  fontSize: 11,
+                  fontWeight: 800,
+                }}
               >
-                PAUSADO POR ADMIN
+                ● REC SHA-256
               </span>
             )}
-            {proofStatusText && (
+            {effectiveProofStatus && (
               <span
                 style={{
                   padding: "4px 10px",
@@ -616,16 +1288,27 @@ export default function SubastaLatamLiveStage({
                   fontWeight: 700,
                 }}
               >
-                {proofStatusText}
+                {effectiveProofStatus}
               </span>
             )}
           </div>
 
           <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            {!isBroadcasting && streamMode === "CAMERA" && (
+              <button
+                type="button"
+                onClick={() => handleStartCameraBroadcast(facingMode)}
+                className="sl-btn sl-btn-live"
+                style={{ minHeight: 32, padding: "5px 11px", fontSize: 11.5 }}
+              >
+                <Video size={13} />
+                Emitir cámara
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
-              aria-label={soundEnabled ? "Silenciar audio" : "Activar audio"}
+              aria-label={soundEnabled ? "Silenciar alertas" : "Activar alertas"}
               style={{
                 width: 34,
                 height: 34,
@@ -670,11 +1353,13 @@ export default function SubastaLatamLiveStage({
             flexDirection: "column",
             justifyContent: "flex-end",
             gap: 10,
+            pointerEvents: "none",
           }}
         >
           {bannerNotice && (
             <div
               style={{
+                pointerEvents: "auto",
                 padding: "8px 12px",
                 borderRadius: 12,
                 background: "rgba(2, 6, 23, 0.78)",
@@ -697,6 +1382,7 @@ export default function SubastaLatamLiveStage({
           {lotState === "PAYMENT_FAILED" && (
             <div
               style={{
+                pointerEvents: "auto",
                 padding: 14,
                 borderRadius: 16,
                 background: "rgba(15, 23, 42, 0.96)",
@@ -747,11 +1433,12 @@ export default function SubastaLatamLiveStage({
           {drawerTab === "proof" && (
             <div
               style={{
+                pointerEvents: "auto",
                 padding: 12,
                 borderRadius: 14,
                 background: "rgba(15, 23, 42, 0.92)",
                 border: "1px solid rgba(52, 211, 153, 0.35)",
-                maxWidth: 440,
+                maxWidth: 460,
                 fontSize: 12,
                 display: "flex",
                 flexDirection: "column",
@@ -771,16 +1458,22 @@ export default function SubastaLatamLiveStage({
               </strong>
               <div style={{ color: "#e2e8f0" }}>
                 Estado:{" "}
-                <strong>{proofStatusText || "Listo para grabar al cierre"}</strong>
+                <strong>
+                  {effectiveProofStatus || "Activa cámara para grabar prueba en vivo"}
+                </strong>
               </div>
-              <div style={{ color: "#cbd5e1" }}>
-                Lote: <code>{selectedItem.itemCode || selectedItem.id}</code> · PayPal:{" "}
-                {country.paypalAccount}
-              </div>
+              {lastProofSha && (
+                <div style={{ color: "#93c5fd", fontSize: 11 }}>
+                  Último SHA-256: <code>{lastProofSha.slice(0, 22)}...</code>
+                </div>
+              )}
               <div style={{ color: "#94a3b8", fontSize: 11 }}>
                 Jurisdicción {legalCfg.countryName} ({legalCfg.taxLabel}{" "}
-                {legalCfg.taxRatePercent}%) · Retención de fondos hasta confirmación
-                DELIVERED.
+                {legalCfg.taxRatePercent}%) · Retención hasta DELIVERED ·{" "}
+                {antiSnipingEnabled
+                  ? `Anti-sniping +${antiSnipingAddSec}s`
+                  : "Muerte súbita"}
+                .
               </div>
             </div>
           )}
@@ -797,16 +1490,19 @@ export default function SubastaLatamLiveStage({
                 maxWidth: 540,
               }}
             >
-              Subtítulos en vivo: Lote <strong>{selectedItem.title}</strong> ·{" "}
-              {hasPhysicalShipping
-                ? `Envío combinado activo en ${country.currency}.`
-                : `Entrega coordinada en ${country.name}.`}
+              Subtítulos en vivo: Lote <strong>{selectedItem.title}</strong> · Tiempo{" "}
+              <strong>{formatClock(configuredDurationSec)}</strong> ·{" "}
+              {antiSnipingEnabled
+                ? `Anti-sniping +${antiSnipingAddSec}s`
+                : "Muerte súbita"}
+              .
             </div>
           )}
 
           {/* CHAT SUPERPUESTO + BOTÓN DE PRUEBA */}
           <div
             style={{
+              pointerEvents: "auto",
               display: "flex",
               alignItems: "flex-end",
               justifyContent: "space-between",
@@ -819,7 +1515,7 @@ export default function SubastaLatamLiveStage({
                 display: "flex",
                 flexDirection: "column",
                 gap: 6,
-                maxHeight: 150,
+                maxHeight: 145,
                 overflowY: "auto",
                 paddingRight: 4,
               }}
@@ -830,7 +1526,7 @@ export default function SubastaLatamLiveStage({
                   style={{
                     padding: "6px 10px",
                     borderRadius: 11,
-                    background: "rgba(2, 6, 23, 0.6)",
+                    background: "rgba(2, 6, 23, 0.62)",
                     fontSize: 12,
                     width: "fit-content",
                     maxWidth: "100%",
@@ -867,7 +1563,6 @@ export default function SubastaLatamLiveStage({
             borderTop: "1px solid rgba(255,255,255,0.12)",
           }}
         >
-          {/* Barra visual de cuenta regresiva */}
           <div style={{ height: 4, width: "100%", background: "rgba(255,255,255,0.1)" }}>
             <div
               style={{
@@ -954,12 +1649,16 @@ export default function SubastaLatamLiveStage({
                     background:
                       lotState === "SOLD_OUT"
                         ? "#1e293b"
+                        : timerPaused
+                        ? "rgba(245, 158, 11, 0.25)"
                         : secondsLeft <= 5
                         ? "#e11d48"
                         : "rgba(16, 185, 129, 0.2)",
                     color:
                       lotState === "SOLD_OUT"
                         ? "#cbd5e1"
+                        : timerPaused
+                        ? "#fde68a"
                         : secondsLeft <= 5
                         ? "#ffffff"
                         : "#6ee7b7",
@@ -975,7 +1674,8 @@ export default function SubastaLatamLiveStage({
                     </>
                   ) : (
                     <>
-                      <Clock size={14} /> 00:{String(secondsLeft).padStart(2, "0")}
+                      <Clock size={14} /> {formatClock(secondsLeft)}
+                      {timerPaused ? " (Pausa)" : ""}
                     </>
                   )}
                 </div>
@@ -983,10 +1683,7 @@ export default function SubastaLatamLiveStage({
             </div>
 
             <div className="sl-grid-2" style={{ gap: 10 }}>
-              <form
-                onSubmit={handleMaxBidSubmit}
-                style={{ display: "flex", gap: 8 }}
-              >
+              <form onSubmit={handleMaxBidSubmit} style={{ display: "flex", gap: 8 }}>
                 <input
                   type="number"
                   step="any"
