@@ -20,6 +20,33 @@ const PAYPAL_API_BASE =
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
+const JWT_TTL_SECONDS = Math.max(
+  3600,
+  Number(process.env.AUTH_JWT_TTL_SECONDS) || 60 * 60 * 24 * 7
+);
+const ALLOW_LEGACY_HEADER_AUTH =
+  String(process.env.ALLOW_LEGACY_HEADER_AUTH || "").toLowerCase() === "true";
+
+function getJwtSecret() {
+  const explicit = (process.env.AUTH_JWT_SECRET || "").trim();
+  if (explicit.length >= 16) return explicit;
+  const fallbackSeed =
+    process.env.PROOF_CERT_SECRET ||
+    process.env.DATABASE_URL ||
+    "subastalatam-dev-insecure-fallback";
+  return crypto
+    .createHash("sha256")
+    .update(`sl_jwt_v1:${fallbackSeed}`)
+    .digest("hex");
+}
+
+const JWT_SECRET = getJwtSecret();
+if (!process.env.AUTH_JWT_SECRET) {
+  console.warn(
+    "[AUTH] Advertencia: configura AUTH_JWT_SECRET (>=32 chars) en Render para producción."
+  );
+}
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl:
@@ -82,6 +109,215 @@ function isAdminUser(user) {
 function parsePositiveInt(value) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function sanitizeUser(user) {
+  if (!user) return null;
+  const { password_hash: _ph, ...safe } = user;
+  return {
+    ...safe,
+    has_password: Boolean(user.password_hash),
+  };
+}
+
+// ==========================================
+// CONTRASEÑAS (scrypt) Y JWT (HS256 NATIVO)
+// ==========================================
+function hashPassword(password) {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16).toString("hex");
+    crypto.scrypt(String(password), salt, 64, { N: 16384, r: 8, p: 1 }, (err, derived) => {
+      if (err) return reject(err);
+      resolve(`scrypt$${salt}$${derived.toString("hex")}`);
+    });
+  });
+}
+
+function verifyPassword(password, storedHash) {
+  return new Promise((resolve) => {
+    if (!storedHash || typeof storedHash !== "string") return resolve(false);
+    const parts = storedHash.split("$");
+    if (parts.length !== 3 || parts[0] !== "scrypt") return resolve(false);
+    const [, salt, keyHex] = parts;
+    const expectedBuf = Buffer.from(keyHex, "hex");
+    crypto.scrypt(String(password), salt, expectedBuf.length, { N: 16384, r: 8, p: 1 }, (err, derived) => {
+      if (err || derived.length !== expectedBuf.length) return resolve(false);
+      resolve(crypto.timingSafeEqual(derived, expectedBuf));
+    });
+  });
+}
+
+function base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), "utf8");
+  return buf
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+function base64UrlDecodeToString(str) {
+  const normalized = str.replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  return Buffer.from(normalized + "=".repeat(padLen), "base64").toString("utf8");
+}
+
+function signAuthJwt(user) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      sub: Number(user.id),
+      email: String(user.email || "").toLowerCase(),
+      role: String(user.role_type || "BUYER").toUpperCase(),
+      iat: nowSec,
+      exp: nowSec + JWT_TTL_SECONDS,
+    })
+  );
+  const signingInput = `${header}.${payload}`;
+  const sig = crypto
+    .createHmac("sha256", JWT_SECRET)
+    .update(signingInput)
+    .digest();
+  return `${signingInput}.${base64UrlEncode(sig)}`;
+}
+
+function verifyAuthJwt(token) {
+  if (!token || typeof token !== "string") {
+    return { valid: false, code: "MISSING_TOKEN" };
+  }
+  const parts = token.trim().split(".");
+  if (parts.length !== 3) {
+    return { valid: false, code: "INVALID_TOKEN" };
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const expectedSig = base64UrlEncode(
+    crypto.createHmac("sha256", JWT_SECRET).update(signingInput).digest()
+  );
+
+  const a = Buffer.from(expectedSig, "utf8");
+  const b = Buffer.from(sigB64, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { valid: false, code: "INVALID_TOKEN" };
+  }
+
+  try {
+    const payload = JSON.parse(base64UrlDecodeToString(payloadB64));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload?.sub || !payload?.exp) {
+      return { valid: false, code: "INVALID_TOKEN" };
+    }
+    if (nowSec >= Number(payload.exp)) {
+      return { valid: false, code: "TOKEN_EXPIRED" };
+    }
+    return { valid: true, payload };
+  } catch {
+    return { valid: false, code: "INVALID_TOKEN" };
+  }
+}
+
+function extractBearerToken(req) {
+  const auth = req.headers?.authorization || "";
+  if (typeof auth !== "string") return "";
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : "";
+}
+
+// Límite anti fuerza bruta en login (memoria)
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 12;
+
+function checkLoginRateLimit(key) {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    return { allowed: true };
+  }
+  if (entry.count >= LOGIN_MAX_ATTEMPTS) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.ceil((entry.resetAt - now) / 1000),
+    };
+  }
+  entry.count += 1;
+  return { allowed: true };
+}
+
+function clearLoginRateLimit(key) {
+  loginAttempts.delete(key);
+}
+
+async function ensureAuthSchemaAndAdminBootstrap() {
+  try {
+    await pool.query(`
+      ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS password_hash TEXT,
+        ADD COLUMN IF NOT EXISTS password_updated_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ
+    `);
+  } catch (err) {
+    console.warn(
+      "[AUTH] No se pudieron crear columnas auth automáticamente (ejecuta el SQL en Supabase):",
+      err.message
+    );
+  }
+
+  const bootstrapPassword = (process.env.ADMIN_INITIAL_PASSWORD || "").trim();
+  const primaryAdminEmail = getAdminEmails()[0];
+  if (bootstrapPassword && bootstrapPassword.length >= 8 && primaryAdminEmail) {
+    try {
+      const { rows } = await pool.query(
+        "SELECT id, password_hash FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
+        [primaryAdminEmail]
+      );
+      if (rows.length === 0) {
+        const pwHash = await hashPassword(bootstrapPassword);
+        await pool.query(
+          `INSERT INTO public.users (
+             email, full_name, country_code, role, role_type,
+             account_status, declared_country_code, country_verified, security_hold,
+             can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
+             password_hash, password_updated_at, updated_at
+           )
+           VALUES (
+             $1, 'Administrador SubastaLatam', 'GT', 'ADMIN', 'ADMIN',
+             'APPROVED', 'GT', true, false,
+             true, true, true, true, true, true,
+             $2, now(), now()
+           )`,
+          [primaryAdminEmail, pwHash]
+        );
+        console.log(`[AUTH] Cuenta admin inicializada para ${primaryAdminEmail}.`);
+      } else if (!rows[0].password_hash) {
+        const pwHash = await hashPassword(bootstrapPassword);
+        await pool.query(
+          `UPDATE public.users
+           SET password_hash = $1,
+               password_updated_at = now(),
+               role = 'ADMIN',
+               role_type = 'ADMIN',
+               account_status = 'APPROVED',
+               country_verified = true,
+               security_hold = false,
+               can_enter_platform = true,
+               can_interact = true,
+               can_buy = true,
+               can_sell = true,
+               can_broadcast_live = true,
+               can_transport = true,
+               updated_at = now()
+           WHERE id = $2`,
+          [pwHash, rows[0].id]
+        );
+        console.log(`[AUTH] Contraseña inicial asignada al admin ${primaryAdminEmail}.`);
+      }
+    } catch (err) {
+      console.error("[AUTH] Error en bootstrap de admin:", err.message);
+    }
+  }
 }
 
 async function writeLog({ eventType, actor, countryCode = "GT", detail }) {
@@ -184,6 +420,32 @@ function getClientIp(req) {
 }
 
 async function resolveUser(req) {
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const verification = verifyAuthJwt(bearer);
+    if (!verification.valid) {
+      req.authErrorCode = verification.code;
+      return null;
+    }
+    const uid = parsePositiveInt(verification.payload.sub);
+    if (!uid) {
+      req.authErrorCode = "INVALID_TOKEN";
+      return null;
+    }
+    const { rows } = await pool.query("SELECT * FROM public.users WHERE id = $1", [uid]);
+    if (rows.length > 0) {
+      req.authMethod = "jwt";
+      return rows[0];
+    }
+    req.authErrorCode = "INVALID_TOKEN";
+    return null;
+  }
+
+  // Modo heredado solo si se habilita explícitamente por variable de entorno
+  if (!ALLOW_LEGACY_HEADER_AUTH) {
+    return null;
+  }
+
   const email = (req.headers["x-user-email"] || req.query.email || req.body?.email || "")
     .toString()
     .trim()
@@ -193,14 +455,20 @@ async function resolveUser(req) {
 
   if (userId) {
     const { rows } = await pool.query("SELECT * FROM public.users WHERE id = $1", [userId]);
-    if (rows.length > 0) return rows[0];
+    if (rows.length > 0) {
+      req.authMethod = "legacy_header";
+      return rows[0];
+    }
   }
   if (email) {
     const { rows } = await pool.query(
       "SELECT * FROM public.users WHERE LOWER(email) = $1",
       [email]
     );
-    if (rows.length > 0) return rows[0];
+    if (rows.length > 0) {
+      req.authMethod = "legacy_header";
+      return rows[0];
+    }
   }
   return null;
 }
@@ -209,9 +477,13 @@ async function loadUserContext(req, res, next) {
   try {
     const user = await resolveUser(req);
     if (!user) {
-      return res
-        .status(401)
-        .json({ error: "Debes registrarte o iniciar sesión para realizar esta acción." });
+      const expired = req.authErrorCode === "TOKEN_EXPIRED";
+      return res.status(401).json({
+        code: req.authErrorCode || "AUTH_REQUIRED",
+        error: expired
+          ? "Tu sesión expiró. Inicia sesión nuevamente."
+          : "Debes iniciar sesión con tu cuenta para realizar esta acción.",
+      });
     }
     req.currentUser = user;
     next();
@@ -280,6 +552,304 @@ async function hasActiveSubscriptionForRole(userId, roleType) {
   );
   return rows.length > 0;
 }
+
+// ==========================================
+// AUTENTICACIÓN REAL (REGISTRO, LOGIN, JWT)
+// ==========================================
+app.post("/api/auth/register", async (req, res) => {
+  try {
+    const {
+      email,
+      password,
+      fullNameOrBusiness,
+      roleType = "BUYER",
+      countryCode = "GT",
+      taxOrNationalId,
+      phoneNumber,
+      addressLine,
+      evidenceUrl,
+      legalConsent = null,
+    } = req.body || {};
+
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const cleanPassword = String(password || "");
+    const cleanName = String(fullNameOrBusiness || "").trim();
+    const cleanTaxId = String(taxOrNationalId || "").trim();
+
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      return res.status(400).json({ error: "Ingresa un correo electrónico válido." });
+    }
+    if (cleanPassword.length < 8) {
+      return res
+        .status(400)
+        .json({ error: "La contraseña debe tener al menos 8 caracteres." });
+    }
+    if (!cleanName || !cleanTaxId) {
+      return res.status(400).json({
+        error:
+          "Completa nombre/negocio e identificación fiscal o nacional (NIT/DPI/RUC/RFC).",
+      });
+    }
+
+    const allowedRoles = ["BUYER", "SELLER_BASIC", "SELLER_LIVE_PRO", "LOGISTICS_PROVIDER"];
+    const safeRole = allowedRoles.includes(String(roleType).toUpperCase())
+      ? String(roleType).toUpperCase()
+      : "BUYER";
+
+    const { rows: existing } = await pool.query(
+      "SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
+      [cleanEmail]
+    );
+    if (existing.length > 0) {
+      return res.status(409).json({
+        error: "Este correo ya está registrado. Inicia sesión con tu contraseña.",
+      });
+    }
+
+    const declaredCountry = String(countryCode || "GT").trim().toUpperCase();
+    const detectedCountry = detectCountryFromRequest(req);
+    const ipAddress = getClientIp(req);
+
+    const fraudFlags = [];
+    let fraudRiskScore = 0;
+
+    if (detectedCountry && detectedCountry !== declaredCountry) {
+      fraudFlags.push(`COUNTRY_MISMATCH: declarado=${declaredCountry}, detectado=${detectedCountry}`);
+      fraudRiskScore += 60;
+    }
+    if (!phoneNumber || String(phoneNumber).trim().length < 7) {
+      fraudFlags.push("WEAK_OR_MISSING_PHONE");
+      fraudRiskScore += 15;
+    }
+    if (!addressLine || String(addressLine).trim().length < 6) {
+      fraudFlags.push("WEAK_OR_MISSING_ADDRESS");
+      fraudRiskScore += 15;
+    }
+
+    const subscriptionRequired = [
+      "SELLER_BASIC",
+      "SELLER_LIVE_PRO",
+      "LOGISTICS_PROVIDER",
+    ].includes(safeRole);
+    const hasMismatch = Boolean(detectedCountry && detectedCountry !== declaredCountry);
+    const passwordHash = await hashPassword(cleanPassword);
+
+    const { rows: userRows } = await pool.query(
+      `INSERT INTO public.users (
+         email, full_name, country_code, role, role_type,
+         account_status, declared_country_code, detected_country_code,
+         country_verified, security_hold,
+         can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
+         password_hash, password_updated_at, last_login_at, updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $4,
+         'PENDING_ADMIN_REVIEW', $3, $5,
+         false, $6,
+         false, false, false, false, false, false,
+         $7, now(), now(), now()
+       )
+       RETURNING *`,
+      [
+        cleanEmail,
+        cleanName,
+        declaredCountry,
+        safeRole,
+        detectedCountry,
+        hasMismatch,
+        passwordHash,
+      ]
+    );
+
+    const user = userRows[0];
+
+    const { rows: appRows } = await pool.query(
+      `INSERT INTO public.onboarding_applications (
+         user_id, role_type, country_code, full_name_or_business, email,
+         tax_or_national_id, phone_number, address_line,
+         declared_country_code, detected_country_code, ip_address,
+         fraud_risk_score, fraud_flags, evidence_url,
+         subscription_required, subscription_status, admin_review_status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, 'PENDING_ADMIN_REVIEW')
+       RETURNING *`,
+      [
+        user.id,
+        safeRole,
+        declaredCountry,
+        cleanName,
+        cleanEmail,
+        cleanTaxId,
+        phoneNumber || null,
+        addressLine || null,
+        declaredCountry,
+        detectedCountry,
+        ipAddress,
+        fraudRiskScore,
+        JSON.stringify(fraudFlags),
+        evidenceUrl || null,
+        subscriptionRequired,
+        subscriptionRequired ? "APPROVAL_PENDING" : "NOT_REQUIRED",
+      ]
+    );
+
+    const token = signAuthJwt(user);
+
+    await writeLog({
+      eventType: "REGISTRO_AUTH_JWT",
+      actor: cleanEmail,
+      countryCode: declaredCountry,
+      detail: `Cuenta creada con contraseña cifrada (rol ${safeRole}, riesgo=${fraudRiskScore}, legal=${legalConsent?.clauseVersion || "N/D"}). Pendiente de validación administrativa.`,
+    });
+
+    res.status(201).json({
+      message:
+        "Cuenta registrada y sesión iniciada. Las operaciones permanecen pendientes hasta la aprobación del administrador.",
+      token,
+      expiresInSeconds: JWT_TTL_SECONDS,
+      isAdmin: isAdminUser(user),
+      user: sanitizeUser(user),
+      application: appRows[0],
+    });
+  } catch (err) {
+    res.status(500).json({ error: `Error al registrar cuenta: ${err.message}` });
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+
+    if (!cleanEmail || !password) {
+      return res.status(400).json({ error: "Ingresa tu correo electrónico y contraseña." });
+    }
+
+    const rateKey = `${getClientIp(req) || "ip"}:${cleanEmail}`;
+    const rate = checkLoginRateLimit(rateKey);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        error: `Demasiados intentos de inicio de sesión. Intenta nuevamente en ${rate.retryAfterSeconds}s.`,
+      });
+    }
+
+    const { rows } = await pool.query(
+      "SELECT * FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
+      [cleanEmail]
+    );
+
+    if (rows.length === 0) {
+      return res.status(401).json({ error: "Correo o contraseña incorrectos." });
+    }
+
+    const user = rows[0];
+    if (!user.password_hash) {
+      return res.status(401).json({
+        error:
+          "Esta cuenta aún no tiene contraseña configurada. Contacta al administrador o configura ADMIN_INITIAL_PASSWORD si es la cuenta administradora.",
+      });
+    }
+
+    const ok = await verifyPassword(password, user.password_hash);
+    if (!ok) {
+      return res.status(401).json({ error: "Correo o contraseña incorrectos." });
+    }
+
+    clearLoginRateLimit(rateKey);
+
+    await pool.query("UPDATE public.users SET last_login_at = now() WHERE id = $1", [user.id]);
+
+    const token = signAuthJwt(user);
+
+    await writeLog({
+      eventType: "LOGIN_JWT",
+      actor: user.email,
+      countryCode: user.country_code || "GT",
+      detail: `Inicio de sesión verificado desde IP ${getClientIp(req) || "N/D"}.`,
+    });
+
+    res.json({
+      token,
+      expiresInSeconds: JWT_TTL_SECONDS,
+      isAdmin: isAdminUser(user),
+      user: sanitizeUser(user),
+    });
+  } catch (err) {
+    res.status(500).json({ error: `Error al iniciar sesión: ${err.message}` });
+  }
+});
+
+app.get("/api/auth/me", loadUserContext, async (req, res) => {
+  try {
+    const user = req.currentUser;
+    const { rows: apps } = await pool.query(
+      `SELECT * FROM public.onboarding_applications
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [user.id]
+    );
+
+    const { rows: methods } = await pool.query(
+      `SELECT id, provider, billing_country_code, label, is_default, status
+       FROM public.buyer_payment_methods
+       WHERE user_id = $1 AND status = 'ACTIVE'
+       ORDER BY is_default DESC, id DESC`,
+      [user.id]
+    );
+
+    res.json({
+      authenticated: true,
+      isAdmin: isAdminUser(user),
+      user: sanitizeUser(user),
+      latestApplication: apps[0] || null,
+      paymentMethods: methods,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/auth/change-password", loadUserContext, async (req, res) => {
+  try {
+    const currentPassword = String(req.body?.currentPassword || "");
+    const newPassword = String(req.body?.newPassword || "");
+
+    if (newPassword.length < 8) {
+      return res
+        .status(400)
+        .json({ error: "La nueva contraseña debe tener al menos 8 caracteres." });
+    }
+
+    if (req.currentUser.password_hash) {
+      const valid = await verifyPassword(currentPassword, req.currentUser.password_hash);
+      if (!valid) {
+        return res.status(401).json({ error: "La contraseña actual es incorrecta." });
+      }
+    }
+
+    const newHash = await hashPassword(newPassword);
+    await pool.query(
+      `UPDATE public.users
+       SET password_hash = $1,
+           password_updated_at = now(),
+           updated_at = now()
+       WHERE id = $2`,
+      [newHash, req.currentUser.id]
+    );
+
+    await writeLog({
+      eventType: "PASSWORD_UPDATED",
+      actor: req.currentUser.email,
+      countryCode: req.currentUser.country_code || "GT",
+      detail: "Contraseña actualizada correctamente.",
+    });
+
+    res.json({ ok: true, message: "Contraseña actualizada correctamente." });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // ==========================================
 // MÓDULO DE IA (GEMINI + RESPALDO HEURÍSTICO)
@@ -657,6 +1227,7 @@ app.get("/health", async (_req, res) => {
     res.json({
       ok: true,
       service: "subastalatam-api",
+      authMode: ALLOW_LEGACY_HEADER_AUTH ? "jwt+legacy" : "jwt-strict",
       aiConfigured: Boolean(GEMINI_API_KEY),
       timestamp: new Date().toISOString(),
     });
@@ -801,7 +1372,7 @@ app.get("/api/legal/consents", loadUserContext, async (req, res) => {
   }
 });
 
-// Estado de acceso y permisos del usuario
+// Estado de acceso y permisos del usuario autenticado (protegido por JWT)
 app.get("/api/me/access", async (req, res) => {
   try {
     const user = await resolveUser(req);
@@ -837,7 +1408,7 @@ app.get("/api/me/access", async (req, res) => {
     res.json({
       authenticated: true,
       isAdmin: isAdminUser(user),
-      user,
+      user: sanitizeUser(user),
       latestApplication: apps[0] || null,
       paymentMethods: methods,
     });
@@ -846,11 +1417,12 @@ app.get("/api/me/access", async (req, res) => {
   }
 });
 
-// Solicitud de registro antifraude por país (bloqueado por defecto hasta aprobación del Admin)
+// Solicitud de registro/actualización de expediente antifraude (requiere sesión JWT si el correo ya existe)
 app.post("/api/onboarding/apply", async (req, res) => {
   try {
     const {
       email,
+      password,
       fullNameOrBusiness,
       roleType = "BUYER",
       countryCode = "GT",
@@ -869,6 +1441,29 @@ app.post("/api/onboarding/apply", async (req, res) => {
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
+    const authUser = await resolveUser(req);
+    const { rows: existingUsers } = await pool.query(
+      "SELECT * FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
+      [cleanEmail]
+    );
+
+    if (
+      existingUsers.length > 0 &&
+      (!authUser || (authUser.id !== existingUsers[0].id && !isAdminUser(authUser)))
+    ) {
+      return res.status(409).json({
+        error:
+          "Este correo ya está registrado. Inicia sesión con tu contraseña para actualizar tu expediente o solicitar rol.",
+      });
+    }
+
+    if (existingUsers.length === 0 && (!password || String(password).length < 8)) {
+      return res.status(400).json({
+        error:
+          "Crea una contraseña de al menos 8 caracteres para registrar tu cuenta segura.",
+      });
+    }
+
     const declaredCountry = String(countryCode).trim().toUpperCase();
     const detectedCountry = detectCountryFromRequest(req);
     const ipAddress = getClientIp(req);
@@ -889,12 +1484,19 @@ app.post("/api/onboarding/apply", async (req, res) => {
       fraudRiskScore += 15;
     }
 
+    const allowedRoles = ["BUYER", "SELLER_BASIC", "SELLER_LIVE_PRO", "LOGISTICS_PROVIDER"];
+    const safeRole = allowedRoles.includes(String(roleType).toUpperCase())
+      ? String(roleType).toUpperCase()
+      : "BUYER";
+
     const subscriptionRequired = [
       "SELLER_BASIC",
       "SELLER_LIVE_PRO",
       "LOGISTICS_PROVIDER",
-    ].includes(roleType);
+    ].includes(safeRole);
     const hasMismatch = Boolean(detectedCountry && detectedCountry !== declaredCountry);
+    const newPasswordHash =
+      existingUsers.length === 0 && password ? await hashPassword(password) : null;
 
     const { rows: userRows } = await pool.query(
       `INSERT INTO public.users (
@@ -902,40 +1504,41 @@ app.post("/api/onboarding/apply", async (req, res) => {
          account_status, declared_country_code, detected_country_code,
          country_verified, security_hold,
          can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
-         updated_at
+         password_hash, password_updated_at, updated_at
        )
        VALUES (
          $1, $2, $3, $4, $4,
          'PENDING_ADMIN_REVIEW', $3, $5,
          false, $6,
          false, false, false, false, false, false,
-         now()
+         $7, CASE WHEN $7 IS NOT NULL THEN now() ELSE NULL END, now()
        )
        ON CONFLICT (email) DO UPDATE SET
          full_name = EXCLUDED.full_name,
          country_code = EXCLUDED.country_code,
-         role = EXCLUDED.role,
-         role_type = EXCLUDED.role_type,
-         account_status = 'PENDING_ADMIN_REVIEW',
+         role = CASE WHEN public.users.role_type = 'ADMIN' THEN 'ADMIN' ELSE EXCLUDED.role END,
+         role_type = CASE WHEN public.users.role_type = 'ADMIN' THEN 'ADMIN' ELSE EXCLUDED.role_type END,
+         account_status = CASE WHEN public.users.role_type = 'ADMIN' THEN public.users.account_status ELSE 'PENDING_ADMIN_REVIEW' END,
          declared_country_code = EXCLUDED.declared_country_code,
          detected_country_code = COALESCE(EXCLUDED.detected_country_code, public.users.detected_country_code),
-         country_verified = false,
-         security_hold = EXCLUDED.security_hold,
-         can_enter_platform = false,
-         can_interact = false,
-         can_buy = false,
-         can_sell = false,
-         can_broadcast_live = false,
-         can_transport = false,
+         country_verified = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
+         security_hold = CASE WHEN public.users.role_type = 'ADMIN' THEN false ELSE EXCLUDED.security_hold END,
+         can_enter_platform = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
+         can_interact = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
+         can_buy = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
+         can_sell = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
+         can_broadcast_live = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
+         can_transport = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
          updated_at = now()
        RETURNING *`,
       [
         cleanEmail,
         String(fullNameOrBusiness).trim(),
         declaredCountry,
-        roleType,
+        safeRole,
         detectedCountry,
         hasMismatch,
+        newPasswordHash,
       ]
     );
 
@@ -953,7 +1556,7 @@ app.post("/api/onboarding/apply", async (req, res) => {
        RETURNING *`,
       [
         user.id,
-        roleType,
+        safeRole,
         declaredCountry,
         String(fullNameOrBusiness).trim(),
         cleanEmail,
@@ -971,18 +1574,21 @@ app.post("/api/onboarding/apply", async (req, res) => {
       ]
     );
 
+    const token = existingUsers.length === 0 ? signAuthJwt(user) : undefined;
+
     await writeLog({
       eventType: "SOLICITUD_REGISTRO_ANTIFRAUDE",
       actor: cleanEmail,
       countryCode: declaredCountry,
-      detail: `Rol ${roleType} enviado a revisión del administrador (riesgo=${fraudRiskScore}, flags=${fraudFlags.join(",") || "ninguno"}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
+      detail: `Rol ${safeRole} enviado a revisión del administrador (riesgo=${fraudRiskScore}, flags=${fraudFlags.join(",") || "ninguno"}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
     });
 
     res.status(201).json({
       message:
         "Registro enviado. Permanece bloqueado para operar hasta la validación del administrador del sistema.",
+      ...(token ? { token, expiresInSeconds: JWT_TTL_SECONDS } : {}),
       application: appRows[0],
-      user,
+      user: sanitizeUser(user),
     });
   } catch (err) {
     res.status(500).json({ error: `Error en registro antifraude: ${err.message}` });
@@ -1101,7 +1707,7 @@ app.post("/api/admin/onboarding/:id/decision", loadUserContext, requireAdmin, as
 
     res.json({
       message: `Expediente marcado como ${decision}.`,
-      user: updatedUsers[0],
+      user: sanitizeUser(updatedUsers[0]),
     });
   } catch (err) {
     res.status(500).json({ error: `Error en decisión administrativa: ${err.message}` });
@@ -2174,7 +2780,11 @@ app.post("/api/subscriptions/create", async (req, res) => {
       legalConsent = null,
     } = req.body || {};
 
-    if (!email || !fullName) {
+    const authUser = await resolveUser(req);
+    const effectiveEmail = (authUser?.email || email || "").trim().toLowerCase();
+    const effectiveName = (authUser?.full_name || fullName || "").trim();
+
+    if (!effectiveEmail || !effectiveName) {
       return res.status(400).json({ error: "email y fullName son obligatorios." });
     }
 
@@ -2193,9 +2803,12 @@ app.post("/api/subscriptions/create", async (req, res) => {
       `INSERT INTO users (email, full_name, country_code, role, role_type)
        VALUES ($1, $2, $3, 'SELLER_PENDING', $4)
        ON CONFLICT (email)
-       DO UPDATE SET full_name = EXCLUDED.full_name, country_code = EXCLUDED.country_code, role_type = EXCLUDED.role_type
+       DO UPDATE SET
+         full_name = EXCLUDED.full_name,
+         country_code = EXCLUDED.country_code,
+         role_type = CASE WHEN users.role_type = 'ADMIN' THEN 'ADMIN' ELSE EXCLUDED.role_type END
        RETURNING id, email, full_name, country_code, role, role_type`,
-      [email.trim().toLowerCase(), fullName.trim(), countryCode, plan.code]
+      [effectiveEmail, effectiveName, countryCode, plan.code]
     );
     const user = userResult.rows[0];
 
@@ -2262,7 +2875,8 @@ app.post("/api/subscriptions/create", async (req, res) => {
 
 app.get("/api/me/can-auction", async (req, res) => {
   try {
-    const email = (req.query.email || "").toString().trim().toLowerCase();
+    const authUser = await resolveUser(req);
+    const email = (authUser?.email || req.query.email || "").toString().trim().toLowerCase();
     if (!email) {
       return res.status(400).json({ canCreateAuction: false, reason: "Falta email." });
     }
@@ -2362,6 +2976,8 @@ app.post("/api/webhooks/paypal", async (req, res) => {
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
 
-app.listen(PORT, () => {
-  console.log(`SubastaLatam API escuchando en puerto ${PORT}`);
+ensureAuthSchemaAndAdminBootstrap().finally(() => {
+  app.listen(PORT, () => {
+    console.log(`SubastaLatam API escuchando en puerto ${PORT}`);
+  });
 });
