@@ -1,15 +1,3 @@
-### Nuevas mejoras aplicadas a `RentalAndRealEstate.jsx`
-
-1. **Buscador y atajos de duración:** búsqueda instantánea por título, zona o especificaciones, filtro **Solo disponibles** (oculta pausados) y botones rápidos de estadía (**3 días**, **7 días**, **15 días**).
-2. **Saldo a escriturar en `Venta de Casas`:** muestra el **Precio de venta**, el **Enganche/Arras hoy vía PayPal**, el **Saldo restante a escriturar en notaría** y el plazo de gracia (`48h`).
-3. **Desglose fiscal y legal expandible por unidad:** botón **Ver desglose fiscal y legal** en cada tarjeta con comisión con tope (`VEHICLE` / `REAL_ESTATE`), impuesto local (`IVA`/`ITBMS`/`Sales Tax`) y cláusulas aplicables de `legalClausesByCountry.js`.
-4. **Limpieza automática de estado:** reinicia el aviso de reserva al cambiar país o fechas para evitar mostrar cotizaciones desactualizadas.
-
----
-
-### `src/components/RentalAndRealEstate.jsx` actualizado
-
-```jsx
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Car,
@@ -614,4 +602,4 @@ export default function RentalAndRealEstate({
     </section>
   );
 }
-```
+
