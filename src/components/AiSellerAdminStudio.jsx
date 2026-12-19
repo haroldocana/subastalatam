@@ -1,16 +1,3 @@
-### Mejoras y correcciones aplicadas a `AiSellerAdminStudio.jsx`
-
-1. **Bug corregido en `LISTING_DRAFT` (`priceLocal` → `price`):** `App.jsx` enviaba `priceLocal`, pero `server.js` lee `payload.price`, por lo que `suggestedMinOffer` siempre salía `null`. Ahora se normaliza `price` automáticamente.
-2. **Bug corregido al renderizar resultados de `LISTING_DRAFT`:** antes, como `LISTING_DRAFT` no devuelve `summary` ni `reply`, mostraba un `JSON.stringify(result)` crudo. Ahora renderiza de forma estructurada `suggestedTitle`, `suggestedSpec`, `suggestedMinOffer`, `shippingTip`, `riskLevel`, `flags` y `advisoryOnly`.
-3. **Envío con `Enter` y chips rápidos:** se convirtió la barra de consulta en `<form>` y se añadieron accesos rápidos específicos para modo **Vendedor** y **Admin**.
-4. **Robustez de red y UX:** `AbortController` para cancelar solicitudes previas, `parseSafeJson`, botones de **Copiar**, **Limpiar** y confirmación visual al aplicar el borrador o publicar en el chat Live.
-5. **Respaldo local estructurado:** si falta `VITE_API_URL`, genera sugerencias útiles con el mismo formato del backend para poder probar **Aplicar al formulario** y **Publicar en chat Live** sin errores.
-
----
-
-### `src/components/AiSellerAdminStudio.jsx` actualizado
-
-```jsx
 import React, { useEffect, useRef, useState } from "react";
 import {
   Sparkles,
@@ -585,4 +572,3 @@ export default function AiSellerAdminStudio({
     </div>
   );
 }
-```
