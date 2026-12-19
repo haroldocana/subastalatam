@@ -1,3 +1,18 @@
+### Mejoras y correcciones aplicadas a `src/components/RentalAndRealEstate.jsx`
+
+1. **Bug corregido en `Venta de Casas` (`depositUsd` oculto pero sumado):** antes se ocultaba la fila de depósito en `Venta de Casas`, pero igual se sumaba silenciosamente al precio total. Ahora:
+   - En **Venta de Casas**, muestra el precio total del inmueble y separa claramente la **Reserva con Enganche / Arras en PayPal** (con aviso de formalización notarial y plazo de gracia de `48h` desde `legalClausesByCountry.js`).
+   - En **Alquileres**, calcula `tarifa × días/noches + depósito reembolsable` de forma transparente.
+2. **Fechas dinámicas y ajuste automático:** reemplaza las fechas fijas `"2026-12-20"` por fechas dinámicas relativas a hoy (`+1` a `+4` días), bloquea fechas pasadas y ajusta automáticamente `Hasta` si el usuario mueve `Desde` hacia adelante.
+3. **Respeto a moderación Admin (`status === "PAUSADO"`):** si el administrador pausa una unidad desde el panel Admin, el botón de reserva se deshabilita y se muestra su estado.
+4. **Integración con `legalClausesByCountry.js` y sistema `sl-*`:** muestra impuesto local (`IVA`/`ITBMS`/`Sales Tax`), comisión con tope de categoría (`VEHICLE` / `REAL_ESTATE`), regla de arras y usa las clases `.sl-panel`, `.sl-card`, `.sl-grid-3`, `.sl-btn` y `.sl-alert-*` para total consistencia visual con `App.jsx`.
+5. **Contadores en filtros y ordenamiento por precio:** cada pestaña muestra cuántas unidades tiene disponibles y permite ordenar por menor/mayor precio.
+
+---
+
+### `src/components/RentalAndRealEstate.jsx` actualizado
+
+```jsx
 import React, { useMemo, useState } from "react";
 import {
   Car,
@@ -8,8 +23,11 @@ import {
   Wallet,
   CheckCircle2,
   AlertCircle,
+  ShieldCheck,
+  Lock,
 } from "lucide-react";
-import { formatCountryMoney } from "../data/catalogData";
+import { formatCountryMoney, getCategoryFeeId } from "../data/catalogData";
+import { buildTransactionClauses, getLegalConfig } from "../data/legalClausesByCountry";
 
 const SPECIAL_CATEGORIES = [
   "Todos",
@@ -17,6 +35,16 @@ const SPECIAL_CATEGORIES = [
   "Casas de Playa",
   "Venta de Casas",
 ];
+
+function formatDateInputOffset(daysFromToday) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + daysFromToday);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 function calcDaysBetween(startStr, endStr) {
   if (!startStr || !endStr) return { days: 1, invalidRange: false };
@@ -33,189 +61,325 @@ function calcDaysBetween(startStr, endStr) {
 }
 
 export default function RentalAndRealEstate({
-  country,
-  listings,
+  country = {
+    code: "GT",
+    name: "Guatemala",
+    currency: "GTQ",
+    symbol: "Q",
+    rate: 7.8,
+    flag: "🇬🇹",
+    paypalAccount: "pagos.gt@subastalatam.com",
+  },
+  listings = [],
   onPayPalReserve,
   onLogEvent,
   accessState = null,
 }) {
+  const todayIso = useMemo(() => formatDateInputOffset(0), []);
   const [filterType, setFilterType] = useState("Todos");
-  const [startDate, setStartDate] = useState("2026-12-20");
-  const [endDate, setEndDate] = useState("2026-12-23");
+  const [sortBy, setSortBy] = useState("DEFAULT"); // DEFAULT | PRICE_ASC | PRICE_DESC
+  const [startDate, setStartDate] = useState(() => formatDateInputOffset(1));
+  const [endDate, setEndDate] = useState(() => formatDateInputOffset(4));
   const [reservedId, setReservedId] = useState(null);
 
+  const legalCfg = useMemo(() => getLegalConfig(country.code), [country.code]);
+
+  const specialUnits = useMemo(() => {
+    const allowed = SPECIAL_CATEGORIES.slice(1);
+    return (listings || []).filter((item) => allowed.includes(item.category));
+  }, [listings]);
+
+  const countsByCategory = useMemo(() => {
+    const counts = { Todos: specialUnits.length };
+    for (const cat of SPECIAL_CATEGORIES.slice(1)) {
+      counts[cat] = specialUnits.filter((u) => u.category === cat).length;
+    }
+    return counts;
+  }, [specialUnits]);
+
   const units = useMemo(() => {
-    return (listings || []).filter((item) => {
-      const isSpecial = SPECIAL_CATEGORIES.slice(1).includes(item.category);
-      if (!isSpecial) return false;
-      if (filterType === "Todos") return true;
-      return item.category === filterType;
-    });
-  }, [listings, filterType]);
+    const filtered =
+      filterType === "Todos"
+        ? specialUnits
+        : specialUnits.filter((item) => item.category === filterType);
+
+    if (sortBy === "PRICE_ASC") {
+      return [...filtered].sort(
+        (a, b) => (Number(a.basePriceUsd) || 0) - (Number(b.basePriceUsd) || 0)
+      );
+    }
+    if (sortBy === "PRICE_DESC") {
+      return [...filtered].sort(
+        (a, b) => (Number(b.basePriceUsd) || 0) - (Number(a.basePriceUsd) || 0)
+      );
+    }
+    return filtered;
+  }, [specialUnits, filterType, sortBy]);
 
   const { days: nightsOrDays, invalidRange } = useMemo(
     () => calcDaysBetween(startDate, endDate),
     [startDate, endDate]
   );
 
+  function handleStartDateChange(nextStart) {
+    setStartDate(nextStart);
+    if (nextStart && endDate && nextStart >= endDate) {
+      const next = new Date(`${nextStart}T00:00:00`);
+      if (!Number.isNaN(next.getTime())) {
+        next.setDate(next.getDate() + 1);
+        const yyyy = next.getFullYear();
+        const mm = String(next.getMonth() + 1).padStart(2, "0");
+        const dd = String(next.getDate()).padStart(2, "0");
+        setEndDate(`${yyyy}-${mm}-${dd}`);
+      }
+    }
+  }
+
   function handleReserve(item) {
     const isSale = item.category === "Venta de Casas";
-    if (!isSale && invalidRange) return;
+    const isPaused = item.status === "PAUSADO";
+    if (isPaused || (!isSale && invalidRange)) return;
 
     const baseUsd = Number(item.basePriceUsd) || 0;
-    const rentalSubtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
     const depositUsd = Number(item.depositUsd) || 0;
-    const totalUsd = rentalSubtotalUsd + depositUsd;
+
+    // En Venta de Casas con enganche definido, el pago inicial en app corresponde a las arras/enganche
+    const payableUsd = isSale
+      ? depositUsd > 0
+        ? depositUsd
+        : baseUsd
+      : baseUsd * nightsOrDays + depositUsd;
 
     setReservedId(item.id);
 
-    if (onLogEvent) {
-      onLogEvent({
-        type: "RESERVA_PAYPAL",
-        countryCode: country.code,
-        actor: country.paypalAccount,
-        detail: `${isSale ? "Compra/reserva" : "Alquiler"} (${
-          isSale ? "Venta" : `${nightsOrDays} día(s)/noche(s)`
-        }) de "${item.title}" por ${formatCountryMoney(totalUsd, country)} vía PayPal.`,
-      });
-    }
+    onLogEvent?.({
+      type: "RESERVA_PAYPAL",
+      countryCode: country.code,
+      actor: country.paypalAccount,
+      detail: `${
+        isSale
+          ? depositUsd > 0
+            ? "Reserva con enganche/arras (Venta)"
+            : "Compra/reserva (Venta)"
+          : `Alquiler (${startDate} → ${endDate}, ${nightsOrDays} día(s)/noche(s))`
+      } de "${item.title}" por ${formatCountryMoney(payableUsd, country)} vía PayPal.`,
+    });
 
-    if (onPayPalReserve) {
-      onPayPalReserve(item, totalUsd);
-    }
+    onPayPalReserve?.(item, payableUsd);
   }
 
   function renderIcon(category) {
-    if (category === "Alquiler de Vehículos") return <Car className="w-4 h-4" />;
-    if (category === "Casas de Playa") return <Umbrella className="w-4 h-4" />;
-    return <Home className="w-4 h-4" />;
+    if (category === "Alquiler de Vehículos") return <Car size={14} />;
+    if (category === "Casas de Playa") return <Umbrella size={14} />;
+    return <Home size={14} />;
   }
 
   return (
-    <section className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-sm">
-        <div className="space-y-1">
-          <p className="text-xs font-bold uppercase tracking-wide text-blue-600">
+    <section className="sl-stack">
+      <div
+        className="sl-panel"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 16,
+        }}
+      >
+        <div>
+          <p className="sl-card-cat">
             Alquiler y Bienes Raíces · {country.flag} {country.name} ({country.currency})
           </p>
-          <h2 className="text-xl font-extrabold text-slate-900">
+          <h1 className="sl-section-title" style={{ fontSize: 20 }}>
             Alquiler de Vehículos, Casas de Playa y Venta de Casas
-          </h2>
-          <p className="text-xs text-slate-600">
-            Calcula estadías o días en {country.currency} y reserva con pago protegido mediante PayPal.
+          </h1>
+          <p className="sl-section-sub">
+            Cotiza estadías, depósitos reembolsables o enganches en{" "}
+            <strong>{country.currency}</strong> con protección PayPal y reglas locales (
+            {legalCfg.taxLabel} {legalCfg.taxRatePercent}%).
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
-          <div className="flex items-center gap-1.5 text-xs">
-            <Calendar className="w-4 h-4 text-slate-500" />
-            <label className="font-semibold text-slate-700">Desde:</label>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 10,
+            background: "var(--surface-soft)",
+            padding: "10px 12px",
+            borderRadius: 14,
+            border: "1px solid var(--line)",
+            fontSize: 12,
+          }}
+        >
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
+            <Calendar size={14} color="var(--muted)" />
+            <span>Desde:</span>
             <input
               type="date"
+              min={todayIso}
               value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="px-2 py-1 rounded border border-slate-300 bg-white text-xs"
+              onChange={(e) => handleStartDateChange(e.target.value)}
+              className="sl-input"
+              style={{ width: "auto", padding: "6px 9px", fontSize: 12 }}
             />
-          </div>
-          <div className="flex items-center gap-1.5 text-xs">
-            <label className="font-semibold text-slate-700">Hasta:</label>
+          </label>
+
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
+            <span>Hasta:</span>
             <input
               type="date"
-              min={startDate || undefined}
+              min={startDate || todayIso}
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="px-2 py-1 rounded border border-slate-300 bg-white text-xs"
+              className="sl-input"
+              style={{ width: "auto", padding: "6px 9px", fontSize: 12 }}
             />
-          </div>
-          <span className="px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
+          </label>
+
+          <span className="sl-currency-pill">
             {nightsOrDays} {nightsOrDays === 1 ? "día/noche" : "días/noches"}
           </span>
         </div>
       </div>
 
       {invalidRange && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+        <div className="sl-alert sl-alert-warn">
+          <AlertCircle size={16} />
           <span>
-            Selecciona una fecha &ldquo;Hasta&rdquo; posterior a &ldquo;Desde&rdquo; para calcular el alquiler exacto.
+            Selecciona una fecha &ldquo;Hasta&rdquo; posterior a &ldquo;Desde&rdquo; para
+            calcular el alquiler exacto.
           </span>
         </div>
       )}
 
       {accessState && !accessState.can_buy && (
-        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-xs">
-          Puedes cotizar fechas aquí; para confirmar el pago en Checkout tu registro requiere aprobación del administrador.
+        <div className="sl-alert sl-alert-info">
+          <Lock size={15} />
+          <span>
+            Puedes cotizar fechas y enganches aquí; para confirmar el pago en Checkout tu
+            registro requiere aprobación del administrador.
+          </span>
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        {SPECIAL_CATEGORIES.map((cat) => (
-          <button
-            key={cat}
-            type="button"
-            onClick={() => setFilterType(cat)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition ${
-              filterType === cat
-                ? "bg-slate-900 text-white"
-                : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-100"
-            }`}
-          >
-            {cat}
-          </button>
-        ))}
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {SPECIAL_CATEGORIES.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setFilterType(cat)}
+              className={`sl-cat-btn ${filterType === cat ? "is-active" : ""}`}
+            >
+              {cat} ({countsByCategory[cat] ?? 0})
+            </button>
+          ))}
+        </div>
+
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value)}
+          aria-label="Ordenar propiedades y alquileres"
+          className="sl-select"
+          style={{ width: "auto", minWidth: 190 }}
+        >
+          <option value="DEFAULT">Ordenar: Destacados</option>
+          <option value="PRICE_ASC">Precio: Menor a mayor</option>
+          <option value="PRICE_DESC">Precio: Mayor a menor</option>
+        </select>
       </div>
 
       {units.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+        <div
+          className="sl-panel"
+          style={{ textAlign: "center", padding: 32, color: "var(--muted)", fontSize: 13 }}
+        >
           No hay unidades disponibles para el filtro <strong>{filterType}</strong>.
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="sl-grid-3">
           {units.map((unit) => {
             const isSale = unit.category === "Venta de Casas";
+            const isPaused = unit.status === "PAUSADO";
             const baseUsd = Number(unit.basePriceUsd) || 0;
-            const subtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
             const depositUsd = Number(unit.depositUsd) || 0;
-            const totalUsd = subtotalUsd + depositUsd;
+            const rentalSubtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
+            const payableUsd = isSale
+              ? depositUsd > 0
+                ? depositUsd
+                : baseUsd
+              : rentalSubtotalUsd + depositUsd;
             const isReserved = reservedId === unit.id;
-            const isReserveDisabled = !isSale && invalidRange;
+            const isReserveDisabled = isPaused || (!isSale && invalidRange);
+
+            const feeCategoryId = getCategoryFeeId(unit.category, unit.mode, unit.status);
+            const clausePack = buildTransactionClauses({
+              countryCode: country.code,
+              role: "BUYER",
+              operationType: "DEPOSIT_RESERVATION",
+              planId: "CATALOG_FREE",
+              categoryId: feeCategoryId,
+              grossAmountUsd: payableUsd,
+              shippingUsd: 0,
+            });
+            const split =
+              clausePack.categoryFeeRule.depositSplit || legalCfg.realEstateDepositSplit;
 
             return (
-              <article
-                key={unit.id}
-                className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between shadow-sm hover:shadow-md transition"
-              >
+              <article key={unit.id} className="sl-card">
                 <div>
-                  <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
-                    <img
-                      src={unit.image}
-                      alt={unit.title}
-                      className="w-full h-full object-cover transition-transform duration-300 hover:scale-105"
-                    />
-                    <span className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/85 text-white text-xs font-bold">
-                      {renderIcon(unit.category)}
-                      {unit.category}
-                    </span>
-                  </div>
-
-                  <div className="p-4 space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                      <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                      <span>
-                        {unit.locationText || "Ubicación disponible"} · {country.name}
+                  <div className="sl-card-media">
+                    <img src={unit.image} alt={unit.title} />
+                    <div className="sl-badges">
+                      <span className="sl-badge">
+                        {renderIcon(unit.category)}
+                        {unit.category}
+                      </span>
+                      <span
+                        className={`sl-badge ${
+                          isPaused ? "sl-badge-live" : "sl-badge-ok"
+                        }`}
+                      >
+                        {unit.status || "DISPONIBLE"}
                       </span>
                     </div>
-                    <h3 className="font-bold text-base text-slate-900">
-                      {unit.title}
-                    </h3>
-                    <p className="text-xs text-slate-600">{unit.materialOrSpec}</p>
+                  </div>
+
+                  <div className="sl-card-body">
+                    <p
+                      className="sl-card-cat"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+                    >
+                      <MapPin size={12} />
+                      {unit.locationText || "Ubicación disponible"} · {country.name}
+                    </p>
+                    <h2 className="sl-card-title">{unit.title}</h2>
+                    <p className="sl-card-desc">{unit.materialOrSpec}</p>
+                    <div className="sl-card-meta">
+                      <ShieldCheck size={13} color="var(--accent)" />
+                      <span>
+                        {isSale
+                          ? `Notaría local · Gracia ${legalCfg.graceHoursForBalance}h`
+                          : `Garantía y retención hasta check-in (${country.code})`}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                <div className="p-4 pt-3 border-t border-slate-100 space-y-3 bg-slate-50/50">
-                  <div className="space-y-1 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">
+                <div className="sl-card-foot sl-stack" style={{ gap: 10 }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ color: "var(--muted)" }}>
                         {isSale
                           ? "Precio de venta"
                           : `Tarifa (${nightsOrDays} × ${formatCountryMoney(
@@ -223,41 +387,71 @@ export default function RentalAndRealEstate({
                               country
                             )})`}
                       </span>
-                      <span className="font-bold text-slate-900">
-                        {formatCountryMoney(subtotalUsd, country)}
-                      </span>
+                      <strong>{formatCountryMoney(rentalSubtotalUsd, country)}</strong>
                     </div>
+
                     {!isSale && depositUsd > 0 && (
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Depósito reembolsable</span>
-                        <span className="font-semibold text-slate-700">
-                          {formatCountryMoney(depositUsd, country)}
-                        </span>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                        <span style={{ color: "var(--muted)" }}>Depósito reembolsable</span>
+                        <strong>{formatCountryMoney(depositUsd, country)}</strong>
                       </div>
                     )}
-                    <div className="flex justify-between text-sm font-extrabold pt-1 border-t border-slate-200">
-                      <span>Total estimado</span>
-                      <span className="text-blue-700">
-                        {formatCountryMoney(totalUsd, country)}
+
+                    {isSale && depositUsd > 0 && (
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                        <span style={{ color: "var(--muted)" }}>
+                          Enganche / arras en app
+                        </span>
+                        <strong style={{ color: "var(--brand)" }}>
+                          {formatCountryMoney(depositUsd, country)}
+                        </strong>
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        fontSize: 13.5,
+                        fontWeight: 900,
+                        paddingTop: 6,
+                        borderTop: "1px solid var(--line)",
+                      }}
+                    >
+                      <span>{isSale && depositUsd > 0 ? "A pagar hoy (Arras)" : "Total estimado"}</span>
+                      <span style={{ color: "var(--brand)" }}>
+                        {formatCountryMoney(payableUsd, country)}
                       </span>
                     </div>
+
+                    <p style={{ margin: "2px 0 0", fontSize: 11, color: "var(--muted)" }}>
+                      Regla de arras ante incumplimiento tras {legalCfg.graceHoursForBalance}h:{" "}
+                      {split.platformFeePercent}% plataforma · {split.sellerCompensationPercent}%
+                      vendedor · {split.disputeReservePercent}% disputa.
+                    </p>
                   </div>
 
                   <button
                     type="button"
                     disabled={isReserveDisabled}
                     onClick={() => handleReserve(unit)}
-                    className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition"
+                    className="sl-btn sl-btn-primary"
+                    style={{ width: "100%" }}
                   >
-                    <Wallet className="w-4 h-4" />
-                    {isSale
+                    <Wallet size={14} />
+                    {isPaused
+                      ? "Unidad pausada por Admin"
+                      : isSale && depositUsd > 0
+                      ? "Apartar con enganche vía PayPal"
+                      : isSale
                       ? "Continuar con PayPal"
                       : "Reservar y pagar con PayPal"}
                   </button>
 
                   {isReserved && (
-                    <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div className="sl-alert sl-alert-ok" style={{ padding: "8px 10px", fontSize: 11.5 }}>
+                      <CheckCircle2 size={14} />
                       <span>Reserva cargada en Checkout PayPal ({country.currency}).</span>
                     </div>
                   )}
@@ -270,3 +464,4 @@ export default function RentalAndRealEstate({
     </section>
   );
 }
+```
