@@ -10,10 +10,12 @@
   --accent: #059669;
   --live: #e11d48;
   --gold: #d97706;
+  --danger: #dc2626;
   --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 14px 32px rgba(15, 23, 42, 0.1);
   --shadow-card-hover: 0 20px 38px rgba(15, 23, 42, 0.13);
   --radius: 16px;
+  --focus-ring: 0 0 0 3px rgba(29, 78, 216, 0.22);
 }
 
 *,
@@ -34,11 +36,26 @@ body,
     var(--bg);
   color: var(--ink);
   font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
 
 svg {
   flex-shrink: 0;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.06);
 }
 
 .sl-shell {
@@ -52,6 +69,17 @@ svg {
   max-width: 1260px;
   margin: 0 auto;
   padding: 0 20px;
+}
+
+/* FOCO ACCESIBLE */
+.sl-brand:focus-visible,
+.sl-nav-btn:focus-visible,
+.sl-btn:focus-visible,
+.sl-cat-btn:focus-visible,
+.sl-fav-btn:focus-visible,
+.sl-footer-links button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 /* ENCABEZADO */
@@ -81,7 +109,8 @@ svg {
   gap: 10px;
   background: transparent;
   border: 0;
-  padding: 0;
+  border-radius: 12px;
+  padding: 2px 4px 2px 0;
   cursor: pointer;
   text-align: left;
 }
@@ -122,6 +151,7 @@ svg {
   font-size: 12px;
   font-weight: 800;
   border: 1px solid #bfdbfe;
+  white-space: nowrap;
 }
 
 .sl-header-actions {
@@ -139,6 +169,12 @@ svg {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 7px 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sl-country-box:focus-within {
+  border-color: var(--brand);
+  box-shadow: var(--focus-ring);
 }
 
 .sl-country-select {
@@ -214,17 +250,26 @@ svg {
   align-items: center;
   justify-content: center;
   gap: 7px;
+  min-height: 36px;
   padding: 9px 15px;
   border-radius: 11px;
   font-size: 12.5px;
   font-weight: 700;
+  line-height: 1.2;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: transform 0.14s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  transition: transform 0.14s ease, background-color 0.15s ease, box-shadow 0.15s ease,
+    filter 0.15s ease, opacity 0.15s ease;
 }
 
-.sl-btn:active {
+.sl-btn:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.sl-btn:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+  filter: saturate(0.7);
 }
 
 .sl-btn-primary {
@@ -233,16 +278,18 @@ svg {
   box-shadow: 0 4px 12px rgba(29, 78, 216, 0.2);
 }
 
-.sl-btn-primary:hover {
+.sl-btn-primary:hover:not(:disabled) {
   filter: brightness(1.06);
+  box-shadow: 0 6px 16px rgba(29, 78, 216, 0.28);
 }
 
 .sl-btn-accent {
   background: linear-gradient(135deg, var(--accent), #047857);
   color: #ffffff;
+  box-shadow: 0 4px 12px rgba(5, 150, 105, 0.18);
 }
 
-.sl-btn-accent:hover {
+.sl-btn-accent:hover:not(:disabled) {
   filter: brightness(1.06);
 }
 
@@ -252,7 +299,7 @@ svg {
   box-shadow: 0 4px 14px rgba(225, 29, 72, 0.24);
 }
 
-.sl-btn-live:hover {
+.sl-btn-live:hover:not(:disabled) {
   filter: brightness(1.06);
 }
 
@@ -261,7 +308,7 @@ svg {
   color: #ffffff;
 }
 
-.sl-btn-dark:hover {
+.sl-btn-dark:hover:not(:disabled) {
   background: #1e293b;
 }
 
@@ -271,7 +318,7 @@ svg {
   border-color: var(--line);
 }
 
-.sl-btn-light:hover {
+.sl-btn-light:hover:not(:disabled) {
   background: var(--surface-soft);
   border-color: #cbd5e1;
 }
@@ -282,7 +329,7 @@ svg {
   border-color: rgba(255, 255, 255, 0.26);
 }
 
-.sl-btn-ghost-white:hover {
+.sl-btn-ghost-white:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.24);
 }
 
@@ -389,7 +436,7 @@ svg {
   margin: 0;
 }
 
-/* PANEL BUSCADOR Y CATEGORÍAS */
+/* PANELES, FORMULARIOS Y BUSCADOR */
 .sl-panel {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -400,6 +447,7 @@ svg {
 
 .sl-search-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -407,6 +455,7 @@ svg {
 .sl-search-wrap {
   position: relative;
   flex: 1;
+  min-width: 220px;
 }
 
 .sl-search-icon {
@@ -415,6 +464,7 @@ svg {
   top: 50%;
   transform: translateY(-50%);
   color: var(--muted);
+  pointer-events: none;
 }
 
 .sl-input,
@@ -425,10 +475,16 @@ svg {
   border-radius: 12px;
   background: #ffffff;
   color: var(--ink);
+  font-family: inherit;
   font-size: 13px;
   padding: 10px 13px;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.sl-input::placeholder,
+.sl-textarea::placeholder {
+  color: #94a3b8;
 }
 
 .sl-input-search {
@@ -442,7 +498,7 @@ svg {
 .sl-select:focus,
 .sl-textarea:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+  box-shadow: var(--focus-ring);
   background: #ffffff;
 }
 
@@ -482,6 +538,41 @@ svg {
   color: #ffffff;
   border-color: var(--brand);
   box-shadow: 0 4px 12px rgba(29, 78, 216, 0.22);
+}
+
+/* ALERTAS REUTILIZABLES */
+.sl-alert {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.sl-alert-info {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e3a8a;
+}
+
+.sl-alert-warn {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.sl-alert-ok {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.sl-alert-danger {
+  background: #fff1f2;
+  border-color: #fecdd3;
+  color: #9f1239;
 }
 
 /* SECCIÓN DE PUBLICACIONES Y TARJETAS EDITORIALES */
@@ -579,6 +670,9 @@ svg {
 }
 
 .sl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 10.5px;
@@ -592,6 +686,7 @@ svg {
 
 .sl-badge-live {
   background: linear-gradient(135deg, var(--live), #be123c);
+  animation: sl-live-pulse 2.2s ease-in-out infinite;
 }
 
 .sl-badge-ok {
@@ -660,14 +755,26 @@ svg {
 .sl-card-meta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
   font-size: 11.5px;
   font-weight: 600;
   color: #475569;
-  padding: 4px 9px;
+  padding: 5px 9px;
   border-radius: 8px;
   background: var(--surface-soft);
   border: 1px solid var(--line);
+}
+
+/* Evita que labels y párrafos de formularios hereden caja/borde de chip */
+label.sl-card-meta,
+p.sl-card-meta {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  margin: 0;
 }
 
 .sl-card-foot {
@@ -699,9 +806,18 @@ svg {
 }
 
 /* TABLAS EN CONSOLA ADMIN / TRACKING */
+.sl-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+}
+
 .sl-table {
+  width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .sl-table th,
@@ -714,10 +830,30 @@ svg {
 
 .sl-table th {
   font-size: 11px;
+  font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
   background: var(--surface-soft);
+  white-space: nowrap;
+}
+
+.sl-table tbody tr:hover {
+  background: rgba(248, 250, 252, 0.85);
+}
+
+.sl-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* MODALES Y REPRODUCTOR */
+[role="dialog"] > .sl-panel {
+  animation: sl-modal-in 0.18s ease-out;
+}
+
+[role="dialog"] code {
+  background: rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
 }
 
 /* FOOTER */
@@ -747,15 +883,49 @@ svg {
 .sl-footer-links button {
   background: transparent;
   border: 0;
+  border-radius: 6px;
   color: #e2e8f0;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  padding: 0;
+  padding: 2px 4px;
+  transition: color 0.15s ease;
 }
 
 .sl-footer-links button:hover {
   color: #34d399;
+}
+
+/* ANIMACIONES */
+@keyframes sl-live-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(225, 29, 72, 0);
+  }
+}
+
+@keyframes sl-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* IMPRESIÓN POS / ETIQUETAS */
@@ -766,11 +936,19 @@ svg {
     display: none !important;
   }
 
+  html,
   body,
   .sl-shell,
   .sl-main {
     background: #ffffff !important;
     padding: 0 !important;
+  }
+
+  .sl-panel,
+  .sl-card {
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    break-inside: avoid;
   }
 }
 
@@ -785,8 +963,26 @@ svg {
 }
 
 @media (max-width: 640px) {
+  .sl-container {
+    padding: 0 14px;
+  }
+  .sl-header-top {
+    gap: 10px;
+  }
+  .sl-header-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .sl-country-box {
+    flex: 1;
+  }
   .sl-hero {
     padding: 22px;
+    border-radius: 18px;
+  }
+  .sl-panel {
+    padding: 15px;
+    border-radius: 16px;
   }
   .sl-grid-3,
   .sl-grid-2 {
