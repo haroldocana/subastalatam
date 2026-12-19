@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   MessageSquare,
   Mail,
@@ -8,13 +8,55 @@ import {
   Filter,
   Sparkles,
   Download,
+  Search,
+  Copy,
+  Check,
+  FileJson,
+  ExternalLink,
+  AlertCircle,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
+const SUPPORT_EMAIL = "soporte@subastalatam.com";
+
+const QUICK_PROMPTS = [
+  "¿Cómo funciona el cobro automático en SubastaLatam Live?",
+  "Tengo un problema con mi pago PayPal",
+  "Quiero consultar el estado de mi envío courier",
+  "Mi cuenta sigue pendiente de validación antifraude",
+];
+
+function getEventBadgeStyle(type = "") {
+  const t = String(type).toUpperCase();
+  if (t.includes("CONSENTIMIENTO") || t.includes("LEGAL")) {
+    return { background: "#ecfdf5", color: "#065f46", border: "1px solid #a7f3d0" };
+  }
+  if (t.includes("PAGO") || t.includes("COBRO") || t.includes("SUSCRIPCION")) {
+    return { background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" };
+  }
+  if (t.includes("FALLIDO") || t.includes("RECHAZ") || t.includes("FRAUDE")) {
+    return { background: "#fff1f2", color: "#9f1239", border: "1px solid #fecdd3" };
+  }
+  if (t.includes("SOPORTE")) {
+    return { background: "#fffbeb", color: "#92400e", border: "1px solid #fcd34d" };
+  }
+  return { background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1" };
+}
+
+function getPriorityStyle(priority = "") {
+  const p = String(priority).toUpperCase();
+  if (p === "ALTA") {
+    return { background: "#fff1f2", color: "#9f1239", border: "1px solid #fecdd3" };
+  }
+  if (p === "MEDIA") {
+    return { background: "#fffbeb", color: "#92400e", border: "1px solid #fcd34d" };
+  }
+  return { background: "#ecfdf5", color: "#065f46", border: "1px solid #a7f3d0" };
+}
 
 export default function SupportAndLogs({
-  country,
+  country = { code: "GT", name: "Guatemala", currency: "GTQ", flag: "🇬🇹" },
   logs = [],
   onLogEvent,
   tickets = [],
@@ -25,21 +67,30 @@ export default function SupportAndLogs({
   const [chatText, setChatText] = useState("");
   const [chatMessages, setChatMessages] = useState([
     {
+      id: "welcome",
+      role: "support",
       sender: "Soporte SubastaLatam",
-      text: "Hola, bienvenido al soporte de SubastaLatam. ¿En qué podemos ayudarte con tus pujas, pagos PayPal, alquileres o envíos?",
+      text: "Hola, bienvenido al soporte de SubastaLatam. ¿En qué podemos ayudarte con tus pujas, pagos PayPal, alquileres, entregas o validación antifraude?",
       time: "Ahora",
     },
   ]);
   const [aiLoading, setAiLoading] = useState(false);
+  const chatEndRef = useRef(null);
 
   const [emailFrom, setEmailFrom] = useState(currentUser?.email || "");
   const [subject, setSubject] = useState("");
   const [referenceCode, setReferenceCode] = useState("");
   const [messageBody, setMessageBody] = useState("");
+  const [ticketCategory, setTicketCategory] = useState("GENERAL");
+  const [ticketPriority, setTicketPriority] = useState("MEDIA");
+  const [ticketAiNote, setTicketAiNote] = useState("");
+  const [emailError, setEmailError] = useState("");
   const [emailSentNotice, setEmailSentNotice] = useState("");
+  const [copiedTicketId, setCopiedTicketId] = useState("");
 
   const [logCountryFilter, setLogCountryFilter] = useState("ALL");
   const [logTypeFilter, setLogTypeFilter] = useState("ALL");
+  const [logSearch, setLogSearch] = useState("");
 
   useEffect(() => {
     if (currentUser?.email && !emailFrom) {
@@ -47,24 +98,47 @@ export default function SupportAndLogs({
     }
   }, [currentUser?.email, emailFrom]);
 
+  useEffect(() => {
+    if (activeTab === "chat") {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [chatMessages, activeTab]);
+
   const safeLogs = Array.isArray(logs) ? logs : [];
   const safeTickets = Array.isArray(tickets) ? tickets : [];
 
+  const logCountries = useMemo(() => {
+    const set = new Set(safeLogs.map((l) => l.countryCode).filter(Boolean));
+    if (country?.code) set.add(country.code);
+    return ["ALL", ...Array.from(set).sort()];
+  }, [safeLogs, country?.code]);
+
+  const logTypes = useMemo(() => {
+    const set = new Set(safeLogs.map((l) => l.type).filter(Boolean));
+    return ["ALL", ...Array.from(set).sort()];
+  }, [safeLogs]);
+
   const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
     return safeLogs.filter((entry) => {
       const matchCountry =
         logCountryFilter === "ALL" || entry.countryCode === logCountryFilter;
       const matchType = logTypeFilter === "ALL" || entry.type === logTypeFilter;
-      return matchCountry && matchType;
+      const matchSearch =
+        !q ||
+        String(entry.actor || "").toLowerCase().includes(q) ||
+        String(entry.detail || "").toLowerCase().includes(q) ||
+        String(entry.type || "").toLowerCase().includes(q) ||
+        String(entry.countryCode || "").toLowerCase().includes(q);
+      return matchCountry && matchType && matchSearch;
     });
-  }, [safeLogs, logCountryFilter, logTypeFilter]);
+  }, [safeLogs, logCountryFilter, logTypeFilter, logSearch]);
 
-  const logTypes = useMemo(() => {
-    const set = new Set(safeLogs.map((l) => l.type).filter(Boolean));
-    return ["ALL", ...Array.from(set)];
-  }, [safeLogs]);
-
-  async function requestSupportAi(promptText) {
+  async function requestSupportAi({
+    promptText,
+    ticketSubject = "",
+    refCode = "",
+  }) {
     if (!API_URL) return null;
     setAiLoading(true);
     try {
@@ -80,9 +154,9 @@ export default function SupportAndLogs({
           payload: {
             countryCode: country.code,
             currencyCode: country.currency,
-            subject: subject || "Consulta de soporte",
+            subject: ticketSubject || subject || "Consulta de soporte",
             message: promptText,
-            referenceCode,
+            referenceCode: refCode || referenceCode,
           },
         }),
       });
@@ -96,55 +170,120 @@ export default function SupportAndLogs({
     }
   }
 
-  async function handleSendChat(e) {
-    e.preventDefault();
-    if (!chatText.trim()) return;
-    const userMsg = chatText.trim();
+  async function submitChatText(rawText) {
+    const userMsg = String(rawText || "").trim();
+    if (!userMsg || aiLoading) return;
+
+    const nowLabel = new Date().toLocaleTimeString("es-419", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
     const actorLabel = currentUser?.email || `usuario_${country.code.toLowerCase()}`;
 
     setChatMessages((prev) => [
       ...prev,
-      { sender: `Tú (${country.code})`, text: userMsg, time: "Justo ahora" },
+      {
+        id: `u-${Date.now()}`,
+        role: "user",
+        sender: `Tú (${country.code})`,
+        text: userMsg,
+        time: nowLabel,
+      },
     ]);
     setChatText("");
 
-    const aiResult = await requestSupportAi(userMsg);
+    const aiResult = await requestSupportAi({
+      promptText: userMsg,
+      ticketSubject: "Chat de soporte en línea",
+    });
+
     const replyText =
+      aiResult?.draftReply ||
       aiResult?.reply ||
       aiResult?.summary ||
-      `Recibimos tu consulta en ${country.name} (${country.currency}). Si requieres seguimiento formal, también puedes enviarla por correo en la pestaña "Soporte por Correo".`;
+      `Recibimos tu consulta en ${country.name} (${country.currency}). Si requieres seguimiento formal o adjuntar referencia, regístrala en "Soporte por Correo".`;
 
     setChatMessages((prev) => [
       ...prev,
       {
+        id: `s-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        role: "support",
         sender: aiResult ? "Soporte IA SubastaLatam" : "Agente de Soporte",
         text: replyText,
-        time: "Justo ahora",
+        category: aiResult?.category || null,
+        priority: aiResult?.priority || null,
+        time: new Date().toLocaleTimeString("es-419", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
       },
     ]);
 
-    if (onLogEvent) {
-      onLogEvent({
-        type: "SOPORTE_CHAT",
-        countryCode: country.code,
-        actor: actorLabel,
-        detail: `Mensaje en chat de soporte: "${userMsg}"`,
-      });
+    onLogEvent?.({
+      type: "SOPORTE_CHAT",
+      countryCode: country.code,
+      actor: actorLabel,
+      detail: `Mensaje en chat de soporte${
+        aiResult?.category ? ` [${aiResult.category}/${aiResult.priority || "MEDIA"}]` : ""
+      }: "${userMsg}"`,
+    });
+  }
+
+  function handleSendChat(e) {
+    e.preventDefault();
+    submitChatText(chatText);
+  }
+
+  async function handleAiTriageTicket() {
+    setTicketAiNote("");
+    if (!subject.trim() && !messageBody.trim()) {
+      setTicketAiNote("Escribe el asunto o detalle del caso para clasificarlo con IA.");
+      return;
     }
+    const res = await requestSupportAi({
+      promptText: messageBody.trim() || subject.trim(),
+      ticketSubject: subject.trim() || "Ticket de soporte",
+      refCode: referenceCode.trim(),
+    });
+    if (!res) {
+      setTicketAiNote(
+        "Clasificación IA no disponible ahora (verifica VITE_API_URL y sesión aprobada)."
+      );
+      return;
+    }
+    if (res.category) setTicketCategory(res.category);
+    if (res.priority) setTicketPriority(res.priority);
+    setTicketAiNote(
+      `Clasificado como ${res.category || "GENERAL"} (prioridad ${
+        res.priority || "MEDIA"
+      }). ${res.draftReply || ""}`
+    );
   }
 
   function handleSendEmailTicket(e) {
     e.preventDefault();
     setEmailSentNotice("");
-    if (!emailFrom.trim() || !subject.trim() || !messageBody.trim()) return;
+    setEmailError("");
+
+    const cleanEmail = emailFrom.trim();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setEmailError("Ingresa un correo electrónico válido.");
+      return;
+    }
+    if (!subject.trim() || !messageBody.trim()) {
+      setEmailError("Completa el asunto y el detalle del caso.");
+      return;
+    }
 
     const newTicket = {
       id: `TCK-${Math.floor(100000 + Math.random() * 900000)}`,
-      email: emailFrom.trim(),
+      email: cleanEmail,
       countryCode: country.code,
       countryName: country.name,
       subject: subject.trim(),
       referenceCode: referenceCode.trim() || "Sin referencia",
+      category: ticketCategory,
+      priority: ticketPriority,
       message: messageBody.trim(),
       status: "Abierto",
       createdAt: new Date().toLocaleString("es-419"),
@@ -152,21 +291,30 @@ export default function SupportAndLogs({
 
     onCreateTicket?.(newTicket);
 
-    if (onLogEvent) {
-      onLogEvent({
-        type: "SOPORTE_CORREO",
-        countryCode: country.code,
-        actor: emailFrom.trim(),
-        detail: `Ticket ${newTicket.id} enviado por correo ("${newTicket.subject}") para ${country.name}.`,
-      });
-    }
+    onLogEvent?.({
+      type: "SOPORTE_CORREO",
+      countryCode: country.code,
+      actor: cleanEmail,
+      detail: `Ticket ${newTicket.id} [${ticketCategory}/${ticketPriority}] enviado ("${newTicket.subject}") para ${country.name}.`,
+    });
 
     setSubject("");
     setReferenceCode("");
     setMessageBody("");
+    setTicketAiNote("");
     setEmailSentNotice(
-      `Ticket ${newTicket.id} registrado y enviado a soporte por correo electrónico.`
+      `Ticket ${newTicket.id} registrado y enviado a ${SUPPORT_EMAIL}.`
     );
+  }
+
+  async function handleCopyTicketId(id) {
+    try {
+      await navigator.clipboard?.writeText(id);
+      setCopiedTicketId(id);
+      setTimeout(() => setCopiedTicketId(""), 1800);
+    } catch {
+      // Sin permiso de portapapeles
+    }
   }
 
   function handleExportLogsCsv() {
@@ -179,7 +327,8 @@ export default function SupportAndLogs({
         .map(escapeCsv)
         .join(",")
     );
-    const csv = [header, ...rows].join("\n");
+    // BOM UTF-8 para compatibilidad con acentos en Excel
+    const csv = "\uFEFF" + [header, ...rows].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -191,56 +340,85 @@ export default function SupportAndLogs({
     URL.revokeObjectURL(url);
   }
 
+  function handleExportLogsJson() {
+    const payload = {
+      exportedAtUtc: new Date().toISOString(),
+      countryCode: country.code,
+      filters: {
+        country: logCountryFilter,
+        type: logTypeFilter,
+        search: logSearch || null,
+      },
+      total: filteredLogs.length,
+      logs: filteredLogs,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bitacora-subastalatam-${country.code.toLowerCase()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  const mailtoHref = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
+    subject ? `[SubastaLatam ${country.code}] ${subject}` : `[SubastaLatam ${country.code}] Soporte`
+  )}&body=${encodeURIComponent(
+    `${messageBody || ""}\n\nReferencia: ${referenceCode || "N/D"}\nPaís: ${country.name} (${country.code})`
+  )}`;
+
   return (
-    <section className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <section className="sl-stack">
+      <div
+        className="sl-panel"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 16,
+        }}
+      >
         <div>
-          <p className="text-xs font-bold uppercase tracking-wide text-blue-600">
-            Centro de Ayuda y Auditoría · {country.flag} {country.name}
+          <p className="sl-card-cat">
+            Centro de Ayuda y Auditoría · {country.flag} {country.name} ({country.currency})
           </p>
-          <h2 className="text-xl font-extrabold text-slate-900">
+          <h1 className="sl-section-title" style={{ fontSize: 20 }}>
             Soporte (Chat y Correo Electrónico) y Revisión de Bitácoras
-          </h2>
-          <p className="text-xs text-slate-600">
-            Chatea con soporte, envía solicitudes por correo o audita el historial de eventos de SubastaLatam.
+          </h1>
+          <p className="sl-section-sub">
+            Chatea con soporte asistido por IA, registra tickets por correo o audita el
+            historial completo de eventos de SubastaLatam.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
           <button
             type="button"
             onClick={() => setActiveTab("chat")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
-              activeTab === "chat"
-                ? "bg-blue-600 text-white"
-                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-            }`}
+            className={`sl-btn ${activeTab === "chat" ? "sl-btn-primary" : "sl-btn-light"}`}
           >
-            <MessageSquare className="w-4 h-4" />
+            <MessageSquare size={15} />
             Chat de Apoyo
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("email")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
-              activeTab === "email"
-                ? "bg-blue-600 text-white"
-                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-            }`}
+            className={`sl-btn ${activeTab === "email" ? "sl-btn-primary" : "sl-btn-light"}`}
           >
-            <Mail className="w-4 h-4" />
+            <Mail size={15} />
             Soporte por Correo ({safeTickets.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("logs")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
-              activeTab === "logs"
-                ? "bg-slate-900 text-white"
-                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-            }`}
+            className={`sl-btn ${activeTab === "logs" ? "sl-btn-dark" : "sl-btn-light"}`}
           >
-            <ScrollText className="w-4 h-4" />
+            <ScrollText size={15} />
             Bitácoras ({safeLogs.length})
           </button>
         </div>
@@ -248,46 +426,143 @@ export default function SupportAndLogs({
 
       {/* PESTAÑA 1: CHAT DE APOYO */}
       {activeTab === "chat" && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <h3 className="font-bold text-sm text-slate-900">
-              Chat en línea con Soporte · {country.name}
-            </h3>
-            <span className="text-xs text-emerald-700 font-semibold inline-flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5" />
-              {aiLoading ? "Analizando con IA..." : "Atención disponible"}
+        <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              borderBottom: "1px solid var(--line)",
+              paddingBottom: 12,
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
+              Chat en línea con Soporte · {country.flag} {country.name}
+            </h2>
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12,
+                fontWeight: 700,
+                color: "var(--accent)",
+              }}
+            >
+              <Sparkles size={14} />
+              {aiLoading ? "Analizando consulta con IA..." : "Atención disponible"}
             </span>
           </div>
 
-          <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-            {chatMessages.map((msg, i) => (
-              <div
-                key={i}
-                className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1"
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {QUICK_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                disabled={aiLoading}
+                onClick={() => submitChatText(prompt)}
+                className="sl-cat-btn"
               >
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-bold text-slate-900">{msg.sender}</span>
-                  <span className="text-slate-400">{msg.time}</span>
-                </div>
-                <p className="text-xs text-slate-700">{msg.text}</p>
-              </div>
+                {prompt}
+              </button>
             ))}
           </div>
 
-          <form onSubmit={handleSendChat} className="flex gap-2 pt-2">
+          <div
+            className="sl-stack"
+            style={{
+              gap: 10,
+              maxHeight: 380,
+              overflowY: "auto",
+              paddingRight: 4,
+            }}
+          >
+            {chatMessages.map((msg) => {
+              const isUser = msg.role === "user";
+              return (
+                <div
+                  key={msg.id}
+                  style={{
+                    alignSelf: isUser ? "flex-end" : "flex-start",
+                    maxWidth: "86%",
+                    padding: "11px 14px",
+                    borderRadius: 14,
+                    background: isUser ? "#eff6ff" : "var(--surface-soft)",
+                    border: isUser ? "1px solid #bfdbfe" : "1px solid var(--line)",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      fontSize: 11,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <strong style={{ color: isUser ? "var(--brand)" : "var(--ink)" }}>
+                      {msg.sender}
+                    </strong>
+                    <span style={{ color: "var(--muted)" }}>{msg.time}</span>
+                  </div>
+
+                  {(msg.category || msg.priority) && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
+                      {msg.category && (
+                        <span
+                          style={{
+                            ...getEventBadgeStyle(msg.category),
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            padding: "2px 7px",
+                            borderRadius: 999,
+                          }}
+                        >
+                          {msg.category}
+                        </span>
+                      )}
+                      {msg.priority && (
+                        <span
+                          style={{
+                            ...getPriorityStyle(msg.priority),
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            padding: "2px 7px",
+                            borderRadius: 999,
+                          }}
+                        >
+                          Prioridad {msg.priority}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <p style={{ margin: 0, fontSize: 12.5, color: "#334155", lineHeight: 1.5 }}>
+                    {msg.text}
+                  </p>
+                </div>
+              );
+            })}
+            <div ref={chatEndRef} />
+          </div>
+
+          <form
+            onSubmit={handleSendChat}
+            style={{ display: "flex", gap: 8, paddingTop: 4 }}
+          >
             <input
               type="text"
               value={chatText}
               onChange={(e) => setChatText(e.target.value)}
               placeholder="Escribe tu consulta al chat de soporte..."
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="sl-input"
+              style={{ flex: 1 }}
             />
-            <button
-              type="submit"
-              disabled={aiLoading}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
-            >
-              <Send className="w-3.5 h-3.5" />
+            <button type="submit" disabled={aiLoading} className="sl-btn sl-btn-primary">
+              <Send size={14} />
               {aiLoading ? "Enviando..." : "Enviar"}
             </button>
           </form>
@@ -296,30 +571,63 @@ export default function SupportAndLogs({
 
       {/* PESTAÑA 2: SOPORTE POR CORREO ELECTRÓNICO */}
       {activeTab === "email" && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <form
-            onSubmit={handleSendEmailTicket}
-            className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 space-y-4"
-          >
-            <h3 className="font-bold text-base text-slate-900">
-              Enviar solicitud de soporte por correo electrónico
-            </h3>
-            <p className="text-xs text-slate-500">
-              Canal de atención:{" "}
-              <strong className="text-slate-800">soporte@subastalatam.com</strong> ·
-              Escalamiento admin:{" "}
-              <strong className="text-slate-800">{DEFAULT_ADMIN_EMAIL}</strong>
-            </p>
+        <div className="sl-grid-2" style={{ gap: 20 }}>
+          <form onSubmit={handleSendEmailTicket} className="sl-panel sl-stack" style={{ gap: 12 }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <div>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                  Enviar solicitud de soporte por correo
+                </h2>
+                <p className="sl-card-desc" style={{ margin: "4px 0 0" }}>
+                  Canal: <strong>{SUPPORT_EMAIL}</strong> · Escalamiento:{" "}
+                  <strong>{DEFAULT_ADMIN_EMAIL}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={aiLoading}
+                onClick={handleAiTriageTicket}
+                className="sl-btn sl-btn-light"
+              >
+                <Sparkles size={13} />
+                {aiLoading ? "Clasificando..." : "Clasificar con IA"}
+              </button>
+            </div>
 
             {emailSentNotice && (
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <div className="sl-alert sl-alert-ok">
+                <CheckCircle2 size={16} />
                 <span>{emailSentNotice}</span>
               </div>
             )}
 
+            {emailError && (
+              <div className="sl-alert sl-alert-danger">
+                <AlertCircle size={16} />
+                <span>{emailError}</span>
+              </div>
+            )}
+
+            {ticketAiNote && (
+              <div className="sl-alert sl-alert-info">
+                <Sparkles size={15} />
+                <span>{ticketAiNote}</span>
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
+              <label
+                className="sl-card-meta"
+                style={{ fontWeight: 700, marginBottom: 5 }}
+              >
                 Tu correo electrónico *
               </label>
               <input
@@ -328,13 +636,16 @@ export default function SupportAndLogs({
                 value={emailFrom}
                 onChange={(e) => setEmailFrom(e.target.value)}
                 placeholder="usuario@empresa.com"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                className="sl-input"
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sl-grid-2" style={{ gap: 10 }}>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label
+                  className="sl-card-meta"
+                  style={{ fontWeight: 700, marginBottom: 5 }}
+                >
                   Asunto *
                 </label>
                 <input
@@ -343,26 +654,72 @@ export default function SupportAndLogs({
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder="Ej. Pago PayPal o envío de lote"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="sl-input"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Código de lote / orden / reserva
+                <label
+                  className="sl-card-meta"
+                  style={{ fontWeight: 700, marginBottom: 5 }}
+                >
+                  Código de lote / orden / captura
                 </label>
                 <input
                   type="text"
                   value={referenceCode}
                   onChange={(e) => setReferenceCode(e.target.value)}
-                  placeholder="Ej. pub-1 o TCK-1029"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  placeholder="Ej. pub-1 o LIVE-..."
+                  className="sl-input"
                 />
               </div>
             </div>
 
+            <div className="sl-grid-2" style={{ gap: 10 }}>
+              <div>
+                <label
+                  className="sl-card-meta"
+                  style={{ fontWeight: 700, marginBottom: 5 }}
+                >
+                  Categoría
+                </label>
+                <select
+                  value={ticketCategory}
+                  onChange={(e) => setTicketCategory(e.target.value)}
+                  className="sl-select"
+                >
+                  <option value="GENERAL">General</option>
+                  <option value="PAGOS_PAYPAL">Pagos PayPal / Cobros</option>
+                  <option value="LOGISTICA_DESPACHO">Logística / Courier</option>
+                  <option value="VALIDACION_ACCESO">Validación antifraude / Cuenta</option>
+                  <option value="DISPUTA_LIVE">Disputa / Prueba SHA-256</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  className="sl-card-meta"
+                  style={{ fontWeight: 700, marginBottom: 5 }}
+                >
+                  Prioridad
+                </label>
+                <select
+                  value={ticketPriority}
+                  onChange={(e) => setTicketPriority(e.target.value)}
+                  className="sl-select"
+                >
+                  <option value="BAJA">Baja</option>
+                  <option value="MEDIA">Media</option>
+                  <option value="ALTA">Alta</option>
+                </select>
+              </div>
+            </div>
+
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
+              <label
+                className="sl-card-meta"
+                style={{ fontWeight: 700, marginBottom: 5 }}
+              >
                 Detalle del caso *
               </label>
               <textarea
@@ -370,48 +727,114 @@ export default function SupportAndLogs({
                 required
                 value={messageBody}
                 onChange={(e) => setMessageBody(e.target.value)}
-                placeholder="Describe lo sucedido con detalle..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                placeholder="Describe lo sucedido con detalle (lote, monto, guía o captura)..."
+                className="sl-textarea"
               />
             </div>
 
-            <button
-              type="submit"
-              className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
-            >
-              Registrar y enviar ticket por correo
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button type="submit" className="sl-btn sl-btn-primary" style={{ flex: 1 }}>
+                <Mail size={14} />
+                Registrar y enviar ticket
+              </button>
+              <a
+                href={mailtoHref}
+                className="sl-btn sl-btn-light"
+                style={{ textDecoration: "none" }}
+              >
+                <ExternalLink size={14} />
+                Abrir app de correo
+              </a>
+            </div>
           </form>
 
-          <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-6 space-y-3 h-fit">
-            <h3 className="font-bold text-base text-slate-900">
+          <div className="sl-panel sl-stack" style={{ gap: 12, height: "fit-content" }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
               Tickets registrados ({safeTickets.length})
-            </h3>
+            </h2>
+
             {safeTickets.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">
+              <p className="sl-card-desc" style={{ textAlign: "center", padding: "20px 0" }}>
                 No hay tickets de correo registrados todavía.
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="sl-stack" style={{ gap: 10 }}>
                 {safeTickets.map((t) => (
                   <div
                     key={t.id}
-                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1 text-xs"
+                    style={{
+                      padding: 13,
+                      borderRadius: 12,
+                      background: "var(--surface-soft)",
+                      border: "1px solid var(--line)",
+                      fontSize: 12,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 5,
+                    }}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <strong style={{ color: "var(--ink)" }}>
                         {t.id} · {t.subject}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px]">
-                        {t.status}
-                      </span>
+                      </strong>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        {t.priority && (
+                          <span
+                            style={{
+                              ...getPriorityStyle(t.priority),
+                              padding: "2px 8px",
+                              borderRadius: 999,
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                            }}
+                          >
+                            {t.priority}
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            background: "#fef3c7",
+                            color: "#92400e",
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                          }}
+                        >
+                          {t.status}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyTicketId(t.id)}
+                          className="sl-btn sl-btn-light"
+                          style={{ minHeight: 24, padding: "2px 7px", fontSize: 11 }}
+                        >
+                          {copiedTicketId === t.id ? (
+                            <Check size={11} />
+                          ) : (
+                            <Copy size={11} />
+                          )}
+                          {copiedTicketId === t.id ? "Copiado" : "ID"}
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-slate-600">
-                      De: {t.email} · {t.countryName} ({t.countryCode}) · Ref:{" "}
-                      {t.referenceCode}
+
+                    <div style={{ color: "var(--muted)" }}>
+                      De: <strong>{t.email}</strong> · {t.countryName} ({t.countryCode}) ·
+                      Ref: <code>{t.referenceCode}</code>
+                    </div>
+                    <p style={{ margin: "2px 0 0", color: "#334155", lineHeight: 1.45 }}>
+                      {t.message}
                     </p>
-                    <p className="text-slate-700 pt-1">{t.message}</p>
-                    <p className="text-[11px] text-slate-400">{t.createdAt}</p>
+                    <span style={{ fontSize: 11, color: "#94a3b8" }}>{t.createdAt}</span>
                   </div>
                 ))}
               </div>
@@ -422,84 +845,154 @@ export default function SupportAndLogs({
 
       {/* PESTAÑA 3: REVISIÓN DE BITÁCORAS */}
       {activeTab === "logs" && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-            <div className="flex items-center gap-2">
-              <Filter className="w-4 h-4 text-slate-500" />
-              <h3 className="font-bold text-sm text-slate-900">
+        <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              borderBottom: "1px solid var(--line)",
+              paddingBottom: 12,
+            }}
+          >
+            <div>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 15,
+                  fontWeight: 800,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <Filter size={15} color="var(--muted)" />
                 Bitácora de auditoría del sistema
-              </h3>
+              </h2>
+              <p className="sl-card-meta" style={{ marginTop: 3 }}>
+                Mostrando <strong>{filteredLogs.length}</strong> de{" "}
+                <strong>{safeLogs.length}</strong> evento(s)
+              </p>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <select
-                value={logCountryFilter}
-                onChange={(e) => setLogCountryFilter(e.target.value)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
-              >
-                <option value="ALL">Todos los países</option>
-                {country?.code && (
-                  <option value={country.code}>
-                    Solo {country.name} ({country.code})
-                  </option>
-                )}
-              </select>
-
-              <select
-                value={logTypeFilter}
-                onChange={(e) => setLogTypeFilter(e.target.value)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
-              >
-                {logTypes.map((tp) => (
-                  <option key={tp} value={tp}>
-                    {tp === "ALL" ? "Todos los eventos" : tp}
-                  </option>
-                ))}
-              </select>
-
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <button
                 type="button"
                 onClick={handleExportLogsCsv}
                 disabled={filteredLogs.length === 0}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5"
+                className="sl-btn sl-btn-light"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download size={14} />
                 Exportar CSV
+              </button>
+              <button
+                type="button"
+                onClick={handleExportLogsJson}
+                disabled={filteredLogs.length === 0}
+                className="sl-btn sl-btn-light"
+              >
+                <FileJson size={14} />
+                Exportar JSON
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="sl-grid-3" style={{ gap: 10 }}>
+            <div className="sl-search-wrap">
+              <Search size={15} className="sl-search-icon" />
+              <input
+                type="text"
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder="Buscar por actor, detalle, hash o lote..."
+                className="sl-input"
+                style={{ paddingLeft: 36 }}
+              />
+            </div>
+
+            <select
+              value={logCountryFilter}
+              onChange={(e) => setLogCountryFilter(e.target.value)}
+              aria-label="Filtrar bitácora por país"
+              className="sl-select"
+            >
+              {logCountries.map((code) => (
+                <option key={code} value={code}>
+                  {code === "ALL"
+                    ? "Todos los países"
+                    : code === country?.code
+                    ? `${country.name} (${code})`
+                    : `País: ${code}`}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={logTypeFilter}
+              onChange={(e) => setLogTypeFilter(e.target.value)}
+              aria-label="Filtrar bitácora por tipo de evento"
+              className="sl-select"
+            >
+              {logTypes.map((tp) => (
+                <option key={tp} value={tp}>
+                  {tp === "ALL" ? "Todos los eventos" : tp}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sl-table-wrap">
+            <table className="sl-table">
               <thead>
-                <tr className="border-b border-slate-200 text-slate-500">
-                  <th className="py-2.5 pr-4">Fecha / Hora</th>
-                  <th className="py-2.5 pr-4">País</th>
-                  <th className="py-2.5 pr-4">Evento</th>
-                  <th className="py-2.5 pr-4">Actor</th>
-                  <th className="py-2.5">Detalle</th>
+                <tr>
+                  <th>Fecha / Hora</th>
+                  <th>País</th>
+                  <th>Evento</th>
+                  <th>Actor</th>
+                  <th>Detalle</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredLogs.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 pr-4 whitespace-nowrap text-slate-500">
-                      {entry.timestamp}
+              <tbody>
+                {filteredLogs.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      style={{ textAlign: "center", padding: 24, color: "var(--muted)" }}
+                    >
+                      No hay eventos que coincidan con los filtros actuales.
                     </td>
-                    <td className="py-2.5 pr-4 font-bold text-slate-800">
-                      {entry.countryCode}
-                    </td>
-                    <td className="py-2.5 pr-4">
-                      <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 font-bold text-[11px]">
-                        {entry.type}
-                      </span>
-                    </td>
-                    <td className="py-2.5 pr-4 font-medium text-slate-700">
-                      {entry.actor}
-                    </td>
-                    <td className="py-2.5 text-slate-600">{entry.detail}</td>
                   </tr>
-                ))}
+                ) : (
+                  filteredLogs.map((entry) => (
+                    <tr key={entry.id}>
+                      <td style={{ whiteSpace: "nowrap", color: "var(--muted)" }}>
+                        {entry.timestamp}
+                      </td>
+                      <td>
+                        <strong>{entry.countryCode}</strong>
+                      </td>
+                      <td>
+                        <span
+                          style={{
+                            ...getEventBadgeStyle(entry.type),
+                            display: "inline-block",
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {entry.type}
+                        </span>
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{entry.actor}</td>
+                      <td style={{ color: "#475569" }}>{entry.detail}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
