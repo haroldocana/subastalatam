@@ -24,6 +24,7 @@ import {
   LogIn,
   LogOut,
   KeyRound,
+  RefreshCw,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -48,6 +49,7 @@ import BuyerPurchasesTracking from "./components/BuyerPurchasesTracking";
 import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
+import SecurityAccountPanel from "./components/SecurityAccountPanel";
 import { flushProofQueue, listPendingProofs } from "./utils/proofQueue";
 import {
   getAuthToken,
@@ -175,14 +177,104 @@ function mapRoleTypeToLegalRole(roleType) {
   return "BUYER";
 }
 
+function mapDbListingToUi(row, fallbackCountry) {
+  const rowCountry =
+    COUNTRIES[String(row.country_code || "").toUpperCase()] ||
+    fallbackCountry ||
+    COUNTRIES.GT;
+  const currency = String(
+    row.currency_code || rowCountry.currency || "USD"
+  ).toUpperCase();
+  const divisor = currency === "USD" ? 1 : Number(rowCountry.rate || 1);
+
+  const rawPrice = Number(row.current_bid_amount ?? row.price ?? row.starting_bid ?? 0);
+  const rawShip = Number(row.shipping_amount ?? 0);
+  const rawDeposit = Number(row.deposit_amount ?? 0);
+  const rawMinOffer =
+    row.min_counter_offer_amount ?? row.min_offer_amount ?? null;
+
+  const modeLabel =
+    row.mode_label ||
+    (row.is_live_auction
+      ? "Subasta / Live"
+      : row.listing_format === "BEST_OFFER"
+      ? "Mejor oferta"
+      : row.listing_format === "BUY_IT_NOW_AND_OFFER"
+      ? "Compra directa y Mejor oferta"
+      : "Venta directa");
+
+  const statusNormalized = row.is_live_auction
+    ? "LIVE"
+    : String(row.status || "ACTIVE").toUpperCase() === "ACTIVE"
+    ? "DISPONIBLE"
+    : String(row.status || "DISPONIBLE").toUpperCase();
+
+  return {
+    id: `db-${row.id}`,
+    dbId: Number(row.id),
+    itemCode: row.item_code || `SL-${row.id}`,
+    sellerUserId: row.seller_user_id ? Number(row.seller_user_id) : null,
+    countryCode: rowCountry.code,
+    title: row.title || `Lote #${row.id}`,
+    category: row.category_slug || "Ropa y Moda",
+    mode: modeLabel,
+    listingFormat: row.listing_format || "BUY_IT_NOW",
+    allowsBestOffer: Boolean(row.allows_best_offer || row.allow_counter_offer),
+    minOfferUsd:
+      rawMinOffer !== null && Number.isFinite(Number(rawMinOffer))
+        ? Number(rawMinOffer) / divisor
+        : null,
+    condition: row.condition_label || "Disponible",
+    brand: row.brand || "Vendedor Verificado",
+    materialOrSpec:
+      row.spec_text ||
+      row.description ||
+      `Publicado en ${rowCountry.name} (${currency})`,
+    locationText: `Cobertura ${rowCountry.name}`,
+    basePriceUsd: Number.isFinite(rawPrice) ? rawPrice / divisor : 0,
+    shippingUsd: Number.isFinite(rawShip) ? rawShip / divisor : 0,
+    depositUsd: Number.isFinite(rawDeposit) ? rawDeposit / divisor : 0,
+    bidsCount: Number(row.bids_count || 0),
+    timeLeft: row.auction_ends_at
+      ? `Cierra ${new Date(row.auction_ends_at).toLocaleDateString("es-419")}`
+      : row.is_live_auction
+      ? "En vivo"
+      : "Disponible",
+    status: statusNormalized,
+    isLiveAuction: Boolean(row.is_live_auction),
+    auctionEndsAt: row.auction_ends_at || null,
+    auctionLocked: Boolean(row.auction_locked),
+    paypalAccount: row.paypal_account || rowCountry.paypalAccount,
+    image: row.image_url || getCategoryImage(row.category_slug || "Ropa y Moda"),
+  };
+}
+
 export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
   const [view, setView] = useState("marketplace");
 
-  const [listings, setListings] = useState(INITIAL_LISTINGS);
-  const [carriers, setCarriers] = useState(INITIAL_CARRIERS);
-  const [selectedCarrierId, setSelectedCarrierId] = useState(INITIAL_CARRIERS[0].id);
-  const [selectedItemId, setSelectedItemId] = useState(INITIAL_LISTINGS[0].id);
+  // En producción (cuando VITE_API_URL está configurado) arrancamos limpios sin datos demo mezclados
+  const [runtimeConfig, setRuntimeConfig] = useState({
+    productionCleanMode: Boolean(API_URL),
+    allowDemoFallback: !API_URL,
+    paypalEnv: "sandbox",
+  });
+  const [listingsLoading, setListingsLoading] = useState(Boolean(API_URL));
+  const [listingsError, setListingsError] = useState("");
+  const [showAllCountriesCatalog, setShowAllCountriesCatalog] = useState(false);
+
+  const [listings, setListings] = useState(() =>
+    API_URL ? [] : INITIAL_LISTINGS
+  );
+  const [carriers, setCarriers] = useState(() =>
+    API_URL ? [] : INITIAL_CARRIERS
+  );
+  const [selectedCarrierId, setSelectedCarrierId] = useState(() =>
+    API_URL ? "" : INITIAL_CARRIERS[0]?.id || ""
+  );
+  const [selectedItemId, setSelectedItemId] = useState(() =>
+    API_URL ? "" : INITIAL_LISTINGS[0]?.id || ""
+  );
 
   // Filtros avanzados del catálogo
   const [searchQuery, setSearchQuery] = useState("");
@@ -190,29 +282,12 @@ export default function App() {
   const [selectedFormatFilter, setSelectedFormatFilter] = useState("ALL");
   const [selectedConditionFilter, setSelectedConditionFilter] = useState("ALL");
   const [maxPriceLocalFilter, setMaxPriceLocalFilter] = useState("");
-  const [watchlist, setWatchlist] = useState(["pub-1"]);
+  const [watchlist, setWatchlist] = useState([]);
 
   // Subasta en vivo, chat interactivo y cobro automático al ganador
   const [activeBidByItem, setActiveBidByItem] = useState({});
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
-  const [liveChatMessages, setLiveChatMessages] = useState([
-    {
-      id: "chat-init-1",
-      user: "andrea_latam",
-      role: "BUYER",
-      isQuestion: false,
-      text: "¡Excelente lote y pago directo con PayPal protegido hasta entrega!",
-      time: "Ahora",
-    },
-    {
-      id: "chat-init-2",
-      user: "diego_r",
-      role: "BUYER",
-      isQuestion: true,
-      text: "¿Disponible para envío combinado con courier en el país?",
-      time: "Ahora",
-    },
-  ]);
+  const [liveChatMessages, setLiveChatMessages] = useState([]);
   const [wonModalData, setWonModalData] = useState(null);
   const [proofStatusText, setProofStatusText] = useState("");
 
@@ -232,7 +307,7 @@ export default function App() {
   const [aiOfferResult, setAiOfferResult] = useState(null);
   const [aiFraudByApp, setAiFraudByApp] = useState({});
 
-  // Autenticación real (JWT), registro antifraude y compuertas de acceso
+  // Autenticación real (JWT), recuperación de contraseña y compuertas de acceso
   const [currentUser, setCurrentUser] = useState(null);
   const [isAdminSession, setIsAdminSession] = useState(false);
   const [accessState, setAccessState] = useState(INITIAL_ACCESS_STATE);
@@ -240,6 +315,7 @@ export default function App() {
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
 
   const [regName, setRegName] = useState("");
   const [regEmail, setRegEmail] = useState("");
@@ -294,6 +370,7 @@ export default function App() {
   const [newMinOfferLocal, setNewMinOfferLocal] = useState("");
   const [newShippingLocal, setNewShippingLocal] = useState("0");
   const [newPaypalAccount, setNewPaypalAccount] = useState("");
+  const [isPublishing, setIsPublishing] = useState(false);
   const [publishError, setPublishError] = useState("");
   const [publishSuccess, setPublishSuccess] = useState("");
 
@@ -308,40 +385,9 @@ export default function App() {
   const [checkoutError, setCheckoutError] = useState("");
   const [paymentSuccess, setPaymentSuccess] = useState(false);
 
-  // Soporte y bitácoras generales
-  const [tickets, setTickets] = useState([
-    {
-      id: "TCK-849201",
-      email: "comprador@ejemplo.com",
-      countryCode: "GT",
-      countryName: "Guatemala",
-      subject: "Consulta sobre envío courier y PayPal",
-      referenceCode: "pub-2",
-      message: "¿Cuál es el tiempo estimado de entrega con courier aprobado?",
-      status: "Abierto",
-      createdAt: "16/12/2026 09:30",
-    },
-  ]);
-
-  const [logs, setLogs] = useState([
-    {
-      id: "log-1",
-      timestamp: "16/12/2026 08:00",
-      countryCode: "GT",
-      type: "SISTEMA",
-      actor: DEFAULT_ADMIN_EMAIL,
-      detail:
-        "Plataforma inicializada con cobertura regional, autenticación JWT, control antifraude, custodia hasta entrega y PayPal.",
-    },
-    {
-      id: "log-2",
-      timestamp: "16/12/2026 08:15",
-      countryCode: "MX",
-      type: "REGISTRO_COURIER",
-      actor: "Express Cargo & Envíos MX",
-      detail: "Courier verificado para entregas en México.",
-    },
-  ]);
+  // Soporte y bitácoras (limpios en producción)
+  const [tickets, setTickets] = useState([]);
+  const [logs, setLogs] = useState([]);
 
   const country = COUNTRIES[countryCode] || COUNTRIES.GT;
   const activeActorEmail = currentUser?.email || subEmail || DEFAULT_ADMIN_EMAIL;
@@ -364,6 +410,74 @@ export default function App() {
     };
     setLogs((prev) => [entry, ...prev]);
   }
+
+  // Cargar configuración runtime de producción y catálogo real desde PostgreSQL
+  async function loadCatalogListings(
+    targetCountryCode = countryCode,
+    allCountries = showAllCountriesCatalog
+  ) {
+    if (!API_URL) {
+      setListings(INITIAL_LISTINGS);
+      setListingsLoading(false);
+      return;
+    }
+
+    setListingsLoading(true);
+    setListingsError("");
+    try {
+      const qs = allCountries
+        ? ""
+        : `?country=${encodeURIComponent(
+            String(targetCountryCode || "GT").toUpperCase()
+          )}`;
+      const res = await fetch(`${API_URL}/api/listings${qs}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo cargar el catálogo real.");
+      }
+      const rows = Array.isArray(data.listings) ? data.listings : [];
+      const mapped = rows.map((row) =>
+        mapDbListingToUi(row, COUNTRIES[targetCountryCode] || COUNTRIES.GT)
+      );
+
+      if (mapped.length === 0 && runtimeConfig.allowDemoFallback) {
+        setListings(INITIAL_LISTINGS);
+      } else {
+        setListings(mapped);
+        setSelectedItemId((prev) => {
+          if (prev && mapped.some((m) => m.id === prev)) return prev;
+          return mapped[0]?.id || "";
+        });
+      }
+    } catch (err) {
+      setListingsError(err.message);
+      if (runtimeConfig.allowDemoFallback) {
+        setListings(INITIAL_LISTINGS);
+      }
+    } finally {
+      setListingsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!API_URL) return;
+    fetch(`${API_URL}/api/config/runtime`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg) => {
+        if (cfg && typeof cfg === "object") {
+          setRuntimeConfig({
+            productionCleanMode: Boolean(cfg.productionCleanMode),
+            allowDemoFallback: Boolean(cfg.allowDemoFallback),
+            paypalEnv: cfg.paypalEnv || "sandbox",
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadCatalogListings(countryCode, showAllCountriesCatalog);
+  }, [countryCode, showAllCountriesCatalog, runtimeConfig.allowDemoFallback]);
 
   function applyAuthenticatedSession(user, isAdminFlag = false) {
     const normalized = normalizeUserObject(user);
@@ -793,13 +907,10 @@ export default function App() {
     }
   }
 
-  const selectedItem = useMemo(
-    () =>
-      listings.find((item) => item.id === selectedItemId) ||
-      listings[0] ||
-      INITIAL_LISTINGS[0],
-    [listings, selectedItemId]
-  );
+  const selectedItem = useMemo(() => {
+    if (!Array.isArray(listings) || listings.length === 0) return null;
+    return listings.find((item) => item.id === selectedItemId) || listings[0];
+  }, [listings, selectedItemId]);
 
   const countryCarriers = useMemo(
     () => carriers.filter((c) => c.countryCode === country.code),
@@ -841,8 +952,8 @@ export default function App() {
       const matchSearch =
         !q ||
         item.title.toLowerCase().includes(q) ||
-        item.brand.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q);
+        (item.brand || "").toLowerCase().includes(q) ||
+        (item.category || "").toLowerCase().includes(q);
       return matchCat && matchFormat && matchCondition && matchPrice && matchSearch;
     });
   }, [
@@ -855,7 +966,9 @@ export default function App() {
     searchQuery,
   ]);
 
-  const currentBidUsd = activeBidByItem[selectedItem.id] || selectedItem.basePriceUsd;
+  const currentBidUsd = selectedItem
+    ? activeBidByItem[selectedItem.id] || selectedItem.basePriceUsd || 0
+    : 0;
 
   function toggleWatchlist(id) {
     setWatchlist((prev) =>
@@ -878,8 +991,11 @@ export default function App() {
   }
 
   async function handleSettleLiveWinnerFromStage(item, bidUsd, proofMeta = null) {
-    const winnerIdNum = Number(currentUser?.id) || 1;
-    const winnerLabel = getUserDisplayName(currentUser) || `Usuario #${winnerIdNum}`;
+    if (!item) return false;
+    const winnerIdNum = Number(currentUser?.id) || 0;
+    const winnerLabel =
+      getUserDisplayName(currentUser) ||
+      (winnerIdNum ? `Usuario #${winnerIdNum}` : "Ganador");
     const settledAt = new Date().toLocaleString("es-419", {
       dateStyle: "short",
       timeStyle: "short",
@@ -893,8 +1009,8 @@ export default function App() {
     if (!API_URL) {
       setWonModalData({
         winnerLabel,
-        captureId: "PREVIEW-LOCAL",
-        chargeStatus: "PREVIEW",
+        captureId: "",
+        chargeStatus: "PROCESSING",
         proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
         settledAt,
       });
@@ -906,8 +1022,8 @@ export default function App() {
         method: "POST",
         headers: buildAuthHeaders(),
         body: JSON.stringify({
-          listingId: item.dbId || 1,
-          winnerUserId: winnerIdNum,
+          listingId: item.dbId || item.id,
+          winnerUserId: winnerIdNum || 1,
           winningAmount: Number((bidUsd * country.rate).toFixed(2)),
           currencyCode: country.currency,
         }),
@@ -1016,6 +1132,7 @@ export default function App() {
       setAuthToken(data.token);
       applyAuthenticatedSession(data.user, data.isAdmin);
       setLoginPassword("");
+      setShowForgotPassword(false);
       setAuthMessage(
         `Sesión verificada con JWT para ${getUserDisplayName(data.user)} (${data.user.email}).`
       );
@@ -1149,7 +1266,9 @@ export default function App() {
     setAuthMessage("");
 
     if (!API_URL || !getAuthToken()) {
-      setAuthError("Debes iniciar sesión con tu cuenta en el backend para cambiar tu contraseña.");
+      setAuthError(
+        "Debes iniciar sesión con tu cuenta en el backend para cambiar tu contraseña."
+      );
       return;
     }
     if (newPasswordInput.length < 8) {
@@ -1249,6 +1368,8 @@ export default function App() {
   async function handleSendBestOffer(e) {
     e.preventDefault();
     setOfferFeedback("");
+    if (!selectedItem) return;
+
     const amountNum = parseFloat(offerAmountInput);
     const qtyNum = parseInt(offerQtyInput || "1", 10);
 
@@ -1273,7 +1394,7 @@ export default function App() {
 
     try {
       const res = await fetch(
-        `${API_URL}/api/listings/${selectedItem.dbId || 1}/offers`,
+        `${API_URL}/api/listings/${selectedItem.dbId || selectedItem.id}/offers`,
         {
           method: "POST",
           headers: buildAuthHeaders(),
@@ -1400,7 +1521,9 @@ export default function App() {
       return;
     }
     if (!Number.isFinite(parsedShipping) || parsedShipping < 0) {
-      setPublishError(`El costo de envío no puede ser negativo en ${country.currency}.`);
+      setPublishError(
+        `El costo de envío no puede ser negativo en ${country.currency}.`
+      );
       return;
     }
     if (!paypalToUse || !paypalToUse.includes("@")) {
@@ -1419,7 +1542,7 @@ export default function App() {
     const needsAuctionSubscription =
       newMode.includes("Subasta") || newMode.includes("Live");
 
-    if (needsAuctionSubscription && API_URL) {
+    if (needsAuctionSubscription && API_URL && !isAdminSession) {
       const subData = await refreshSubscriptionAccess(emailToCheck);
       if (!subData?.canCreateAuction) {
         setPublishError(
@@ -1429,6 +1552,87 @@ export default function App() {
       }
     }
 
+    // En producción guardamos la publicación directamente en PostgreSQL
+    if (API_URL) {
+      if (!currentUser?.id) {
+        setPublishError(
+          "Inicia sesión con tu cuenta de vendedor aprobada para publicar."
+        );
+        return;
+      }
+
+      setIsPublishing(true);
+      try {
+        const res = await fetch(`${API_URL}/api/listings`, {
+          method: "POST",
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({
+            title: newTitle.trim(),
+            categorySlug: newCategory,
+            description:
+              newSpec.trim() ||
+              `Publicado para ${country.name} (${country.currency})`,
+            price: parsedPrice,
+            startingBid: parsedPrice,
+            shippingAmount: parsedShipping,
+            depositAmount:
+              newCategory === "Alquiler de Vehículos" ||
+              newCategory === "Casas de Playa"
+                ? Number((120 * country.rate).toFixed(2))
+                : 0,
+            brand: newBrand.trim(),
+            specText:
+              newSpec.trim() ||
+              `Publicado para ${country.name} (${country.currency})`,
+            modeLabel: newMode,
+            imageUrl: getCategoryImage(newCategory),
+            isLiveAuction: newMode.includes("Live"),
+            countryCode: country.code,
+            currencyCode: country.currency,
+            paypalAccount: paypalToUse,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          setPublishError(
+            data.error || "No se pudo guardar la publicación en el servidor."
+          );
+          return;
+        }
+
+        const savedUi = mapDbListingToUi(data.listing, country);
+        setListings((prev) => [savedUi, ...prev]);
+        setSelectedItemId(savedUi.id);
+        setPublishSuccess(
+          `Publicación "${savedUi.title}" guardada en PostgreSQL para ${country.name} (${country.currency}).`
+        );
+
+        addLog({
+          type: "ALTA_PUBLICACION",
+          actor: currentUser.email,
+          detail: `Alta real #${savedUi.dbId} "${savedUi.title}" (${savedUi.mode}) en "${savedUi.category}" (${country.currency}).`,
+        });
+
+        setNewTitle("");
+        setNewBrand("");
+        setNewSpec("");
+        setNewPriceLocal("");
+        setNewMinOfferLocal("");
+        setNewShippingLocal("0");
+        setNewPaypalAccount("");
+        setAcceptedPublishLegal(false);
+        setAiDraftResult(null);
+        return;
+      } catch (err) {
+        setPublishError(`Error de red guardando publicación: ${err.message}`);
+        return;
+      } finally {
+        setIsPublishing(false);
+      }
+    }
+
+    // Respaldo solo cuando no existe VITE_API_URL (vista previa sin backend)
     const createdItem = {
       id: `pub-${Date.now()}`,
       title: newTitle.trim(),
@@ -1465,14 +1669,8 @@ export default function App() {
     setListings((prev) => [createdItem, ...prev]);
     setSelectedItemId(createdItem.id);
     setPublishSuccess(
-      `Publicación "${createdItem.title}" validada y agregada para ${country.name} (${country.currency}).`
+      `Publicación "${createdItem.title}" agregada localmente para ${country.name} (${country.currency}).`
     );
-
-    addLog({
-      type: "ALTA_PUBLICACION",
-      actor: currentUser?.email || paypalToUse,
-      detail: `Alta de "${createdItem.title}" (${createdItem.mode}) en "${createdItem.category}" (${country.currency}).`,
-    });
 
     setNewTitle("");
     setNewBrand("");
@@ -1486,6 +1684,7 @@ export default function App() {
   }
 
   function openCheckoutForItem(item, customUsdTotal = null) {
+    if (!item) return;
     setSelectedItemId(item.id);
     const fallbackTotal =
       (activeBidByItem[item.id] || item.basePriceUsd) +
@@ -1500,6 +1699,10 @@ export default function App() {
   function handleConfirmPayPalPayment(e) {
     e.preventDefault();
     setCheckoutError("");
+    if (!selectedItem) {
+      setCheckoutError("No hay ningún artículo seleccionado para pagar.");
+      return;
+    }
     if (!acceptedPolicies) {
       setCheckoutError(
         "Debes aceptar las cláusulas legales, comisiones, impuestos y políticas de SubastaLatam antes de pagar con PayPal."
@@ -1550,12 +1753,13 @@ export default function App() {
     );
   }
 
-  const shippingUsd =
-    selectedItem.category === "Alquiler de Vehículos" ||
-    selectedItem.category === "Casas de Playa" ||
-    selectedItem.category === "Venta de Casas"
-      ? 0
-      : activeCarrier.baseRateUsd || selectedItem.shippingUsd || 0;
+  const shippingUsd = !selectedItem
+    ? 0
+    : selectedItem.category === "Alquiler de Vehículos" ||
+      selectedItem.category === "Casas de Playa" ||
+      selectedItem.category === "Venta de Casas"
+    ? 0
+    : activeCarrier.baseRateUsd || selectedItem.shippingUsd || 0;
 
   const effectiveSubtotalUsd =
     checkoutAmountUsd !== null
@@ -1565,9 +1769,9 @@ export default function App() {
     checkoutAmountUsd !== null ? checkoutAmountUsd : currentBidUsd + shippingUsd;
 
   const checkoutCategoryId = resolveFeeCategoryId(
-    selectedItem.category,
-    selectedItem.mode,
-    selectedItem.status
+    selectedItem?.category,
+    selectedItem?.mode,
+    selectedItem?.status
   );
   const checkoutOperationType = resolveOperationType(selectedItem);
   const activePlanId = subscriptionAccess.planCode || "CATALOG_FREE";
@@ -1689,7 +1893,11 @@ export default function App() {
               }}
               className="sl-btn sl-btn-light"
             >
-              {currentUser ? <ShieldCheck size={14} color="#059669" /> : <UserPlus size={14} />}
+              {currentUser ? (
+                <ShieldCheck size={14} color="#059669" />
+              ) : (
+                <UserPlus size={14} />
+              )}
               <span>{headerLabel}</span>
             </button>
 
@@ -2008,9 +2216,17 @@ export default function App() {
                     </p>
                   </div>
                   <div className="sl-stat-card">
-                    <p className="sl-stat-label">Logística regional</p>
-                    <p className="sl-stat-value">Couriers {country.code}</p>
-                    <p className="sl-stat-sub">Requisitos verificados por país</p>
+                    <p className="sl-stat-label">Modo de catálogo</p>
+                    <p className="sl-stat-value">
+                      {runtimeConfig.productionCleanMode
+                        ? "Producción Real"
+                        : "Vista Previa"}
+                    </p>
+                    <p className="sl-stat-sub">
+                      {runtimeConfig.productionCleanMode
+                        ? "100% conectado a PostgreSQL"
+                        : "Catálogo local de demostración"}
+                    </p>
                   </div>
                 </div>
               </section>
@@ -2105,107 +2321,195 @@ export default function App() {
                 <div className="sl-section-head">
                   <div>
                     <h2 className="sl-section-title">
-                      Publicaciones en {country.flag} {country.name}
+                      {showAllCountriesCatalog
+                        ? "Publicaciones en toda Latinoamérica"
+                        : `Publicaciones en ${country.flag} ${country.name}`}
                     </h2>
                     <p className="sl-section-sub">
-                      {filteredListings.length} publicación(es) disponible(s) · Precios en{" "}
-                      <strong>{country.currency}</strong>
+                      {listingsLoading
+                        ? "Sincronizando catálogo real..."
+                        : `${filteredListings.length} publicación(es) disponible(s) · Precios en ${country.currency}`}
                     </p>
                   </div>
+                  {API_URL && (
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="sl-btn sl-btn-light"
+                        onClick={() => setShowAllCountriesCatalog((v) => !v)}
+                      >
+                        <Globe size={14} />
+                        {showAllCountriesCatalog
+                          ? `Solo ${country.name}`
+                          : "Ver todos los países"}
+                      </button>
+                      <button
+                        type="button"
+                        className="sl-btn sl-btn-light"
+                        onClick={() =>
+                          loadCatalogListings(countryCode, showAllCountriesCatalog)
+                        }
+                        disabled={listingsLoading}
+                      >
+                        <RefreshCw size={14} />
+                        Actualizar
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                <div className="sl-grid-3">
-                  {filteredListings.map((item) => {
-                    const bidUsd = activeBidByItem[item.id] || item.basePriceUsd;
-                    const isWatched = watchlist.includes(item.id);
-                    return (
-                      <article key={item.id} className="sl-card">
-                        <div>
-                          <div className="sl-card-media">
-                            <img src={item.image} alt={item.title} />
-                            <div className="sl-badges">
-                              <span className="sl-badge">{item.mode}</span>
-                              <span
-                                className={`sl-badge ${
-                                  item.status === "LIVE"
-                                    ? "sl-badge-live"
-                                    : "sl-badge-ok"
-                                }`}
+                {listingsError && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      marginBottom: 14,
+                      background: "#fff1f2",
+                      borderColor: "#fecdd3",
+                      color: "#9f1239",
+                      fontSize: 13,
+                    }}
+                  >
+                    {listingsError}
+                  </div>
+                )}
+
+                {!listingsLoading && filteredListings.length === 0 ? (
+                  <div
+                    className="sl-panel sl-stack"
+                    style={{
+                      alignItems: "center",
+                      textAlign: "center",
+                      padding: 36,
+                      gap: 12,
+                    }}
+                  >
+                    <h3 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
+                      Aún no hay publicaciones activas{" "}
+                      {showAllCountriesCatalog ? "en el catálogo" : `en ${country.name}`}
+                    </h3>
+                    <p className="sl-card-desc" style={{ maxWidth: 480, margin: 0 }}>
+                      El catálogo está conectado en modo producción limpio sin datos de
+                      prueba. Publica el primer producto o cambia el filtro para ver otros
+                      países.
+                    </p>
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPublishError("");
+                          setPublishSuccess("");
+                          setView("publish");
+                        }}
+                        className="sl-btn sl-btn-primary"
+                      >
+                        <PlusCircle size={15} />
+                        Publicar primer producto
+                      </button>
+                      {!showAllCountriesCatalog && API_URL && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllCountriesCatalog(true)}
+                          className="sl-btn sl-btn-light"
+                        >
+                          Ver todos los países
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="sl-grid-3">
+                    {filteredListings.map((item) => {
+                      const bidUsd = activeBidByItem[item.id] || item.basePriceUsd;
+                      const isWatched = watchlist.includes(item.id);
+                      return (
+                        <article key={item.id} className="sl-card">
+                          <div>
+                            <div className="sl-card-media">
+                              <img src={item.image} alt={item.title} />
+                              <div className="sl-badges">
+                                <span className="sl-badge">{item.mode}</span>
+                                <span
+                                  className={`sl-badge ${
+                                    item.status === "LIVE"
+                                      ? "sl-badge-live"
+                                      : "sl-badge-ok"
+                                  }`}
+                                >
+                                  {item.status}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => toggleWatchlist(item.id)}
+                                aria-label="Guardar en seguimiento"
+                                className="sl-fav-btn"
                               >
-                                {item.status}
-                              </span>
+                                <Heart
+                                  size={15}
+                                  color={isWatched ? "#e11d48" : "#334155"}
+                                  fill={isWatched ? "#e11d48" : "none"}
+                                />
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => toggleWatchlist(item.id)}
-                              aria-label="Guardar en seguimiento"
-                              className="sl-fav-btn"
-                            >
-                              <Heart
-                                size={15}
-                                color={isWatched ? "#e11d48" : "#334155"}
-                                fill={isWatched ? "#e11d48" : "none"}
-                              />
-                            </button>
+
+                            <div className="sl-card-body">
+                              <p className="sl-card-cat">
+                                {item.category} · {item.countryCode || country.code}
+                              </p>
+                              <h3 className="sl-card-title">{item.title}</h3>
+                              <p className="sl-card-desc">{item.materialOrSpec}</p>
+                              <p className="sl-card-meta">
+                                {item.timeLeft} · {item.brand}
+                              </p>
+                            </div>
                           </div>
 
-                          <div className="sl-card-body">
-                            <p className="sl-card-cat">
-                              {item.category} · {country.code}
+                          <div className="sl-card-foot">
+                            <p className="sl-price-label">
+                              {item.unitLabel
+                                ? `Tarifa por ${item.unitLabel}`
+                                : "Precio / Puja actual"}
                             </p>
-                            <h3 className="sl-card-title">{item.title}</h3>
-                            <p className="sl-card-desc">{item.materialOrSpec}</p>
-                            <p className="sl-card-meta">
-                              {item.timeLeft} · {item.brand}
+                            <p className="sl-price">
+                              {formatCountryMoney(bidUsd, country)}
                             </p>
+                            <div className="sl-card-actions">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedItemId(item.id);
+                                  setOfferFeedback("");
+                                  setAcceptedOfferLegal(false);
+                                  setView("item");
+                                }}
+                                className="sl-btn sl-btn-dark"
+                              >
+                                Ver / Ofertar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedItemId(item.id);
+                                  setView("live");
+                                }}
+                                className="sl-btn sl-btn-live"
+                              >
+                                Live
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openCheckoutForItem(item, null)}
+                                className="sl-btn sl-btn-primary"
+                              >
+                                PayPal
+                              </button>
+                            </div>
                           </div>
-                        </div>
-
-                        <div className="sl-card-foot">
-                          <p className="sl-price-label">
-                            {item.unitLabel
-                              ? `Tarifa por ${item.unitLabel}`
-                              : "Precio / Puja actual"}
-                          </p>
-                          <p className="sl-price">
-                            {formatCountryMoney(bidUsd, country)}
-                          </p>
-                          <div className="sl-card-actions">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedItemId(item.id);
-                                setOfferFeedback("");
-                                setAcceptedOfferLegal(false);
-                                setView("item");
-                              }}
-                              className="sl-btn sl-btn-dark"
-                            >
-                              Ver / Ofertar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedItemId(item.id);
-                                setView("live");
-                              }}
-                              className="sl-btn sl-btn-live"
-                            >
-                              Live
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openCheckoutForItem(item, null)}
-                              className="sl-btn sl-btn-primary"
-                            >
-                              PayPal
-                            </button>
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             </div>
           )}
@@ -2222,122 +2526,135 @@ export default function App() {
                 Volver al Marketplace
               </button>
 
-              <div className="sl-panel sl-grid-2" style={{ gap: 28, padding: 24 }}>
-                <div className="sl-card-media" style={{ height: 360, borderRadius: 14 }}>
-                  <img src={selectedItem.image} alt={selectedItem.title} />
+              {!selectedItem ? (
+                <div className="sl-panel">
+                  <p className="sl-card-desc">
+                    Selecciona una publicación desde el Marketplace para ver sus detalles.
+                  </p>
                 </div>
-                <div className="sl-stack" style={{ gap: 14, justifyContent: "space-between" }}>
-                  <div>
-                    <span className="sl-currency-pill">
-                      {selectedItem.category} · {selectedItem.mode} · {country.name}
-                    </span>
-                    <h1 style={{ margin: "12px 0 8px", fontSize: 24, fontWeight: 900 }}>
-                      {selectedItem.title}
-                    </h1>
-                    <p style={{ margin: 0, color: "var(--muted)", fontSize: 13.5 }}>
-                      {selectedItem.materialOrSpec}
-                    </p>
+              ) : (
+                <>
+                  <div className="sl-panel sl-grid-2" style={{ gap: 28, padding: 24 }}>
+                    <div className="sl-card-media" style={{ height: 360, borderRadius: 14 }}>
+                      <img src={selectedItem.image} alt={selectedItem.title} />
+                    </div>
                     <div
-                      className="sl-panel"
-                      style={{ marginTop: 14, background: "var(--surface-soft)" }}
+                      className="sl-stack"
+                      style={{ gap: 14, justifyContent: "space-between" }}
                     >
-                      <p className="sl-price-label">Valor en {country.currency}</p>
-                      <p className="sl-price" style={{ margin: "4px 0 0", fontSize: 22 }}>
-                        {formatCountryMoney(currentBidUsd, country)}
-                      </p>
+                      <div>
+                        <span className="sl-currency-pill">
+                          {selectedItem.category} · {selectedItem.mode} · {country.name}
+                        </span>
+                        <h1 style={{ margin: "12px 0 8px", fontSize: 24, fontWeight: 900 }}>
+                          {selectedItem.title}
+                        </h1>
+                        <p style={{ margin: 0, color: "var(--muted)", fontSize: 13.5 }}>
+                          {selectedItem.materialOrSpec}
+                        </p>
+                        <div
+                          className="sl-panel"
+                          style={{ marginTop: 14, background: "var(--surface-soft)" }}
+                        >
+                          <p className="sl-price-label">Valor en {country.currency}</p>
+                          <p className="sl-price" style={{ margin: "4px 0 0", fontSize: 22 }}>
+                            {formatCountryMoney(currentBidUsd, country)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {!accessState.can_buy && (
+                        <div
+                          className="sl-panel"
+                          style={{
+                            padding: 12,
+                            background: "#fffbeb",
+                            borderColor: "#fcd34d",
+                            color: "#92400e",
+                            fontSize: 12,
+                          }}
+                        >
+                          <Lock size={14} style={{ display: "inline", marginRight: 6 }} />
+                          Puedes ver la publicación, pero para comprar o enviar una oferta tu
+                          cuenta debe iniciar sesión y estar aprobada por el administrador.
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={handleSendBestOffer}
+                        className="sl-panel sl-stack"
+                        style={{ gap: 8, background: "var(--surface-soft)" }}
+                      >
+                        <strong style={{ fontSize: 13 }}>Mejor oferta al vendedor</strong>
+                        <div className="sl-grid-2" style={{ gap: 8 }}>
+                          <input
+                            type="number"
+                            step="any"
+                            value={offerAmountInput}
+                            onChange={(e) => setOfferAmountInput(e.target.value)}
+                            placeholder={`Tu oferta (${country.currency})`}
+                            className="sl-input"
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            value={offerQtyInput}
+                            onChange={(e) => setOfferQtyInput(e.target.value)}
+                            placeholder="Cantidad"
+                            className="sl-input"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={offerMsgInput}
+                          onChange={(e) => setOfferMsgInput(e.target.value)}
+                          placeholder="Mensaje opcional para el vendedor..."
+                          className="sl-input"
+                        />
+                        <button type="submit" className="sl-btn sl-btn-dark">
+                          Enviar oferta y notificar al vendedor
+                        </button>
+                        {offerFeedback && (
+                          <p className="sl-card-meta" style={{ color: "var(--brand)" }}>
+                            {offerFeedback}
+                          </p>
+                        )}
+                      </form>
+
+                      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => setView("live")}
+                          className="sl-btn sl-btn-live"
+                        >
+                          Entrar a SubastaLatam Live
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCheckoutForItem(selectedItem, null)}
+                          className="sl-btn sl-btn-primary"
+                        >
+                          Comprar ya con PayPal ({country.currency})
+                        </button>
+                      </div>
                     </div>
                   </div>
 
-                  {!accessState.can_buy && (
-                    <div
-                      className="sl-panel"
-                      style={{
-                        padding: 12,
-                        background: "#fffbeb",
-                        borderColor: "#fcd34d",
-                        color: "#92400e",
-                        fontSize: 12,
-                      }}
-                    >
-                      <Lock size={14} style={{ display: "inline", marginRight: 6 }} />
-                      Puedes ver la publicación, pero para comprar o enviar una oferta tu
-                      cuenta debe iniciar sesión y estar aprobada por el administrador.
-                    </div>
-                  )}
-
-                  <form
-                    onSubmit={handleSendBestOffer}
-                    className="sl-panel sl-stack"
-                    style={{ gap: 8, background: "var(--surface-soft)" }}
-                  >
-                    <strong style={{ fontSize: 13 }}>Mejor oferta al vendedor</strong>
-                    <div className="sl-grid-2" style={{ gap: 8 }}>
-                      <input
-                        type="number"
-                        step="any"
-                        value={offerAmountInput}
-                        onChange={(e) => setOfferAmountInput(e.target.value)}
-                        placeholder={`Tu oferta (${country.currency})`}
-                        className="sl-input"
-                      />
-                      <input
-                        type="number"
-                        min="1"
-                        value={offerQtyInput}
-                        onChange={(e) => setOfferQtyInput(e.target.value)}
-                        placeholder="Cantidad"
-                        className="sl-input"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={offerMsgInput}
-                      onChange={(e) => setOfferMsgInput(e.target.value)}
-                      placeholder="Mensaje opcional para el vendedor..."
-                      className="sl-input"
-                    />
-                    <button type="submit" className="sl-btn sl-btn-dark">
-                      Enviar oferta y notificar al vendedor
-                    </button>
-                    {offerFeedback && (
-                      <p className="sl-card-meta" style={{ color: "var(--brand)" }}>
-                        {offerFeedback}
-                      </p>
-                    )}
-                  </form>
-
-                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      onClick={() => setView("live")}
-                      className="sl-btn sl-btn-live"
-                    >
-                      Entrar a SubastaLatam Live
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openCheckoutForItem(selectedItem, null)}
-                      className="sl-btn sl-btn-primary"
-                    >
-                      Comprar ya con PayPal ({country.currency})
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <LegalTermsGate
-                countryCode={country.code}
-                role="BUYER"
-                operationType={checkoutOperationType}
-                planId={activePlanId}
-                categoryId={checkoutCategoryId}
-                grossAmountUsd={offerGrossUsd}
-                shippingUsd={shippingUsd}
-                accessState={accessState}
-                accepted={acceptedOfferLegal}
-                onAcceptedChange={setAcceptedOfferLegal}
-                onConsentRecorded={handleRecordLegalConsent}
-              />
+                  <LegalTermsGate
+                    countryCode={country.code}
+                    role="BUYER"
+                    operationType={checkoutOperationType}
+                    planId={activePlanId}
+                    categoryId={checkoutCategoryId}
+                    grossAmountUsd={offerGrossUsd}
+                    shippingUsd={shippingUsd}
+                    accessState={accessState}
+                    accepted={acceptedOfferLegal}
+                    onAcceptedChange={setAcceptedOfferLegal}
+                    onConsentRecorded={handleRecordLegalConsent}
+                  />
+                </>
+              )}
             </div>
           )}
 
@@ -2885,8 +3202,14 @@ export default function App() {
                   onConsentRecorded={handleRecordLegalConsent}
                 />
 
-                <button type="submit" className="sl-btn sl-btn-accent">
-                  Validar y publicar en {country.name}
+                <button
+                  type="submit"
+                  disabled={isPublishing}
+                  className="sl-btn sl-btn-accent"
+                >
+                  {isPublishing
+                    ? "Publicando en PostgreSQL..."
+                    : `Validar y publicar en ${country.name}`}
                 </button>
               </form>
 
@@ -2971,36 +3294,81 @@ export default function App() {
                   </div>
 
                   {!currentUser ? (
-                    <form onSubmit={handleLoginSubmit} className="sl-stack" style={{ gap: 10 }}>
-                      <input
-                        type="email"
-                        value={loginEmail}
-                        onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="Correo electrónico *"
-                        autoComplete="email"
-                        className="sl-input"
-                      />
-                      <input
-                        type="password"
-                        value={loginPassword}
-                        onChange={(e) => setLoginPassword(e.target.value)}
-                        placeholder="Contraseña *"
-                        autoComplete="current-password"
-                        className="sl-input"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isLoggingIn}
-                        className="sl-btn sl-btn-primary"
-                      >
-                        <LogIn size={14} />
-                        {isLoggingIn ? "Verificando..." : "Iniciar sesión"}
-                      </button>
-                      <p className="sl-card-meta" style={{ margin: 0 }}>
-                        Las contraseñas se cifran con <code>scrypt</code> y tu sesión usa
-                        tokens <code>JWT</code> firmados.
-                      </p>
-                    </form>
+                    <div className="sl-stack" style={{ gap: 12 }}>
+                      <form onSubmit={handleLoginSubmit} className="sl-stack" style={{ gap: 10 }}>
+                        <input
+                          type="email"
+                          value={loginEmail}
+                          onChange={(e) => setLoginEmail(e.target.value)}
+                          placeholder="Correo electrónico *"
+                          autoComplete="email"
+                          className="sl-input"
+                        />
+                        <input
+                          type="password"
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          placeholder="Contraseña *"
+                          autoComplete="current-password"
+                          className="sl-input"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isLoggingIn}
+                          className="sl-btn sl-btn-primary"
+                        >
+                          <LogIn size={14} />
+                          {isLoggingIn ? "Verificando..." : "Iniciar sesión"}
+                        </button>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 8,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setShowForgotPassword((v) => !v)}
+                            style={{
+                              border: "none",
+                              background: "transparent",
+                              color: "var(--brand)",
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              padding: 0,
+                              textDecoration: "underline",
+                            }}
+                          >
+                            {showForgotPassword
+                              ? "Ocultar recuperación"
+                              : "¿Olvidaste tu contraseña?"}
+                          </button>
+                          <span className="sl-card-meta" style={{ margin: 0 }}>
+                            Cifrado <code>scrypt</code> + <code>JWT</code>
+                          </span>
+                        </div>
+                      </form>
+
+                      {showForgotPassword && (
+                        <SecurityAccountPanel
+                          mode="forgot"
+                          apiUrl={API_URL}
+                          defaultEmail={loginEmail}
+                          onClose={() => setShowForgotPassword(false)}
+                          onPasswordResetSuccess={(resetEmail) => {
+                            setLoginEmail(resetEmail);
+                            setShowForgotPassword(false);
+                            setAuthMessage(
+                              "Contraseña restablecida con éxito. Ya puedes iniciar sesión."
+                            );
+                          }}
+                        />
+                      )}
+                    </div>
                   ) : (
                     <div className="sl-stack" style={{ gap: 10 }}>
                       <div
@@ -3012,11 +3380,21 @@ export default function App() {
                           {currentUser.email})
                         </div>
                         <div className="sl-card-meta" style={{ marginTop: 4 }}>
-                          Rol: <strong>{currentUser.role_type || currentUser.role || "BUYER"}</strong>{" "}
+                          Rol:{" "}
+                          <strong>
+                            {currentUser.role_type || currentUser.role || "BUYER"}
+                          </strong>{" "}
                           · Estado: <strong>{accessState.account_status}</strong> · Puede
                           comprar: <strong>{accessState.can_buy ? "Sí" : "No"}</strong>
                         </div>
                       </div>
+
+                      <SecurityAccountPanel
+                        mode="verify-email"
+                        apiUrl={API_URL}
+                        currentUser={currentUser}
+                        onEmailVerified={() => refreshUserAccess()}
+                      />
 
                       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                         <button
@@ -3146,7 +3524,7 @@ export default function App() {
                     className="sl-select"
                   >
                     <option value="BUYER">
-                      Comprador (requiere validación para comprar)
+                      Comprador (sin suscripción · registro y validación)
                     </option>
                     <option value="SELLER_BASIC">
                       Vendedor Básico (suscripción + admin)
@@ -3344,6 +3722,15 @@ export default function App() {
                 </div>
               )}
 
+              {isAdminSession && (
+                <SecurityAccountPanel
+                  mode="admin-security"
+                  apiUrl={API_URL}
+                  currentUser={currentUser}
+                  isAdmin={isAdminSession}
+                />
+              )}
+
               <AiSellerAdminStudio
                 mode="ADMIN"
                 country={country}
@@ -3527,76 +3914,89 @@ export default function App() {
                   <h2 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
                     Moderación de lotes, alquileres y servicios
                   </h2>
-                  {listings.map((item) => (
-                    <div
-                      key={item.id}
-                      style={{
-                        padding: 12,
-                        borderRadius: 12,
-                        border: "1px solid var(--line)",
-                        background: "var(--surface-soft)",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 10,
-                        fontSize: 12,
-                      }}
-                    >
-                      <div>
-                        <strong>{item.title}</strong>
-                        <div className="sl-card-meta">
-                          {item.category} ·{" "}
-                          {formatCountryMoney(item.basePriceUsd, country)} ·{" "}
-                          <strong>{item.status}</strong>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleListingStatus(item.id)}
-                        className="sl-btn sl-btn-dark"
+                  {listings.length === 0 ? (
+                    <p className="sl-card-desc">
+                      Aún no hay publicaciones registradas en el catálogo.
+                    </p>
+                  ) : (
+                    listings.map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          padding: 12,
+                          borderRadius: 12,
+                          border: "1px solid var(--line)",
+                          background: "var(--surface-soft)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 10,
+                          fontSize: 12,
+                        }}
                       >
-                        {item.status === "PAUSADO" ? "Activar" : "Pausar"}
-                      </button>
-                    </div>
-                  ))}
+                        <div>
+                          <strong>{item.title}</strong>
+                          <div className="sl-card-meta">
+                            {item.category} ·{" "}
+                            {formatCountryMoney(item.basePriceUsd, country)} ·{" "}
+                            <strong>{item.status}</strong>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleListingStatus(item.id)}
+                          className="sl-btn sl-btn-dark"
+                        >
+                          {item.status === "PAUSADO" ? "Activar" : "Pausar"}
+                        </button>
+                      </div>
+                    ))
+                  )}
                 </div>
 
                 <div className="sl-panel sl-stack" style={{ gap: 10 }}>
                   <h2 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
                     Verificación de transportistas / couriers
                   </h2>
-                  {carriers.map((car) => (
-                    <div
-                      key={car.id}
-                      style={{
-                        padding: 12,
-                        borderRadius: 12,
-                        border: "1px solid var(--line)",
-                        background: "var(--surface-soft)",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 10,
-                        fontSize: 12,
-                      }}
-                    >
-                      <div>
-                        <strong>
-                          {car.companyName} ({car.countryCode})
-                        </strong>
-                        <div className="sl-card-meta">
-                          {car.docNumber} · Estado: <strong>{car.status}</strong>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleCarrierStatus(car.id)}
-                        className="sl-btn sl-btn-primary"
+                  {carriers.length === 0 ? (
+                    <p className="sl-card-desc">
+                      No hay transportistas registrados localmente en esta vista. Gestiona
+                      API keys oficiales en la consola superior.
+                    </p>
+                  ) : (
+                    carriers.map((car) => (
+                      <div
+                        key={car.id}
+                        style={{
+                          padding: 12,
+                          borderRadius: 12,
+                          border: "1px solid var(--line)",
+                          background: "var(--surface-soft)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 10,
+                          fontSize: 12,
+                        }}
                       >
-                        {car.status === "Aprobado" ? "Observar" : "Aprobar"}
-                      </button>
-                    </div>
-                  ))}
+                        <div>
+                          <strong>
+                            {car.companyName} ({car.countryCode})
+                          </strong>
+                          <div className="sl-card-meta">
+                            {car.docNumber} · Estado: <strong>{car.status}</strong>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCarrierStatus(car.id)}
+                          className="sl-btn sl-btn-primary"
+                        >
+                          {car.status === "Aprobado" ? "Observar" : "Aprobar"}
+                        </button>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             </div>
@@ -3614,235 +4014,249 @@ export default function App() {
                 Volver al Marketplace
               </button>
 
-              <form
-                onSubmit={handleConfirmPayPalPayment}
-                className="sl-grid-2"
-                style={{ gap: 20 }}
-              >
-                <div className="sl-panel sl-stack" style={{ gap: 14 }}>
-                  <h1 style={{ margin: 0, fontSize: 20, fontWeight: 900 }}>
-                    Pago con PayPal · {country.flag} {country.name} ({country.currency})
-                  </h1>
+              {!selectedItem ? (
+                <div className="sl-panel">
+                  <p className="sl-card-desc">
+                    Selecciona un artículo en el Marketplace antes de continuar al pago.
+                  </p>
+                </div>
+              ) : (
+                <form
+                  onSubmit={handleConfirmPayPalPayment}
+                  className="sl-grid-2"
+                  style={{ gap: 20 }}
+                >
+                  <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+                    <h1 style={{ margin: 0, fontSize: 20, fontWeight: 900 }}>
+                      Pago con PayPal · {country.flag} {country.name} ({country.currency})
+                    </h1>
 
-                  <div
-                    className="sl-panel"
-                    style={{ background: "#eff6ff", borderColor: "#93c5fd" }}
-                  >
-                    <strong style={{ fontSize: 13 }}>PayPal</strong>
-                    <p className="sl-card-meta" style={{ marginTop: 4 }}>
-                      Cuenta:{" "}
-                      <strong>{currentUser?.paypalAccount || country.paypalAccount}</strong>
-                    </p>
-                    <p className="sl-card-meta" style={{ marginTop: 2 }}>
-                      Entrega: {currentUser?.address || country.shippingAddress}
-                    </p>
+                    <div
+                      className="sl-panel"
+                      style={{ background: "#eff6ff", borderColor: "#93c5fd" }}
+                    >
+                      <strong style={{ fontSize: 13 }}>PayPal</strong>
+                      <p className="sl-card-meta" style={{ marginTop: 4 }}>
+                        Cuenta:{" "}
+                        <strong>
+                          {currentUser?.paypalAccount || country.paypalAccount}
+                        </strong>
+                      </p>
+                      <p className="sl-card-meta" style={{ marginTop: 2 }}>
+                        Entrega: {currentUser?.address || country.shippingAddress}
+                      </p>
+                    </div>
+
+                    {countryCarriers.length > 0 && (
+                      <div>
+                        <label
+                          className="sl-card-meta"
+                          style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                        >
+                          Courier en {country.name}
+                        </label>
+                        <select
+                          value={activeCarrier.id}
+                          onChange={(e) => setSelectedCarrierId(e.target.value)}
+                          className="sl-select"
+                        >
+                          {countryCarriers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.companyName} ({c.eta}) —{" "}
+                              {formatCountryMoney(c.baseRateUsd, country)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="sl-stack" style={{ gap: 8 }}>
+                      <strong
+                        style={{
+                          fontSize: 13,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                        }}
+                      >
+                        <ShieldCheck size={16} color="#059669" />
+                        Políticas generales de SubastaLatam
+                      </strong>
+                      {PLATFORM_POLICIES.map((pol) => (
+                        <div
+                          key={pol.id}
+                          style={{
+                            padding: 10,
+                            borderRadius: 10,
+                            background: "var(--surface-soft)",
+                            border: "1px solid var(--line)",
+                            fontSize: 12,
+                          }}
+                        >
+                          <strong>{pol.title}</strong>
+                          <p className="sl-card-desc" style={{ margin: "3px 0 0" }}>
+                            {pol.summary}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <LegalTermsGate
+                      countryCode={country.code}
+                      role="BUYER"
+                      operationType={checkoutOperationType}
+                      planId={activePlanId}
+                      categoryId={checkoutCategoryId}
+                      grossAmountUsd={effectiveSubtotalUsd}
+                      shippingUsd={shippingUsd}
+                      accessState={accessState}
+                      accepted={acceptedPolicies}
+                      onAcceptedChange={setAcceptedPolicies}
+                      onConsentRecorded={handleRecordLegalConsent}
+                    />
                   </div>
 
-                  {countryCarriers.length > 0 && (
-                    <div>
-                      <label
-                        className="sl-card-meta"
-                        style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
-                      >
-                        Courier en {country.name}
-                      </label>
-                      <select
-                        value={activeCarrier.id}
-                        onChange={(e) => setSelectedCarrierId(e.target.value)}
-                        className="sl-select"
-                      >
-                        {countryCarriers.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.companyName} ({c.eta}) —{" "}
-                            {formatCountryMoney(c.baseRateUsd, country)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  <div className="sl-stack" style={{ gap: 8 }}>
-                    <strong
+                  <div
+                    className="sl-panel sl-stack"
+                    style={{ gap: 12, height: "fit-content" }}
+                  >
+                    <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                      Resumen de pago ({country.currency})
+                    </h2>
+                    <p className="sl-card-desc">{selectedItem.title}</p>
+                    <div
                       style={{
-                        fontSize: 13,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 6,
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12.5,
                       }}
                     >
-                      <ShieldCheck size={16} color="#059669" />
-                      Políticas generales de SubastaLatam
-                    </strong>
-                    {PLATFORM_POLICIES.map((pol) => (
+                      <span>Subtotal</span>
+                      <strong>{formatCountryMoney(effectiveSubtotalUsd, country)}</strong>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span>Courier / envío</span>
+                      <strong>{formatCountryMoney(shippingUsd, country)}</strong>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12,
+                        color: "var(--muted)",
+                      }}
+                    >
+                      <span>
+                        Comisión referencial (
+                        {
+                          checkoutLegalPreview.financialBreakdownUsd
+                            .platformCommissionPercent
+                        }
+                        %)
+                      </span>
+                      <span>
+                        {formatCountryMoney(
+                          checkoutLegalPreview.financialBreakdownUsd
+                            .platformCommissionUsd,
+                          country
+                        )}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12,
+                        color: "var(--muted)",
+                      }}
+                    >
+                      <span>
+                        {checkoutLegalPreview.financialBreakdownUsd.taxLabel} estimado (
+                        {checkoutLegalPreview.financialBreakdownUsd.taxRatePercent}%)
+                      </span>
+                      <span>
+                        {formatCountryMoney(
+                          checkoutLegalPreview.financialBreakdownUsd.estimatedTaxUsd,
+                          country
+                        )}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 15,
+                        fontWeight: 900,
+                        borderTop: "1px solid var(--line)",
+                        paddingTop: 10,
+                      }}
+                    >
+                      <span>Total en {country.currency}</span>
+                      <span style={{ color: "var(--brand)" }}>
+                        {formatCountryMoney(computedTotalUsd, country)}
+                      </span>
+                    </div>
+
+                    {lastLegalConsent?.consentHash && acceptedPolicies && (
                       <div
-                        key={pol.id}
+                        className="sl-card-meta"
+                        style={{ fontSize: 11, wordBreak: "break-all" }}
+                      >
+                        Consentimiento registrado SHA-256:{" "}
+                        <code>{lastLegalConsent.consentHash.slice(0, 20)}...</code>
+                      </div>
+                    )}
+
+                    {checkoutError && (
+                      <div
+                        className="sl-panel"
                         style={{
                           padding: 10,
-                          borderRadius: 10,
-                          background: "var(--surface-soft)",
-                          border: "1px solid var(--line)",
+                          background: "#fff1f2",
+                          borderColor: "#fecdd3",
+                          color: "#9f1239",
                           fontSize: 12,
                         }}
                       >
-                        <strong>{pol.title}</strong>
-                        <p className="sl-card-desc" style={{ margin: "3px 0 0" }}>
-                          {pol.summary}
-                        </p>
+                        {checkoutError}
                       </div>
-                    ))}
-                  </div>
+                    )}
 
-                  <LegalTermsGate
-                    countryCode={country.code}
-                    role="BUYER"
-                    operationType={checkoutOperationType}
-                    planId={activePlanId}
-                    categoryId={checkoutCategoryId}
-                    grossAmountUsd={effectiveSubtotalUsd}
-                    shippingUsd={shippingUsd}
-                    accessState={accessState}
-                    accepted={acceptedPolicies}
-                    onAcceptedChange={setAcceptedPolicies}
-                    onConsentRecorded={handleRecordLegalConsent}
-                  />
-                </div>
-
-                <div
-                  className="sl-panel sl-stack"
-                  style={{ gap: 12, height: "fit-content" }}
-                >
-                  <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
-                    Resumen de pago ({country.currency})
-                  </h2>
-                  <p className="sl-card-desc">{selectedItem.title}</p>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 12.5,
-                    }}
-                  >
-                    <span>Subtotal</span>
-                    <strong>{formatCountryMoney(effectiveSubtotalUsd, country)}</strong>
+                    {paymentSuccess ? (
+                      <div
+                        className="sl-panel"
+                        style={{
+                          padding: 12,
+                          background: "#ecfdf5",
+                          borderColor: "#a7f3d0",
+                          color: "#065f46",
+                          fontSize: 12,
+                        }}
+                      >
+                        <CheckCircle2 size={15} /> Pago procesado con PayPal en{" "}
+                        {country.currency}.
+                      </div>
+                    ) : (
+                      <button type="submit" className="sl-btn sl-btn-primary">
+                        Confirmar y pagar con PayPal
+                      </button>
+                    )}
                   </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 12.5,
-                    }}
-                  >
-                    <span>Courier / envío</span>
-                    <strong>{formatCountryMoney(shippingUsd, country)}</strong>
-                  </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 12,
-                      color: "var(--muted)",
-                    }}
-                  >
-                    <span>
-                      Comisión referencial (
-                      {checkoutLegalPreview.financialBreakdownUsd.platformCommissionPercent}
-                      %)
-                    </span>
-                    <span>
-                      {formatCountryMoney(
-                        checkoutLegalPreview.financialBreakdownUsd.platformCommissionUsd,
-                        country
-                      )}
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 12,
-                      color: "var(--muted)",
-                    }}
-                  >
-                    <span>
-                      {checkoutLegalPreview.financialBreakdownUsd.taxLabel} estimado (
-                      {checkoutLegalPreview.financialBreakdownUsd.taxRatePercent}%)
-                    </span>
-                    <span>
-                      {formatCountryMoney(
-                        checkoutLegalPreview.financialBreakdownUsd.estimatedTaxUsd,
-                        country
-                      )}
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 15,
-                      fontWeight: 900,
-                      borderTop: "1px solid var(--line)",
-                      paddingTop: 10,
-                    }}
-                  >
-                    <span>Total en {country.currency}</span>
-                    <span style={{ color: "var(--brand)" }}>
-                      {formatCountryMoney(computedTotalUsd, country)}
-                    </span>
-                  </div>
-
-                  {lastLegalConsent?.consentHash && acceptedPolicies && (
-                    <div
-                      className="sl-card-meta"
-                      style={{ fontSize: 11, wordBreak: "break-all" }}
-                    >
-                      Consentimiento registrado SHA-256:{" "}
-                      <code>{lastLegalConsent.consentHash.slice(0, 20)}...</code>
-                    </div>
-                  )}
-
-                  {checkoutError && (
-                    <div
-                      className="sl-panel"
-                      style={{
-                        padding: 10,
-                        background: "#fff1f2",
-                        borderColor: "#fecdd3",
-                        color: "#9f1239",
-                        fontSize: 12,
-                      }}
-                    >
-                      {checkoutError}
-                    </div>
-                  )}
-
-                  {paymentSuccess ? (
-                    <div
-                      className="sl-panel"
-                      style={{
-                        padding: 12,
-                        background: "#ecfdf5",
-                        borderColor: "#a7f3d0",
-                        color: "#065f46",
-                        fontSize: 12,
-                      }}
-                    >
-                      <CheckCircle2 size={15} /> Pago procesado con PayPal en{" "}
-                      {country.currency}.
-                    </div>
-                  ) : (
-                    <button type="submit" className="sl-btn sl-btn-primary">
-                      Confirmar y pagar con PayPal
-                    </button>
-                  )}
-                </div>
-              </form>
+                </form>
+              )}
             </div>
           )}
         </div>
       </main>
 
       <LiveWonModal
-        open={Boolean(wonModalData)}
+        open={Boolean(wonModalData && selectedItem)}
         onClose={() => setWonModalData(null)}
         item={selectedItem}
         winnerLabel={wonModalData?.winnerLabel || "Ganador"}
