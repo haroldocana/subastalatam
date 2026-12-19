@@ -1,17 +1,3 @@
-### Mejoras y correcciones aplicadas a `routes/liveProofs.js`
-
-1. **Seguridad de escritura (`canUploadProof` + protección contra sobrescritura):** antes `canAccessProof` permitía que el comprador ganador (`winner_user_id`) sobrescribiera el video de prueba en `POST /api/live/proof-clip`. Ahora:
-   - Solo el **vendedor dueño del lote** o un **ADMIN** (validando también `ADMIN_EMAILS`, igual que `server.js`) puede subir pruebas.
-   - Si ya existe una prueba registrada con el mismo `SHA-256`, responde idempotente (`200`) sin duplicar el objeto en Wasabi; si el hash difiere, solo un `ADMIN` puede reemplazarla.
-2. **Bug corregido en `ALLOWED_MIME_TYPES` (`video/webm;codecs=vp8,opus`):** normaliza el MIME eliminando parámetros `;codecs=...` antes de validar, evitando rechazos `415` con clips grabados por `MediaRecorder` en Chrome/Firefox/Safari.
-3. **Integridad estricta en tránsito (`clientSha256`):** si el `SHA-256` enviado por el cliente no coincide con el calculado en el servidor, rechaza con `409` **antes** de subir un archivo corrupto a Wasabi.
-4. **Respeto a `closedAtUtc` de la cola offline:** conserva el `closedAtUtc` original enviado por `proofQueue.js` / `uploadProofClip.js` (si es una fecha ISO válida) en lugar de sobrescribirlo con la hora tardía de sincronización.
-5. **Verificación de certificados (`POST /api/live/proof-clip/verify-certificate`):** nuevo endpoint con `crypto.timingSafeEqual` para validar la firma `HMAC-SHA256` de un certificado JSON en disputas, además de registro automático en `audit_logs`, `winnerLabel` y `expiresAtUtc` en `/url`.
-
----
-
-### `routes/liveProofs.js` actualizado
-
 ```javascript
 import crypto from "crypto";
 import express from "express";
