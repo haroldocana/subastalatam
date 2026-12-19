@@ -446,4 +446,3 @@ router.get("/api/tracking/:trackingNumber", async (req, res) => {
   }
 });
 
-export default router;
