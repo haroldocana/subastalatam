@@ -25,6 +25,9 @@ import {
   LogOut,
   KeyRound,
   RefreshCw,
+  Upload,
+  Image as ImageIcon,
+  X,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -62,6 +65,7 @@ import {
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
+const PENDING_PAYPAL_ORDER_KEY = "subastalatam_pending_paypal_order";
 
 // Instala el interceptor JWT una sola vez para toda la app y subcomponentes
 installAuthFetchInterceptor(API_URL);
@@ -103,6 +107,15 @@ const SELLER_PLANS = [
       "Hasta 50 subastas activas, transmisión en SubastaLatam Live, menor comisión y soporte.",
   },
 ];
+
+function resolveListingImageUrl(rawUrl, categorySlug = "Ropa y Moda") {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return getCategoryImage(categorySlug);
+  if (clean.startsWith("/api/") && API_URL) {
+    return `${API_URL.replace(/\/+$/, "")}${clean}`;
+  }
+  return clean;
+}
 
 function getUserDisplayName(user) {
   if (!user) return "";
@@ -165,6 +178,17 @@ function resolveOperationType(item) {
     return "DEPOSIT_RESERVATION";
   }
   return "AUCTION_PURCHASE";
+}
+
+function resolveSaleChannel(item) {
+  if (!item) return "FIXED_PRICE";
+  const mode = String(item.mode || "").toLowerCase();
+  const status = String(item.status || "").toUpperCase();
+  if (status === "LIVE" || item.isLiveAuction || mode.includes("live")) return "LIVE";
+  if (mode.includes("alquiler")) return "RENTAL";
+  if (mode.includes("subasta")) return "AUCTION";
+  if (mode.includes("oferta")) return "OFFER";
+  return "FIXED_PRICE";
 }
 
 function mapRoleTypeToLegalRole(roleType) {
@@ -245,7 +269,10 @@ function mapDbListingToUi(row, fallbackCountry) {
     auctionEndsAt: row.auction_ends_at || null,
     auctionLocked: Boolean(row.auction_locked),
     paypalAccount: row.paypal_account || rowCountry.paypalAccount,
-    image: row.image_url || getCategoryImage(row.category_slug || "Ropa y Moda"),
+    image: resolveListingImageUrl(
+      row.image_url,
+      row.category_slug || "Ropa y Moda"
+    ),
   };
 }
 
@@ -359,7 +386,7 @@ export default function App() {
     allowsLive: false,
   });
 
-  // Alta de publicación con soporte de "Mejor oferta"
+  // Alta de publicación con subida real de foto a Wasabi S3
   const [newTitle, setNewTitle] = useState("");
   const [newCategory, setNewCategory] = useState("Ropa y Moda");
   const [newMode, setNewMode] = useState("Subasta / Live");
@@ -370,20 +397,28 @@ export default function App() {
   const [newMinOfferLocal, setNewMinOfferLocal] = useState("");
   const [newShippingLocal, setNewShippingLocal] = useState("0");
   const [newPaypalAccount, setNewPaypalAccount] = useState("");
+  const [uploadedImageUrl, setUploadedImageUrl] = useState("");
+  const [uploadedImageKey, setUploadedImageKey] = useState("");
+  const [uploadedImageSha, setUploadedImageSha] = useState("");
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState("");
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishError, setPublishError] = useState("");
   const [publishSuccess, setPublishSuccess] = useState("");
 
-  // Checkout PayPal y compuertas legales
+  // Checkout PayPal REAL (Orders v2 create + return capture + escrow)
   const [checkoutAmountUsd, setCheckoutAmountUsd] = useState(null);
+  const [checkoutShippingAddress, setCheckoutShippingAddress] = useState("");
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const [acceptedPublishLegal, setAcceptedPublishLegal] = useState(false);
   const [acceptedSubLegal, setAcceptedSubLegal] = useState(false);
   const [acceptedRegLegal, setAcceptedRegLegal] = useState(false);
   const [acceptedOfferLegal, setAcceptedOfferLegal] = useState(false);
   const [lastLegalConsent, setLastLegalConsent] = useState(null);
+  const [isProcessingPayPal, setIsProcessingPayPal] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
   const [paymentSuccess, setPaymentSuccess] = useState(false);
+  const [paypalReceipt, setPaypalReceipt] = useState(null);
 
   // Soporte y bitácoras (limpios en producción)
   const [tickets, setTickets] = useState([]);
@@ -783,9 +818,69 @@ export default function App() {
     }
   }
 
+  // Captura automática de orden PayPal v2 cuando el usuario regresa de aprobar el pago en PayPal
+  async function captureReturnedPayPalOrder(paypalOrderId) {
+    if (!API_URL || !paypalOrderId) return;
+    setIsProcessingPayPal(true);
+    setCheckoutError("");
+    setPaymentSuccess(false);
+    setView("checkout");
+
+    try {
+      const res = await fetch(`${API_URL}/api/orders/paypal/capture`, {
+        method: "POST",
+        headers: buildJwtHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ paypalOrderId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data.error || "PayPal no confirmó la captura del pago. Intenta nuevamente."
+        );
+      }
+
+      sessionStorage.removeItem(PENDING_PAYPAL_ORDER_KEY);
+      setPaymentSuccess(true);
+      setPaypalReceipt({
+        paypalOrderId,
+        captureId: data.captureId || data.order?.paypal_capture_id || "CONFIRMADO",
+        trackingNumber: data.dispatchLabel?.tracking_number || null,
+        carrierName:
+          data.dispatchLabel?.carrier_name || data.order?.carrier_name || "Courier",
+        eta:
+          data.dispatchLabel?.committed_eta_text ||
+          data.order?.committed_eta_text ||
+          "24 a 72 horas",
+        totalAmount: data.order?.total_amount,
+        currencyCode: data.order?.currency_code || country.currency,
+        escrowStatus: data.order?.escrow_status || "ESCROW_HELD",
+      });
+
+      addLog({
+        type: "PAGO_PAYPAL_CAPTURADO",
+        actor: activeActorEmail,
+        detail: `Pago PayPal capturado (${data.captureId || paypalOrderId}). Guía: ${
+          data.dispatchLabel?.tracking_number || "en proceso"
+        }.`,
+      });
+
+      // Refrescar catálogo real para reflejar el producto vendido
+      loadCatalogListings(countryCode, showAllCountriesCatalog);
+    } catch (err) {
+      setCheckoutError(err.message);
+    } finally {
+      setIsProcessingPayPal(false);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const subParam = params.get("subscription");
+    const paypalReturn = params.get("paypal_order_return");
+    const paypalCancel = params.get("paypal_order_cancel");
+    const paypalToken =
+      params.get("token") || sessionStorage.getItem(PENDING_PAYPAL_ORDER_KEY) || "";
     const savedEmail = localStorage.getItem("subastalatam_sub_email") || "";
     if (savedEmail && !subEmail) {
       setSubEmail(savedEmail);
@@ -793,6 +888,29 @@ export default function App() {
 
     restoreSessionFromToken().then((sessionData) => {
       const resolvedEmail = sessionData?.user?.email || savedEmail;
+
+      // Retorno desde PayPal Orders v2 (compra real)
+      if (paypalReturn === "1" && paypalToken) {
+        if (sessionData?.authenticated) {
+          captureReturnedPayPalOrder(paypalToken);
+        } else {
+          setCheckoutError(
+            "Inicia sesión nuevamente para finalizar la captura de tu pago en PayPal."
+          );
+          setView("auth");
+        }
+        return;
+      }
+
+      if (paypalCancel === "1") {
+        sessionStorage.removeItem(PENDING_PAYPAL_ORDER_KEY);
+        setCheckoutError("El pago en PayPal fue cancelado antes de completarse.");
+        setView("checkout");
+        window.history.replaceState({}, "", window.location.pathname);
+        return;
+      }
+
+      // Retorno desde suscripción de vendedor PayPal
       if (subParam === "success") {
         setSubStatusMessage(
           "Regresaste de PayPal. Verificando estado de tu suscripción de subastador..."
@@ -1497,6 +1615,60 @@ export default function App() {
     }
   }
 
+  // Subida real de foto del producto a Wasabi S3 (/api/listings/upload-image)
+  async function handleUploadListingImage(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImageUploadError("");
+
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setImageUploadError("Formato inválido. Usa una imagen JPG, PNG o WEBP.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setImageUploadError("La imagen supera el límite de 10 MB.");
+      return;
+    }
+
+    if (!API_URL) {
+      const localUrl = URL.createObjectURL(file);
+      setUploadedImageUrl(localUrl);
+      setUploadedImageKey("");
+      setUploadedImageSha("local-preview");
+      return;
+    }
+
+    if (!currentUser?.id) {
+      setImageUploadError("Inicia sesión con tu cuenta de vendedor para subir fotos.");
+      return;
+    }
+
+    setIsUploadingImage(true);
+    try {
+      const form = new FormData();
+      form.append("image", file);
+
+      // Sin Content-Type manual para que el navegador genere el boundary multipart
+      const res = await fetch(`${API_URL}/api/listings/upload-image`, {
+        method: "POST",
+        headers: buildJwtHeaders(),
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo subir la imagen al servidor.");
+      }
+
+      setUploadedImageUrl(data.imageUrl || "");
+      setUploadedImageKey(data.imageKey || "");
+      setUploadedImageSha(data.sha256 || "");
+    } catch (err) {
+      setImageUploadError(err.message);
+    } finally {
+      setIsUploadingImage(false);
+    }
+  }
+
   async function handlePublishListing(e) {
     e.preventDefault();
     setPublishError("");
@@ -1585,7 +1757,8 @@ export default function App() {
               newSpec.trim() ||
               `Publicado para ${country.name} (${country.currency})`,
             modeLabel: newMode,
-            imageUrl: getCategoryImage(newCategory),
+            imageUrl: uploadedImageUrl || getCategoryImage(newCategory),
+            imageStorageKey: uploadedImageKey || "",
             isLiveAuction: newMode.includes("Live"),
             countryCode: country.code,
             currencyCode: country.currency,
@@ -1621,6 +1794,10 @@ export default function App() {
         setNewMinOfferLocal("");
         setNewShippingLocal("0");
         setNewPaypalAccount("");
+        setUploadedImageUrl("");
+        setUploadedImageKey("");
+        setUploadedImageSha("");
+        setImageUploadError("");
         setAcceptedPublishLegal(false);
         setAiDraftResult(null);
         return;
@@ -1663,7 +1840,7 @@ export default function App() {
       timeLeft: newMode.includes("Subasta") ? "04:00" : "Disponible",
       status: newMode.includes("Live") ? "LIVE" : "DISPONIBLE",
       paypalAccount: paypalToUse,
-      image: getCategoryImage(newCategory),
+      image: uploadedImageUrl || getCategoryImage(newCategory),
     };
 
     setListings((prev) => [createdItem, ...prev]);
@@ -1679,6 +1856,9 @@ export default function App() {
     setNewMinOfferLocal("");
     setNewShippingLocal("0");
     setNewPaypalAccount("");
+    setUploadedImageUrl("");
+    setUploadedImageKey("");
+    setUploadedImageSha("");
     setAcceptedPublishLegal(false);
     setAiDraftResult(null);
   }
@@ -1690,15 +1870,21 @@ export default function App() {
       (activeBidByItem[item.id] || item.basePriceUsd) +
       (item.shippingUsd || activeCarrier.baseRateUsd || 0);
     setCheckoutAmountUsd(customUsdTotal !== null ? customUsdTotal : fallbackTotal);
+    setCheckoutShippingAddress(
+      currentUser?.address || currentUser?.address_line || country.shippingAddress || ""
+    );
     setAcceptedPolicies(false);
     setCheckoutError("");
     setPaymentSuccess(false);
+    setPaypalReceipt(null);
     setView("checkout");
   }
 
-  function handleConfirmPayPalPayment(e) {
+  // Cobro REAL con PayPal Orders v2 (/api/orders/paypal/create -> redirect approveUrl -> /capture)
+  async function handleConfirmPayPalPayment(e) {
     e.preventDefault();
     setCheckoutError("");
+
     if (!selectedItem) {
       setCheckoutError("No hay ningún artículo seleccionado para pagar.");
       return;
@@ -1710,17 +1896,80 @@ export default function App() {
       return;
     }
 
-    const totalUsd =
-      checkoutAmountUsd !== null
-        ? checkoutAmountUsd
-        : currentBidUsd + (activeCarrier.baseRateUsd || 0);
+    const cleanAddress = (
+      checkoutShippingAddress ||
+      currentUser?.address ||
+      country.shippingAddress ||
+      ""
+    ).trim();
+    if (cleanAddress.length < 6) {
+      setCheckoutError("Ingresa una dirección de entrega válida antes de pagar.");
+      return;
+    }
 
-    setPaymentSuccess(true);
-    addLog({
-      type: "PAGO_PAYPAL",
-      actor: currentUser?.email || country.paypalAccount,
-      detail: `Pago confirmado vía PayPal por ${formatCountryMoney(totalUsd, country)} en ${country.name} (${selectedItem.title}).`,
-    });
+    if (!API_URL) {
+      setCheckoutError(
+        "Configura VITE_API_URL en Render apuntando a tu backend para procesar pagos reales con PayPal."
+      );
+      return;
+    }
+
+    if (!currentUser?.id) {
+      setCheckoutError("Inicia sesión con tu cuenta aprobada para pagar con PayPal.");
+      setView("auth");
+      return;
+    }
+
+    if (!selectedItem.dbId) {
+      setCheckoutError(
+        "Este artículo no está sincronizado en PostgreSQL. Actualiza el catálogo e intenta nuevamente."
+      );
+      return;
+    }
+
+    setIsProcessingPayPal(true);
+    try {
+      const itemAmountLocal = Number((effectiveSubtotalUsd * country.rate).toFixed(2));
+      const shippingAmountLocal = Number((shippingUsd * country.rate).toFixed(2));
+
+      const res = await fetch(`${API_URL}/api/orders/paypal/create`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          listingId: selectedItem.dbId,
+          saleChannel: resolveSaleChannel(selectedItem),
+          shippingAddress: cleanAddress,
+          carrierName: activeCarrier.companyName,
+          committedEtaText: activeCarrier.eta || "24 a 72 horas",
+          commissionRatePercent:
+            checkoutLegalPreview.financialBreakdownUsd.platformCommissionPercent,
+          legalConsentHash: lastLegalConsent?.consentHash || "",
+          overrideItemAmount: itemAmountLocal,
+          overrideShippingAmount: shippingAmountLocal,
+          usdExchangeRate: country.rate,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.approveUrl || !data.paypalOrderId) {
+        throw new Error(
+          data.error || "No se pudo crear la orden de cobro real en PayPal."
+        );
+      }
+
+      sessionStorage.setItem(PENDING_PAYPAL_ORDER_KEY, data.paypalOrderId);
+
+      addLog({
+        type: "ORDEN_PAYPAL_REDIRIGIDA",
+        actor: currentUser.email,
+        detail: `Orden PayPal ${data.paypalOrderId} creada por ${data.chargedCurrency} ${data.chargedAmount} para "${selectedItem.title}".`,
+      });
+
+      window.location.href = data.approveUrl;
+    } catch (err) {
+      setCheckoutError(err.message);
+      setIsProcessingPayPal(false);
+    }
   }
 
   function handleToggleListingStatus(id) {
@@ -1867,6 +2116,7 @@ export default function App() {
                   setCountryCode(e.target.value);
                   setCheckoutAmountUsd(null);
                   setPaymentSuccess(false);
+                  setPaypalReceipt(null);
                   setAcceptedPolicies(false);
                   setAcceptedPublishLegal(false);
                   setAcceptedSubLegal(false);
@@ -2151,7 +2401,8 @@ export default function App() {
                     <Sparkles size={14} />
                     <span>
                       {country.region} · {country.flag} {country.name} · Pagos en{" "}
-                      {country.currency} con PayPal
+                      {country.currency} con PayPal (
+                      {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
                     </span>
                   </div>
                   <h1>
@@ -2216,16 +2467,16 @@ export default function App() {
                     </p>
                   </div>
                   <div className="sl-stat-card">
-                    <p className="sl-stat-label">Modo de catálogo</p>
+                    <p className="sl-stat-label">Pasarela y Catálogo</p>
                     <p className="sl-stat-value">
-                      {runtimeConfig.productionCleanMode
-                        ? "Producción Real"
-                        : "Vista Previa"}
+                      {runtimeConfig.paypalEnv === "live"
+                        ? "PayPal LIVE"
+                        : "PayPal Sandbox"}
                     </p>
                     <p className="sl-stat-sub">
                       {runtimeConfig.productionCleanMode
-                        ? "100% conectado a PostgreSQL"
-                        : "Catálogo local de demostración"}
+                        ? "PostgreSQL + Custodia Escrow"
+                        : "Modo vista previa"}
                     </p>
                   </div>
                 </div>
@@ -2389,8 +2640,8 @@ export default function App() {
                     </h3>
                     <p className="sl-card-desc" style={{ maxWidth: 480, margin: 0 }}>
                       El catálogo está conectado en modo producción limpio sin datos de
-                      prueba. Publica el primer producto o cambia el filtro para ver otros
-                      países.
+                      prueba. Publica el primer producto con foto real o cambia el filtro
+                      para ver otros países.
                     </p>
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                       <button
@@ -3012,6 +3263,109 @@ export default function App() {
                   </div>
                 )}
 
+                {/* Subida real de foto del producto a Wasabi S3 */}
+                <div
+                  className="sl-panel sl-stack"
+                  style={{
+                    gap: 10,
+                    padding: 14,
+                    background: "var(--surface-soft)",
+                    borderStyle: "dashed",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <ImageIcon size={16} color="#1d4ed8" />
+                      <strong style={{ fontSize: 13 }}>
+                        Foto real del producto (JPG, PNG o WEBP · máx. 10 MB)
+                      </strong>
+                    </div>
+                    <label
+                      className="sl-btn sl-btn-light"
+                      style={{ cursor: isUploadingImage ? "wait" : "pointer" }}
+                    >
+                      <Upload size={14} />
+                      <span>
+                        {isUploadingImage
+                          ? "Subiendo a Wasabi..."
+                          : uploadedImageUrl
+                          ? "Cambiar foto"
+                          : "Subir foto"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleUploadListingImage}
+                        disabled={isUploadingImage}
+                        style={{ display: "none" }}
+                      />
+                    </label>
+                  </div>
+
+                  {imageUploadError && (
+                    <div style={{ fontSize: 12, color: "#9f1239", fontWeight: 600 }}>
+                      {imageUploadError}
+                    </div>
+                  )}
+
+                  {uploadedImageUrl && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <img
+                        src={resolveListingImageUrl(uploadedImageUrl, newCategory)}
+                        alt="Vista previa del producto"
+                        style={{
+                          width: 96,
+                          height: 72,
+                          objectFit: "cover",
+                          borderRadius: 10,
+                          border: "1px solid var(--line)",
+                        }}
+                      />
+                      <div style={{ fontSize: 12, flex: 1, minWidth: 160 }}>
+                        <div style={{ color: "#065f46", fontWeight: 700 }}>
+                          <CheckCircle2
+                            size={13}
+                            style={{ display: "inline", marginRight: 4 }}
+                          />
+                          Imagen lista en almacenamiento seguro
+                        </div>
+                        {uploadedImageSha && (
+                          <div className="sl-card-meta">
+                            SHA-256: <code>{uploadedImageSha.slice(0, 16)}...</code>
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="sl-btn sl-btn-light"
+                        style={{ padding: "6px 10px", fontSize: 12 }}
+                        onClick={() => {
+                          setUploadedImageUrl("");
+                          setUploadedImageKey("");
+                          setUploadedImageSha("");
+                        }}
+                      >
+                        <X size={13} /> Quitar
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <label
                     className="sl-card-meta"
@@ -3204,7 +3558,7 @@ export default function App() {
 
                 <button
                   type="submit"
-                  disabled={isPublishing}
+                  disabled={isPublishing || isUploadingImage}
                   className="sl-btn sl-btn-accent"
                 >
                   {isPublishing
@@ -4014,11 +4368,106 @@ export default function App() {
                 Volver al Marketplace
               </button>
 
-              {!selectedItem ? (
-                <div className="sl-panel">
-                  <p className="sl-card-desc">
-                    Selecciona un artículo en el Marketplace antes de continuar al pago.
-                  </p>
+              {paypalReceipt ? (
+                <div
+                  className="sl-panel sl-stack"
+                  style={{
+                    gap: 12,
+                    background: "#ecfdf5",
+                    borderColor: "#86efac",
+                    padding: 24,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <CheckCircle2 size={24} color="#059669" />
+                    <div>
+                      <h1
+                        style={{
+                          margin: 0,
+                          fontSize: 20,
+                          fontWeight: 900,
+                          color: "#065f46",
+                        }}
+                      >
+                        ¡Pago real confirmado con PayPal!
+                      </h1>
+                      <p style={{ margin: 0, fontSize: 13, color: "#047857" }}>
+                        Tu dinero quedó protegido en custodia ({paypalReceipt.escrowStatus})
+                        hasta confirmar la entrega.
+                      </p>
+                    </div>
+                  </div>
+                  <div
+                    className="sl-panel"
+                    style={{ background: "#ffffff", fontSize: 13, lineHeight: 1.7 }}
+                  >
+                    <div>
+                      Orden PayPal: <code>{paypalReceipt.paypalOrderId}</code>
+                    </div>
+                    <div>
+                      Captura PayPal: <code>{paypalReceipt.captureId}</code>
+                    </div>
+                    {paypalReceipt.trackingNumber && (
+                      <div>
+                        Número de guía generado:{" "}
+                        <strong>{paypalReceipt.trackingNumber}</strong> (
+                        {paypalReceipt.carrierName} · {paypalReceipt.eta})
+                      </div>
+                    )}
+                    {paypalReceipt.totalAmount != null && (
+                      <div>
+                        Total cobrado:{" "}
+                        <strong>
+                          {paypalReceipt.currencyCode} {paypalReceipt.totalAmount}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="sl-btn sl-btn-primary"
+                      onClick={() => setView("purchases")}
+                    >
+                      <PackageCheck size={15} /> Ver en Mis Compras y Tracking
+                    </button>
+                    <button
+                      type="button"
+                      className="sl-btn sl-btn-light"
+                      onClick={() => {
+                        setPaypalReceipt(null);
+                        setView("marketplace");
+                      }}
+                    >
+                      Seguir explorando
+                    </button>
+                  </div>
+                </div>
+              ) : !selectedItem ? (
+                <div className="sl-panel sl-stack" style={{ gap: 10 }}>
+                  {isProcessingPayPal ? (
+                    <p className="sl-card-desc">
+                      Confirmando tu pago con PayPal y generando tu guía de envío...
+                    </p>
+                  ) : (
+                    <p className="sl-card-desc">
+                      Selecciona un artículo en el Marketplace antes de continuar al pago.
+                    </p>
+                  )}
+                  {checkoutError && (
+                    <div
+                      className="sl-panel"
+                      style={{
+                        padding: 10,
+                        background: "#fff1f2",
+                        borderColor: "#fecdd3",
+                        color: "#9f1239",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      {checkoutError}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <form
@@ -4028,23 +4477,40 @@ export default function App() {
                 >
                   <div className="sl-panel sl-stack" style={{ gap: 14 }}>
                     <h1 style={{ margin: 0, fontSize: 20, fontWeight: 900 }}>
-                      Pago con PayPal · {country.flag} {country.name} ({country.currency})
+                      Pago seguro con PayPal · {country.flag} {country.name} (
+                      {country.currency})
                     </h1>
 
                     <div
                       className="sl-panel"
                       style={{ background: "#eff6ff", borderColor: "#93c5fd" }}
                     >
-                      <strong style={{ fontSize: 13 }}>PayPal</strong>
+                      <strong style={{ fontSize: 13 }}>
+                        PayPal Orders v2 (
+                        {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
+                      </strong>
                       <p className="sl-card-meta" style={{ marginTop: 4 }}>
-                        Cuenta:{" "}
-                        <strong>
-                          {currentUser?.paypalAccount || country.paypalAccount}
-                        </strong>
+                        Serás redirigido a la página oficial de PayPal para aprobar el pago
+                        con saldo PayPal, Visa o Mastercard. Al regresar, se confirma la
+                        orden y se genera tu guía de tracking automáticamente.
                       </p>
-                      <p className="sl-card-meta" style={{ marginTop: 2 }}>
-                        Entrega: {currentUser?.address || country.shippingAddress}
-                      </p>
+                    </div>
+
+                    <div>
+                      <label
+                        className="sl-card-meta"
+                        style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                      >
+                        Dirección exacta de entrega ({country.name}) *
+                      </label>
+                      <input
+                        type="text"
+                        value={checkoutShippingAddress}
+                        onChange={(e) => setCheckoutShippingAddress(e.target.value)}
+                        placeholder={`Dirección completa, zona/ciudad y teléfono en ${country.name}`}
+                        className="sl-input"
+                        required
+                      />
                     </div>
 
                     {countryCarriers.length > 0 && (
@@ -4239,12 +4705,19 @@ export default function App() {
                           fontSize: 12,
                         }}
                       >
-                        <CheckCircle2 size={15} /> Pago procesado con PayPal en{" "}
+                        <CheckCircle2 size={15} /> Pago capturado con PayPal en{" "}
                         {country.currency}.
                       </div>
                     ) : (
-                      <button type="submit" className="sl-btn sl-btn-primary">
-                        Confirmar y pagar con PayPal
+                      <button
+                        type="submit"
+                        disabled={isProcessingPayPal}
+                        className="sl-btn sl-btn-primary"
+                      >
+                        <Wallet size={15} />
+                        {isProcessingPayPal
+                          ? "Conectando con PayPal..."
+                          : "Pagar ahora con PayPal"}
                       </button>
                     )}
                   </div>
