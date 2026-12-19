@@ -9,6 +9,8 @@ import trackingRouter from "./routes/tracking.js";
 const { Pool } = pg;
 const app = express();
 
+app.set("trust proxy", 1);
+
 const PORT = process.env.PORT || 4000;
 const PAYPAL_API_BASE =
   process.env.PAYPAL_ENV === "live"
@@ -27,13 +29,28 @@ const pool = new Pool({
       : false,
 });
 
+const allowedOrigins = (process.env.FRONTEND_URL || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: process.env.FRONTEND_URL || "*",
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes("*")) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Origen no permitido por CORS."));
+    },
   })
 );
+
 app.use(
   express.json({
+    limit: "2mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf.toString("utf8");
     },
@@ -46,6 +63,25 @@ function sha256Hex(value) {
 
 function generateSecretToken(prefix, bytes = 24) {
   return `${prefix}${crypto.randomBytes(bytes).toString("hex")}`;
+}
+
+function getAdminEmails() {
+  return (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isAdminUser(user) {
+  if (!user) return false;
+  if (String(user.role_type || "").toUpperCase() === "ADMIN") return true;
+  const email = String(user.email || "").trim().toLowerCase();
+  return Boolean(email && getAdminEmails().includes(email));
+}
+
+function parsePositiveInt(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : null;
 }
 
 async function writeLog({ eventType, actor, countryCode = "GT", detail }) {
@@ -87,6 +123,43 @@ async function getPayPalAccessToken() {
   return data.access_token;
 }
 
+async function verifyPayPalWebhookSignature(req) {
+  const webhookId = (process.env.PAYPAL_WEBHOOK_ID || "").trim();
+  if (!webhookId) return true;
+
+  const transmissionId = req.headers["paypal-transmission-id"];
+  const transmissionTime = req.headers["paypal-transmission-time"];
+  const certUrl = req.headers["paypal-cert-url"];
+  const authAlgo = req.headers["paypal-auth-algo"];
+  const transmissionSig = req.headers["paypal-transmission-sig"];
+
+  if (!transmissionId || !transmissionTime || !certUrl || !authAlgo || !transmissionSig) {
+    return false;
+  }
+
+  const accessToken = await getPayPalAccessToken();
+  const res = await fetch(`${PAYPAL_API_BASE}/v1/notifications/verify-webhook-signature`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      transmission_id: transmissionId,
+      transmission_time: transmissionTime,
+      cert_url: certUrl,
+      auth_algo: authAlgo,
+      transmission_sig: transmissionSig,
+      webhook_id: webhookId,
+      webhook_event: req.body,
+    }),
+  });
+
+  if (!res.ok) return false;
+  const data = await res.json();
+  return data.verification_status === "SUCCESS";
+}
+
 function detectCountryFromRequest(req) {
   const headerCountry =
     req.headers["cf-ipcountry"] ||
@@ -115,7 +188,8 @@ async function resolveUser(req) {
     .toString()
     .trim()
     .toLowerCase();
-  const userId = req.headers["x-user-id"] || req.query.userId || req.body?.userId;
+  const rawUserId = req.headers["x-user-id"] || req.query.userId || req.body?.userId;
+  const userId = parsePositiveInt(rawUserId);
 
   if (userId) {
     const { rows } = await pool.query("SELECT * FROM public.users WHERE id = $1", [userId]);
@@ -148,6 +222,7 @@ async function loadUserContext(req, res, next) {
 
 function requireApprovedAccess(req, res, next) {
   const u = req.currentUser;
+  if (isAdminUser(u)) return next();
   if (!u.can_enter_platform || u.account_status !== "APPROVED" || u.security_hold) {
     return res.status(403).json({
       error:
@@ -161,6 +236,7 @@ function requireApprovedAccess(req, res, next) {
 
 function requireCanBuy(req, res, next) {
   const u = req.currentUser;
+  if (isAdminUser(u)) return next();
   if (!u.can_enter_platform || !u.can_buy || u.account_status !== "APPROVED" || u.security_hold) {
     return res.status(403).json({
       error:
@@ -173,16 +249,7 @@ function requireCanBuy(req, res, next) {
 }
 
 function requireAdmin(req, res, next) {
-  const adminEmails = (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-
-  const isAdmin =
-    req.currentUser?.role_type === "ADMIN" ||
-    adminEmails.includes((req.currentUser?.email || "").toLowerCase());
-
-  if (!isAdmin) {
+  if (!isAdminUser(req.currentUser)) {
     return res
       .status(403)
       .json({ error: "Acceso restringido al administrador del sistema SubastaLatam." });
@@ -258,23 +325,23 @@ function buildHeuristicAiResult(task, payload = {}) {
   }
 
   if (task === "FRAUD_REVIEW") {
-    const app = payload.application || {};
-    const flags = Array.isArray(app.fraud_flags) ? app.fraud_flags : [];
+    const application = payload.application || {};
+    const flags = Array.isArray(application.fraud_flags) ? application.fraud_flags : [];
     const mismatch =
-      app.detected_country_code &&
-      app.declared_country_code &&
-      app.detected_country_code !== app.declared_country_code;
+      application.detected_country_code &&
+      application.declared_country_code &&
+      application.detected_country_code !== application.declared_country_code;
 
     const riskLevel =
-      Number(app.fraud_risk_score || 0) >= 60 || mismatch ? "ALTO" : "MODERADO";
+      Number(application.fraud_risk_score || 0) >= 60 || mismatch ? "ALTO" : "MODERADO";
 
     return {
       source: "heuristic",
       advisoryOnly: true,
       riskLevel,
-      summary: `Expediente ${app.email || "sin correo"} (${app.role_type || "ROL"}) · Riesgo ${app.fraud_risk_score ?? 0} · ${
+      summary: `Expediente ${application.email || "sin correo"} (${application.role_type || "ROL"}) · Riesgo ${application.fraud_risk_score ?? 0} · ${
         mismatch
-          ? `Diferencia de país (${app.declared_country_code} vs ${app.detected_country_code}).`
+          ? `Diferencia de país (${application.declared_country_code} vs ${application.detected_country_code}).`
           : "País coherente."
       }`,
       flags,
@@ -322,11 +389,87 @@ function buildHeuristicAiResult(task, payload = {}) {
 
   if (task === "LIVE_SELLER_REPLY") {
     const question = String(payload.question || payload.prompt || "").trim();
+    const buyerName = String(payload.buyerName || "").trim();
     const title = String(payload.title || "el lote en vivo").trim();
+    const prefix = buyerName ? `@${buyerName} ` : "";
+    const bidRef = payload.currentBidLocal ? ` Puja actual: ${payload.currentBidLocal}.` : "";
+    const shipRef = payload.shippingLocal
+      ? ` Envío estimado: ${payload.shippingLocal} (combinable en la misma sesión).`
+      : " Envío combinado disponible con courier verificado.";
+
     return {
       source: "heuristic",
-      reply: `Sobre ${title}: pagos protegidos con PayPal en ${currency}, envío combinado por courier verificado y consulta adicional${question ? ` a "${question}"` : ""} confirmada en chat.`,
-      recommendation: "Confirma medidas, estado y costo de envío antes de cerrar el lote.",
+      reply: `${prefix}Sobre ${title}:${bidRef}${shipRef} Pagos protegidos con custodia hasta entrega confirmada (DELIVERED) y prueba en video SHA-256${
+        question ? `. Respecto a "${question}": confirmado en directo.` : "."
+      }`,
+      recommendation: "Confirma medidas, condición real en cámara y costo de envío antes de cerrar el reloj.",
+    };
+  }
+
+  if (task === "SELLER_ANALYTICS") {
+    const totalListings = Number(payload.totalListings || 0);
+    const liveListings = Number(payload.liveListings || 0);
+    const activeBidsCount = Number(payload.activeBidsCount || payload.bidsCount || 0);
+    const offersCount = Number(payload.offersCount || 0);
+    const avgPriceUsd = Number(payload.avgPriceUsd || 0);
+    const topCategory = String(payload.topCategory || "Subasta Live").trim();
+    const goal = String(payload.goal || "").trim();
+
+    const recommendedTimerSeconds = avgPriceUsd >= 150 ? 60 : avgPriceUsd >= 40 ? 45 : 30;
+    const bidRatio = totalListings > 0 ? Math.round((activeBidsCount / totalListings) * 100) : 0;
+
+    return {
+      source: "heuristic",
+      headline: `Diagnóstico de ventas en ${countryCode} (${currency}) · Categoría líder: ${topCategory}`,
+      summary: `Tienes ${totalListings} lote(s) (${liveListings} en vivo), ${activeBidsCount} puja(s) activa(s) (~${bidRatio}% de tracción) y ${offersCount} oferta(s) en negociación.${
+        goal ? ` Objetivo consultado: "${goal}".` : ""
+      }`,
+      recommendedTimerSeconds,
+      recommendedAntiSniping: true,
+      insights: [
+        `Usa reloj de ${recommendedTimerSeconds}s con anti-sniping (+10s) para maximizar la puja final en lotes de ${topCategory}.`,
+        liveListings === 0
+          ? "No tienes lotes marcados para Live: activar al menos 3 lotes encadenados incrementa la retención del chat."
+          : `Mantén lotes gancho de bajo precio al inicio del Live y deja los de mayor ticket después del minuto 5.`,
+        "Destaca la custodia del pago hasta entrega (DELIVERED) y la prueba de video SHA-256 para aumentar la confianza del comprador.",
+      ],
+      recommendedActions: [
+        "Fija un mensaje anclado en el chat Live con tarifa de envío combinado y tiempo de despacho.",
+        "Habilita 'Mejor oferta' con mínimo del 85% en lotes que lleven más de 48h sin pujas.",
+        "Responde las consultas rápidas del chat en menos de 15 segundos usando respuestas asistidas por IA.",
+      ],
+    };
+  }
+
+  if (task === "BUYER_ANALYTICS") {
+    const watchlistCount = Number(payload.watchlistCount || 0);
+    const activeBidsCount = Number(payload.activeBidsCount || 0);
+    const purchasesCount = Number(payload.purchasesCount || 0);
+    const avgBaseUsd = Number(payload.avgBaseUsd || 0);
+    const favoriteCategory = String(payload.favoriteCategory || "Todos").trim();
+    const goal = String(payload.goal || "").trim();
+
+    const suggestedBidCapUsd = avgBaseUsd > 0 ? Number((avgBaseUsd * 1.15).toFixed(2)) : null;
+
+    return {
+      source: "heuristic",
+      headline: `Analítica de compra inteligente en ${countryCode} (${currency})`,
+      summary: `Sigues ${watchlistCount} favorito(s), participas en ${activeBidsCount} puja(s) y acumulas ${purchasesCount} compra(s) en categoría ${favoriteCategory}.${
+        goal ? ` Consulta: "${goal}".` : ""
+      }`,
+      recommendedMaxBidStrategy: suggestedBidCapUsd
+        ? `Define una puja máxima automática cercana a USD ${suggestedBidCapUsd} (convertida a ${currency}) y no superes tu presupuesto + envío.`
+        : `Define tu puja máxima incluyendo el envío combinado en ${currency} antes de los últimos 10 segundos del reloj.`,
+      insights: [
+        "Agrupar varios lotes del mismo vendedor en una sola sesión Live reduce el costo de envío por artículo adicional.",
+        "En publicaciones con 'Mejor oferta', iniciar entre 82% y 88% del precio base suele generar contraofertas rápidas.",
+        "Verifica siempre el certificado SHA-256 de la subasta ganada y el tracking en 'Mis Compras' antes de cerrar tu evaluación.",
+      ],
+      recommendedActions: [
+        "Usa el filtro por condición y precio máximo local para detectar lotes subvaluados antes del Live.",
+        "Pregunta en el chat del Live sobre estado real, accesorios incluidos y fecha exacta de despacho.",
+        "Guarda tus lotes objetivo en Favoritos para recibir seguimiento y comparar precios por categoría.",
+      ],
     };
   }
 
@@ -378,17 +521,42 @@ function buildHeuristicAiResult(task, payload = {}) {
   };
 }
 
+function getTaskSchemaHint(task) {
+  switch (task) {
+    case "SELLER_ANALYTICS":
+      return 'Devuelve JSON con: {"headline": string, "summary": string, "recommendedTimerSeconds": number, "recommendedAntiSniping": boolean, "insights": string[], "recommendedActions": string[]}.';
+    case "BUYER_ANALYTICS":
+      return 'Devuelve JSON con: {"headline": string, "summary": string, "recommendedMaxBidStrategy": string, "insights": string[], "recommendedActions": string[]}.';
+    case "LIVE_SELLER_REPLY":
+      return 'Devuelve JSON con: {"reply": string, "recommendation": string}. Respuesta breve, cordial y lista para pegar en el chat en vivo.';
+    case "LISTING_DRAFT":
+      return 'Devuelve JSON con: {"suggestedTitle": string, "suggestedCategory": string, "suggestedCondition": string, "suggestedSpec": string, "suggestedMinOffer": number|null, "shippingTip": string}.';
+    case "OFFER_COUNTER":
+      return 'Devuelve JSON con: {"suggestedCounterAmount": number, "summary": string, "negotiationTip": string}.';
+    case "SUPPORT_TRIAGE":
+      return 'Devuelve JSON con: {"category": string, "priority": "ALTA"|"MEDIA"|"BAJA", "draftReply": string}.';
+    case "FRAUD_REVIEW":
+    case "DISPATCH_TRACKING_AUDIT":
+    case "ADMIN_RISK_DIGEST":
+      return 'Devuelve JSON con: {"advisoryOnly": true, "riskLevel": "BAJO"|"MODERADO"|"ALTO", "summary": string, "flags": string[], "recommendation": string}.';
+    default:
+      return "Devuelve un objeto JSON válido y conciso en español.";
+  }
+}
+
 async function callGeminiJson(task, payload) {
   if (!GEMINI_API_KEY) return null;
 
   const prompt = [
-    "Eres un copiloto operativo para SubastaLatam. Responde ÚNICAMENTE con un objeto JSON válido, sin markdown ni texto extra.",
+    "Eres el copiloto operativo de SubastaLatam (plataforma latinoamericana de subastas en vivo, mejor oferta, alquileres, logística y custodia de pagos).",
+    "Responde ÚNICAMENTE con un objeto JSON válido en español, sin markdown ni texto fuera del JSON.",
+    getTaskSchemaHint(task),
     `Tarea: ${task}`,
     `Contexto: ${JSON.stringify(payload)}`,
   ].join("\n");
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), 9000);
 
   try {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -407,10 +575,18 @@ async function callGeminiJson(task, payload) {
 
     if (!res.ok) return null;
     const data = await res.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) return null;
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) return null;
 
-    const parsed = JSON.parse(text);
+    const cleaned = String(rawText)
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "");
+
+    const parsed = JSON.parse(cleaned);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
     return { source: "gemini", ...parsed };
   } catch {
     return null;
@@ -430,6 +606,8 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
       "SUPPORT_TRIAGE",
       "LIVE_SELLER_REPLY",
       "ADMIN_RISK_DIGEST",
+      "SELLER_ANALYTICS",
+      "BUYER_ANALYTICS",
     ];
 
     if (!allowedTasks.includes(task)) {
@@ -439,14 +617,7 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
     }
 
     if (task === "FRAUD_REVIEW" || task === "ADMIN_RISK_DIGEST") {
-      const adminEmails = (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
-        .split(",")
-        .map((e) => e.trim().toLowerCase())
-        .filter(Boolean);
-      const isAdmin =
-        req.currentUser?.role_type === "ADMIN" ||
-        adminEmails.includes((req.currentUser?.email || "").toLowerCase());
-      if (!isAdmin) {
+      if (!isAdminUser(req.currentUser)) {
         return res.status(403).json({
           error: "El resumen antifraude/administrativo con IA está restringido al administrador.",
         });
@@ -483,7 +654,12 @@ app.use(trackingRouter);
 app.get("/health", async (_req, res) => {
   try {
     await pool.query("SELECT 1");
-    res.json({ ok: true, service: "subastalatam-api" });
+    res.json({
+      ok: true,
+      service: "subastalatam-api",
+      aiConfigured: Boolean(GEMINI_API_KEY),
+      timestamp: new Date().toISOString(),
+    });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -590,13 +766,7 @@ app.post("/api/legal/consents", async (req, res) => {
 
 app.get("/api/legal/consents", loadUserContext, async (req, res) => {
   try {
-    const adminEmails = (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
-      .split(",")
-      .map((e) => e.trim().toLowerCase())
-      .filter(Boolean);
-    const isAdmin =
-      req.currentUser?.role_type === "ADMIN" ||
-      adminEmails.includes((req.currentUser?.email || "").toLowerCase());
+    const isAdmin = isAdminUser(req.currentUser);
 
     try {
       const { rows } = isAdmin
@@ -666,6 +836,7 @@ app.get("/api/me/access", async (req, res) => {
 
     res.json({
       authenticated: true,
+      isAdmin: isAdminUser(user),
       user,
       latestApplication: apps[0] || null,
       paymentMethods: methods,
@@ -688,7 +859,7 @@ app.post("/api/onboarding/apply", async (req, res) => {
       addressLine,
       evidenceUrl,
       legalConsent = null,
-    } = req.body;
+    } = req.body || {};
 
     if (!email || !fullNameOrBusiness || !countryCode || !taxOrNationalId) {
       return res.status(400).json({
@@ -835,11 +1006,11 @@ app.get("/api/admin/onboarding", loadUserContext, requireAdmin, async (_req, res
 // Panel Admin: aprobar, rechazar o suspender un expediente
 app.post("/api/admin/onboarding/:id/decision", loadUserContext, requireAdmin, async (req, res) => {
   try {
-    const appId = Number(req.params.id);
-    if (!Number.isInteger(appId) || appId <= 0) {
+    const appId = parsePositiveInt(req.params.id);
+    if (!appId) {
       return res.status(400).json({ error: "ID de solicitud inválido." });
     }
-    const { decision, adminNotes = "", forceCountryOverride = false } = req.body;
+    const { decision, adminNotes = "", forceCountryOverride = false } = req.body || {};
 
     if (!["APPROVED", "REJECTED", "SUSPENDED"].includes(decision)) {
       return res
@@ -1014,8 +1185,8 @@ app.post("/api/admin/carriers", loadUserContext, requireAdmin, async (req, res) 
 // Panel Admin: revocar API key de un transportista
 app.patch("/api/admin/carriers/:id/revoke", loadUserContext, requireAdmin, async (req, res) => {
   try {
-    const carrierId = Number(req.params.id);
-    if (!Number.isInteger(carrierId) || carrierId <= 0) {
+    const carrierId = parsePositiveInt(req.params.id);
+    if (!carrierId) {
       return res.status(400).json({ error: "ID de transportista inválido." });
     }
 
@@ -1052,7 +1223,7 @@ app.post("/api/payment-methods", loadUserContext, requireCanBuy, async (req, res
       providerReference,
       billingCountryCode,
       label = "",
-    } = req.body;
+    } = req.body || {};
 
     if (!providerReference || String(providerReference).trim().length < 4) {
       return res.status(400).json({
@@ -1124,11 +1295,11 @@ app.get("/api/listings", async (req, res) => {
       params.push(String(condition).toUpperCase());
       conditions.push(`condition_label = $${params.length}`);
     }
-    if (minPrice) {
+    if (minPrice !== undefined && minPrice !== "" && Number.isFinite(Number(minPrice))) {
       params.push(Number(minPrice));
       conditions.push(`price >= $${params.length}`);
     }
-    if (maxPrice) {
+    if (maxPrice !== undefined && maxPrice !== "" && Number.isFinite(Number(maxPrice))) {
       params.push(Number(maxPrice));
       conditions.push(`price <= $${params.length}`);
     }
@@ -1154,8 +1325,8 @@ app.get("/api/listings", async (req, res) => {
 // Configurar parámetros de subasta en vivo para un producto
 app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const listingId = Number(req.params.id);
-    if (!Number.isInteger(listingId) || listingId <= 0) {
+    const listingId = parsePositiveInt(req.params.id);
+    if (!listingId) {
       return res.status(400).json({ error: "ID de lote inválido." });
     }
     const {
@@ -1166,7 +1337,7 @@ app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAcces
       startingBid,
       shippingAmount = 0,
       promoLabel,
-    } = req.body;
+    } = req.body || {};
 
     const { rows: existing } = await pool.query(
       "SELECT * FROM public.listings WHERE id = $1",
@@ -1177,7 +1348,7 @@ app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAcces
     }
 
     const item = existing[0];
-    if (req.currentUser.id !== item.seller_user_id && req.currentUser.role_type !== "ADMIN") {
+    if (req.currentUser.id !== item.seller_user_id && !isAdminUser(req.currentUser)) {
       return res.status(403).json({
         error: "Solo el vendedor dueño del lote o el administrador puede configurar este Live.",
       });
@@ -1186,6 +1357,10 @@ app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAcces
     const startNum = startingBid !== undefined ? Number(startingBid) : Number(item.price);
     const shipNum =
       shippingAmount !== undefined ? Number(shippingAmount) : Number(item.shipping_amount || 0);
+
+    if (!Number.isFinite(startNum) || startNum < 0 || !Number.isFinite(shipNum) || shipNum < 0) {
+      return res.status(400).json({ error: "startingBid y shippingAmount deben ser números válidos." });
+    }
 
     const { rows } = await pool.query(
       `UPDATE public.listings
@@ -1222,29 +1397,35 @@ app.patch("/api/listings/:id/live-config", loadUserContext, requireApprovedAcces
 // Cerrar subasta en vivo y marcar WON para el comprador ganador
 app.post("/api/live/declare-winner", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const { listingId, winnerUserId, winningBid } = req.body;
+    const { listingId, winnerUserId, winningBid } = req.body || {};
+    const parsedListingId = parsePositiveInt(listingId);
+    const parsedWinnerId = parsePositiveInt(winnerUserId);
+
+    if (!parsedListingId) {
+      return res.status(400).json({ error: "listingId inválido." });
+    }
 
     const { rows: listingRows } = await pool.query(
       "SELECT * FROM public.listings WHERE id = $1",
-      [listingId]
+      [parsedListingId]
     );
     if (listingRows.length === 0) {
       return res.status(404).json({ error: "Lote no encontrado." });
     }
 
     const item = listingRows[0];
-    if (req.currentUser.id !== item.seller_user_id && req.currentUser.role_type !== "ADMIN") {
+    if (req.currentUser.id !== item.seller_user_id && !isAdminUser(req.currentUser)) {
       return res.status(403).json({ error: "No autorizado para declarar ganador en este Live." });
     }
 
     const winAmount = Number(winningBid);
-    if (!winnerUserId || !Number.isFinite(winAmount) || winAmount <= 0) {
+    if (!parsedWinnerId || !Number.isFinite(winAmount) || winAmount <= 0) {
       return res.status(400).json({ error: "Indica el ganador y el monto ganador válido." });
     }
 
     const { rows: winnerRows } = await pool.query(
       "SELECT id, full_name, email, country_code FROM public.users WHERE id = $1",
-      [Number(winnerUserId)]
+      [parsedWinnerId]
     );
     if (winnerRows.length === 0) {
       return res.status(404).json({ error: "Comprador ganador no encontrado." });
@@ -1281,21 +1462,24 @@ app.post("/api/live/declare-winner", loadUserContext, requireApprovedAccess, asy
 // Cobro automático al ganar una subasta en el Live usando método de pago guardado del ganador
 app.post("/api/live/settle-winner", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const { listingId, winnerUserId, winningAmount, currencyCode = "GTQ" } = req.body;
+    const { listingId, winnerUserId, winningAmount, currencyCode = "GTQ" } = req.body || {};
+    const parsedListingId = parsePositiveInt(listingId);
+    const parsedWinnerId = parsePositiveInt(winnerUserId);
+
+    if (!parsedListingId || !parsedWinnerId) {
+      return res.status(400).json({ error: "listingId y winnerUserId válidos son obligatorios." });
+    }
 
     const { rows: listingRows } = await pool.query(
       "SELECT * FROM public.listings WHERE id = $1",
-      [listingId]
+      [parsedListingId]
     );
     if (listingRows.length === 0) {
       return res.status(404).json({ error: "Lote de subasta no encontrado." });
     }
 
     const listing = listingRows[0];
-    if (
-      req.currentUser.id !== listing.seller_user_id &&
-      req.currentUser.role_type !== "ADMIN"
-    ) {
+    if (req.currentUser.id !== listing.seller_user_id && !isAdminUser(req.currentUser)) {
       return res.status(403).json({
         error: "Solo el vendedor dueño del lote o un administrador puede cerrar y cobrar el Live.",
       });
@@ -1306,13 +1490,15 @@ app.post("/api/live/settle-winner", loadUserContext, requireApprovedAccess, asyn
        WHERE user_id = $1 AND status = 'ACTIVE'
        ORDER BY is_default DESC, id DESC
        LIMIT 1`,
-      [winnerUserId]
+      [parsedWinnerId]
     );
 
     const amountNum = Number(winningAmount);
     if (!Number.isFinite(amountNum) || amountNum <= 0) {
       return res.status(400).json({ error: "Monto ganador inválido." });
     }
+
+    const cleanCurrency = String(currencyCode || "GTQ").toUpperCase();
 
     if (methods.length === 0) {
       const { rows: failedCharge } = await pool.query(
@@ -1321,7 +1507,7 @@ app.post("/api/live/settle-winner", loadUserContext, requireApprovedAccess, asyn
          )
          VALUES ($1, $2, NULL, $3, $4, 'FAILED', 'Comprador ganador sin método de pago guardado activo')
          RETURNING *`,
-        [listing.id, winnerUserId, amountNum, currencyCode]
+        [listing.id, parsedWinnerId, amountNum, cleanCurrency]
       );
       return res.status(402).json({
         error: "El ganador no tiene un método de pago autorizado guardado para cobro automático.",
@@ -1338,21 +1524,24 @@ app.post("/api/live/settle-winner", loadUserContext, requireApprovedAccess, asyn
        )
        VALUES ($1, $2, $3, $4, $5, $6, 'PAID')
        RETURNING *`,
-      [listing.id, winnerUserId, method.id, amountNum, currencyCode, captureId]
+      [listing.id, parsedWinnerId, method.id, amountNum, cleanCurrency, captureId]
     );
 
     await pool.query(
       `UPDATE public.listings
-       SET status = 'SOLD', auction_outcome = 'WON'
+       SET status = 'SOLD',
+           auction_outcome = 'WON',
+           winner_user_id = $2,
+           winning_bid = $3
        WHERE id = $1`,
-      [listing.id]
+      [listing.id, parsedWinnerId, amountNum]
     );
 
     await writeLog({
       eventType: "COBRO_AUTOMATICO_LIVE",
       actor: req.currentUser.email,
       countryCode: listing.country_code,
-      detail: `Cobro automático ${captureId} por ${currencyCode} ${amountNum} al ganador #${winnerUserId} vía ${method.provider}.`,
+      detail: `Cobro automático ${captureId} por ${cleanCurrency} ${amountNum} al ganador #${parsedWinnerId} vía ${method.provider}.`,
     });
 
     res.json({
@@ -1386,7 +1575,7 @@ app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess
       countryCode = "GT",
       carrierName = "",
       trackingNumber = "",
-    } = req.body;
+    } = req.body || {};
 
     if (
       !listingId ||
@@ -1468,7 +1657,7 @@ app.post("/api/dispatch-labels/generate", loadUserContext, requireApprovedAccess
 
 app.get("/api/dispatch-labels", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const isAdmin = req.currentUser.role_type === "ADMIN";
+    const isAdmin = isAdminUser(req.currentUser);
     const { rows } = isAdmin
       ? await pool.query(
           `SELECT dl.*, l.title AS listing_title, l.item_code
@@ -1494,8 +1683,8 @@ app.get("/api/dispatch-labels", loadUserContext, requireApprovedAccess, async (r
 app.patch("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedAccess, async (req, res) => {
   const client = await pool.connect();
   try {
-    const labelId = Number(req.params.id);
-    if (!Number.isInteger(labelId) || labelId <= 0) {
+    const labelId = parsePositiveInt(req.params.id);
+    if (!labelId) {
       return res.status(400).json({ error: "ID de etiqueta inválido." });
     }
 
@@ -1509,8 +1698,7 @@ app.patch("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedA
 
     const label = existing[0];
     const allowed =
-      req.currentUser.role_type === "ADMIN" ||
-      req.currentUser.id === label.seller_user_id;
+      isAdminUser(req.currentUser) || req.currentUser.id === label.seller_user_id;
     if (!allowed) {
       return res.status(403).json({
         error: "Solo el vendedor dueño del despacho o el administrador puede asignar guía.",
@@ -1574,8 +1762,8 @@ app.patch("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedA
 // Consultar historial de tracking de una etiqueta (comprador, vendedor o admin)
 app.get("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const labelId = Number(req.params.id);
-    if (!Number.isInteger(labelId) || labelId <= 0) {
+    const labelId = parsePositiveInt(req.params.id);
+    if (!labelId) {
       return res.status(400).json({ error: "ID de etiqueta inválido." });
     }
 
@@ -1589,7 +1777,7 @@ app.get("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedAcc
 
     const label = labelRows[0];
     const allowed =
-      req.currentUser.role_type === "ADMIN" ||
+      isAdminUser(req.currentUser) ||
       req.currentUser.id === label.seller_user_id ||
       req.currentUser.id === label.buyer_user_id;
     if (!allowed) {
@@ -1628,10 +1816,24 @@ app.get("/api/dispatch-labels/:id/tracking", loadUserContext, requireApprovedAcc
 
 app.post("/api/dispatch-labels/:id/mark-printed", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const labelId = Number(req.params.id);
-    if (!Number.isInteger(labelId) || labelId <= 0) {
+    const labelId = parsePositiveInt(req.params.id);
+    if (!labelId) {
       return res.status(400).json({ error: "ID de etiqueta inválido." });
     }
+
+    const { rows: existing } = await pool.query(
+      "SELECT id, seller_user_id FROM public.dispatch_labels WHERE id = $1",
+      [labelId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ error: "Etiqueta no encontrada." });
+    }
+    if (!isAdminUser(req.currentUser) && req.currentUser.id !== existing[0].seller_user_id) {
+      return res.status(403).json({
+        error: "Solo el vendedor dueño de la etiqueta o el administrador puede marcarla impresa.",
+      });
+    }
+
     const { rows } = await pool.query(
       `UPDATE public.dispatch_labels
        SET dispatch_status = 'PRINTED_POS',
@@ -1640,9 +1842,6 @@ app.post("/api/dispatch-labels/:id/mark-printed", loadUserContext, requireApprov
        RETURNING *`,
       [labelId]
     );
-    if (rows.length === 0) {
-      return res.status(404).json({ error: "Etiqueta no encontrada." });
-    }
     res.json({ label: rows[0] });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1681,7 +1880,7 @@ app.post("/api/ads/external", loadUserContext, requireApprovedAccess, async (req
       targetUrl = "",
       priceAmount = 0,
       currencyCode = "GTQ",
-    } = req.body;
+    } = req.body || {};
 
     if (!bannerTitle) {
       return res.status(400).json({ error: "bannerTitle es obligatorio." });
@@ -1716,8 +1915,11 @@ app.post("/api/ads/external", loadUserContext, requireApprovedAccess, async (req
 // Crear oferta en publicación con "Mejor oferta" (requiere comprador validado)
 app.post("/api/listings/:id/offers", loadUserContext, requireCanBuy, async (req, res) => {
   try {
-    const listingId = Number(req.params.id);
-    const { offerAmount, quantity = 1, buyerMessage = "" } = req.body;
+    const listingId = parsePositiveInt(req.params.id);
+    if (!listingId) {
+      return res.status(400).json({ error: "ID de publicación inválido." });
+    }
+    const { offerAmount, quantity = 1, buyerMessage = "" } = req.body || {};
 
     const { rows: listingRows } = await pool.query(
       "SELECT * FROM public.listings WHERE id = $1 AND status = 'ACTIVE'",
@@ -1759,7 +1961,7 @@ app.post("/api/listings/:id/offers", loadUserContext, requireCanBuy, async (req,
         listing.seller_user_id,
         numericOffer,
         listing.currency_code,
-        Number(quantity) || 1,
+        Math.max(1, Number(quantity) || 1),
         buyerMessage,
       ]
     );
@@ -1820,8 +2022,11 @@ app.get("/api/offers", loadUserContext, requireApprovedAccess, async (req, res) 
 // Contraofertar (vendedor o comprador) y registrar en bitácora
 app.post("/api/offers/:offerId/counter", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const offerId = Number(req.params.offerId);
-    const { counterAmount, note = "" } = req.body;
+    const offerId = parsePositiveInt(req.params.offerId);
+    if (!offerId) {
+      return res.status(400).json({ error: "ID de oferta inválido." });
+    }
+    const { counterAmount, note = "" } = req.body || {};
     const numericCounter = Number(counterAmount);
 
     if (!Number.isFinite(numericCounter) || numericCounter <= 0) {
@@ -1871,8 +2076,11 @@ app.post("/api/offers/:offerId/counter", loadUserContext, requireApprovedAccess,
 // Aceptar o rechazar oferta / contraoferta
 app.post("/api/offers/:offerId/respond", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const offerId = Number(req.params.offerId);
-    const { action, note = "" } = req.body;
+    const offerId = parsePositiveInt(req.params.offerId);
+    if (!offerId) {
+      return res.status(400).json({ error: "ID de oferta inválido." });
+    }
+    const { action, note = "" } = req.body || {};
 
     if (!["ACCEPT", "REJECT"].includes(action)) {
       return res.status(400).json({ error: "Acción inválida (ACCEPT o REJECT)." });
@@ -1920,7 +2128,10 @@ app.post("/api/offers/:offerId/respond", loadUserContext, requireApprovedAccess,
 // Bitácora cronológica de una oferta
 app.get("/api/offers/:offerId/timeline", loadUserContext, requireApprovedAccess, async (req, res) => {
   try {
-    const offerId = Number(req.params.offerId);
+    const offerId = parsePositiveInt(req.params.offerId);
+    if (!offerId) {
+      return res.status(400).json({ error: "ID de oferta inválido." });
+    }
     const { rows: offerRows } = await pool.query("SELECT * FROM public.item_offers WHERE id = $1", [
       offerId,
     ]);
@@ -1930,7 +2141,7 @@ app.get("/api/offers/:offerId/timeline", loadUserContext, requireApprovedAccess,
 
     const offer = offerRows[0];
     const allowed =
-      req.currentUser.role_type === "ADMIN" ||
+      isAdminUser(req.currentUser) ||
       req.currentUser.id === offer.buyer_user_id ||
       req.currentUser.id === offer.seller_user_id;
 
@@ -1961,7 +2172,7 @@ app.post("/api/subscriptions/create", async (req, res) => {
       countryCode = "GT",
       planCode = "SELLER_BASIC",
       legalConsent = null,
-    } = req.body;
+    } = req.body || {};
 
     if (!email || !fullName) {
       return res.status(400).json({ error: "email y fullName son obligatorios." });
@@ -1989,7 +2200,10 @@ app.post("/api/subscriptions/create", async (req, res) => {
     const user = userResult.rows[0];
 
     const accessToken = await getPayPalAccessToken();
-    const frontendUrl = process.env.FRONTEND_URL || "https://subastalatam.onrender.com";
+    const frontendUrl =
+      allowedOrigins[0] && allowedOrigins[0] !== "*"
+        ? allowedOrigins[0]
+        : "https://subastalatam.onrender.com";
 
     const ppRes = await fetch(`${PAYPAL_API_BASE}/v1/billing/subscriptions`, {
       method: "POST",
@@ -2059,7 +2273,7 @@ app.get("/api/me/can-auction", async (req, res) => {
        FROM users u
        JOIN subscriptions s ON s.user_id = u.id
        JOIN subscription_plans p ON p.code = s.plan_code
-       WHERE u.email = $1
+       WHERE LOWER(u.email) = $1
        ORDER BY s.updated_at DESC
        LIMIT 1`,
       [email]
@@ -2094,6 +2308,11 @@ app.get("/api/me/can-auction", async (req, res) => {
 
 app.post("/api/webhooks/paypal", async (req, res) => {
   try {
+    const verified = await verifyPayPalWebhookSignature(req);
+    if (!verified) {
+      return res.status(401).json({ error: "Firma de webhook PayPal inválida." });
+    }
+
     const event = req.body;
     const eventType = event?.event_type || "";
     const resource = event?.resource || {};
