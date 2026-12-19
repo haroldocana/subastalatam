@@ -30,6 +30,11 @@ import {
   formatCountryMoney,
   getCategoryImage,
 } from "./data/catalogData";
+import {
+  SUBSCRIPTION_PLANS,
+  buildTransactionClauses,
+} from "./data/legalClausesByCountry";
+import LegalTermsGate from "./components/LegalTermsGate";
 import RentalAndRealEstate from "./components/RentalAndRealEstate";
 import CarrierRegistration from "./components/CarrierRegistration";
 import SupportAndLogs from "./components/SupportAndLogs";
@@ -45,20 +50,28 @@ const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
 
 const SELLER_PLANS = [
   {
-    code: "SELLER_BASIC",
-    name: "Subastador Básico",
-    priceUsd: 15,
+    code: SUBSCRIPTION_PLANS.SELLER_BASIC.id,
+    name: SUBSCRIPTION_PLANS.SELLER_BASIC.label,
+    priceUsd: SUBSCRIPTION_PLANS.SELLER_BASIC.monthlyFeeUsd,
+    commissionRatePercent: SUBSCRIPTION_PLANS.SELLER_BASIC.commissionRatePercent,
+    commissionDiscountPercent:
+      SUBSCRIPTION_PLANS.SELLER_BASIC.commissionDiscountPercent,
     maxActiveAuctions: 10,
     allowsLive: false,
-    description: "Hasta 10 subastas activas y cobros con PayPal.",
+    description:
+      "Hasta 10 subastas activas, comisión reducida y cobros con PayPal.",
   },
   {
-    code: "SELLER_LIVE_PRO",
-    name: "Subastador Live Pro",
-    priceUsd: 39,
+    code: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.id,
+    name: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.label,
+    priceUsd: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.monthlyFeeUsd,
+    commissionRatePercent: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.commissionRatePercent,
+    commissionDiscountPercent:
+      SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.commissionDiscountPercent,
     maxActiveAuctions: 50,
     allowsLive: true,
-    description: "Hasta 50 subastas activas, transmisión en SubastaLatam Live y soporte.",
+    description:
+      "Hasta 50 subastas activas, transmisión en SubastaLatam Live, menor comisión y soporte.",
   },
 ];
 
@@ -76,6 +89,44 @@ function normalizeUserObject(user, fallback = {}) {
     ...merged,
     name: String(displayName).trim(),
   };
+}
+
+function resolveFeeCategoryId(category = "", mode = "", status = "") {
+  const cat = String(category || "").toLowerCase();
+  const m = String(mode || "").toLowerCase();
+  const s = String(status || "").toUpperCase();
+
+  if (/veh[ií]culo|auto|moto/.test(cat)) return "VEHICLE";
+  if (/casa|inmueble|propiedad|bienes ra[ií]ces|terreno/.test(cat)) {
+    return "REAL_ESTATE";
+  }
+  if (s === "LIVE" || m.includes("live") || m.includes("subasta")) {
+    return "LIVE_AUCTION";
+  }
+  return "CATALOG_ITEM";
+}
+
+function resolveOperationType(item) {
+  if (!item) return "AUCTION_PURCHASE";
+  const catId = resolveFeeCategoryId(item.category, item.mode, item.status);
+  if (
+    Number(item.depositUsd || 0) > 0 ||
+    String(item.mode || "").toLowerCase().includes("alquiler") ||
+    catId === "REAL_ESTATE"
+  ) {
+    return "DEPOSIT_RESERVATION";
+  }
+  return "AUCTION_PURCHASE";
+}
+
+function mapRoleTypeToLegalRole(roleType) {
+  const r = String(roleType || "BUYER").toUpperCase();
+  if (r === "SELLER_BASIC" || r === "SELLER_LIVE_PRO" || r === "SELLER") {
+    return "SELLER";
+  }
+  if (r === "LOGISTICS_PROVIDER") return "LOGISTICS_PROVIDER";
+  if (r === "ADMIN") return "ADMIN";
+  return "BUYER";
 }
 
 export default function App() {
@@ -153,6 +204,9 @@ export default function App() {
   // Suscripciones para clientes subastadores
   const [subEmail, setSubEmail] = useState("");
   const [subFullName, setSubFullName] = useState("");
+  const [selectedSubPlanCode, setSelectedSubPlanCode] = useState(
+    SUBSCRIPTION_PLANS.SELLER_BASIC.id
+  );
   const [subStatusMessage, setSubStatusMessage] = useState("");
   const [isSubscribing, setIsSubscribing] = useState(false);
   const [subscriptionAccess, setSubscriptionAccess] = useState({
@@ -176,9 +230,14 @@ export default function App() {
   const [publishError, setPublishError] = useState("");
   const [publishSuccess, setPublishSuccess] = useState("");
 
-  // Checkout PayPal y políticas
+  // Checkout PayPal y compuertas legales
   const [checkoutAmountUsd, setCheckoutAmountUsd] = useState(null);
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
+  const [acceptedPublishLegal, setAcceptedPublishLegal] = useState(false);
+  const [acceptedSubLegal, setAcceptedSubLegal] = useState(false);
+  const [acceptedRegLegal, setAcceptedRegLegal] = useState(false);
+  const [acceptedOfferLegal, setAcceptedOfferLegal] = useState(false);
+  const [lastLegalConsent, setLastLegalConsent] = useState(null);
   const [checkoutError, setCheckoutError] = useState("");
   const [paymentSuccess, setPaymentSuccess] = useState(false);
 
@@ -204,7 +263,8 @@ export default function App() {
       countryCode: "GT",
       type: "SISTEMA",
       actor: DEFAULT_ADMIN_EMAIL,
-      detail: "Plataforma inicializada con cobertura regional, control antifraude y PayPal.",
+      detail:
+        "Plataforma inicializada con cobertura regional, control antifraude y PayPal.",
     },
     {
       id: "log-2",
@@ -236,6 +296,48 @@ export default function App() {
       detail,
     };
     setLogs((prev) => [entry, ...prev]);
+  }
+
+  async function handleRecordLegalConsent(consentPayload) {
+    const enriched = {
+      ...consentPayload,
+      email:
+        currentUser?.email ||
+        regEmail.trim().toLowerCase() ||
+        subEmail.trim().toLowerCase() ||
+        DEFAULT_ADMIN_EMAIL,
+    };
+    setLastLegalConsent(enriched);
+
+    addLog({
+      type: "CONSENTIMIENTO_LEGAL",
+      countryCode: enriched.countryCode || country.code,
+      actor: enriched.email,
+      detail: `Cláusulas ${enriched.clauseVersion} aceptadas (${enriched.role} · ${enriched.operationType} · plan ${enriched.planId} · categoría ${enriched.categoryId}).`,
+    });
+
+    if (!API_URL) return enriched;
+
+    try {
+      const res = await fetch(`${API_URL}/api/legal/consents`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify(enriched),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const withHash = {
+          ...enriched,
+          consentHash: data.consentHash || null,
+          consentId: data.consent?.id || null,
+        };
+        setLastLegalConsent(withHash);
+        return withHash;
+      }
+    } catch {
+      // Mantiene registro local en bitácora si el endpoint aún no existe en backend
+    }
+    return enriched;
   }
 
   // Cola offline de pruebas de video (drenado automático al volver internet)
@@ -506,6 +608,22 @@ export default function App() {
     const emailToUse = (subEmail || currentUser?.email || "").trim().toLowerCase();
     const nameToUse = (subFullName || getUserDisplayName(currentUser) || "").trim();
 
+    if (selectedSubPlanCode !== planCode) {
+      setSelectedSubPlanCode(planCode);
+      setAcceptedSubLegal(false);
+      setSubStatusMessage(
+        "Plan seleccionado en las cláusulas legales. Revisa y acepta los términos del plan antes de continuar a PayPal."
+      );
+      return;
+    }
+
+    if (!acceptedSubLegal) {
+      setSubStatusMessage(
+        "Debes aceptar las cláusulas legales, comisiones e impuestos del plan antes de suscribirte con PayPal."
+      );
+      return;
+    }
+
     if (!emailToUse || !emailToUse.includes("@") || !nameToUse) {
       setSubStatusMessage(
         "Ingresa tu nombre completo y correo electrónico antes de suscribirte con PayPal."
@@ -531,6 +649,7 @@ export default function App() {
           fullName: nameToUse,
           countryCode: country.code,
           planCode,
+          legalConsent: lastLegalConsent,
         }),
       });
 
@@ -713,6 +832,12 @@ export default function App() {
       );
       return;
     }
+    if (!acceptedRegLegal) {
+      setAuthMessage(
+        "Debes aceptar las cláusulas legales y condiciones antifraude de tu país antes de enviar tu registro."
+      );
+      return;
+    }
 
     const cleanEmail = regEmail.trim().toLowerCase();
     const registered = normalizeUserObject({
@@ -746,6 +871,7 @@ export default function App() {
             taxOrNationalId: regTaxId.trim(),
             phoneNumber: regPhone.trim(),
             addressLine: registered.address,
+            legalConsent: lastLegalConsent,
           }),
         });
         const data = await res.json();
@@ -788,6 +914,7 @@ export default function App() {
 
     setRegTaxId("");
     setRegPhone("");
+    setAcceptedRegLegal(false);
     refreshSubscriptionAccess(cleanEmail);
   }
 
@@ -862,6 +989,13 @@ export default function App() {
       return;
     }
 
+    if (!acceptedOfferLegal) {
+      setOfferFeedback(
+        "Debes aceptar las cláusulas legales, comisiones e impuestos antes de enviar tu oferta."
+      );
+      return;
+    }
+
     if (!API_URL) {
       setOfferFeedback(
         "Configura VITE_API_URL para guardar la oferta en Supabase y notificar al vendedor."
@@ -894,6 +1028,7 @@ export default function App() {
       );
       setOfferAmountInput("");
       setOfferMsgInput("");
+      setAcceptedOfferLegal(false);
       await loadMyOffers();
       if (data.offer?.id) {
         await handleOpenOfferTimeline(data.offer.id);
@@ -1006,6 +1141,12 @@ export default function App() {
       );
       return;
     }
+    if (!acceptedPublishLegal) {
+      setPublishError(
+        "Debes aceptar las cláusulas legales de vendedor, comisiones, impuestos y retención hasta entrega antes de publicar."
+      );
+      return;
+    }
 
     const needsAuctionSubscription =
       newMode.includes("Subasta") || newMode.includes("Live");
@@ -1072,6 +1213,7 @@ export default function App() {
     setNewMinOfferLocal("");
     setNewShippingLocal("0");
     setNewPaypalAccount("");
+    setAcceptedPublishLegal(false);
     setAiDraftResult(null);
   }
 
@@ -1092,7 +1234,7 @@ export default function App() {
     setCheckoutError("");
     if (!acceptedPolicies) {
       setCheckoutError(
-        "Debes aceptar las políticas de compra, subasta, envío y protección de SubastaLatam antes de pagar con PayPal."
+        "Debes aceptar las cláusulas legales, comisiones, impuestos y políticas de SubastaLatam antes de pagar con PayPal."
       );
       return;
     }
@@ -1150,6 +1292,57 @@ export default function App() {
   const computedTotalUsd =
     checkoutAmountUsd !== null ? checkoutAmountUsd : subtotalUsd + shippingUsd;
 
+  const checkoutCategoryId = resolveFeeCategoryId(
+    selectedItem.category,
+    selectedItem.mode,
+    selectedItem.status
+  );
+  const checkoutOperationType = resolveOperationType(selectedItem);
+  const activePlanId = subscriptionAccess.planCode || "CATALOG_FREE";
+
+  const checkoutLegalPreview = useMemo(
+    () =>
+      buildTransactionClauses({
+        countryCode: country.code,
+        role: "BUYER",
+        operationType: checkoutOperationType,
+        planId: activePlanId,
+        categoryId: checkoutCategoryId,
+        grossAmountUsd: subtotalUsd,
+        shippingUsd,
+      }),
+    [
+      country.code,
+      checkoutOperationType,
+      activePlanId,
+      checkoutCategoryId,
+      subtotalUsd,
+      shippingUsd,
+    ]
+  );
+
+  const selectedSubPlan =
+    SELLER_PLANS.find((p) => p.code === selectedSubPlanCode) || SELLER_PLANS[0];
+
+  const publishGrossUsd =
+    Number.isFinite(parseFloat(newPriceLocal)) && parseFloat(newPriceLocal) > 0
+      ? parseFloat(newPriceLocal) / country.rate
+      : 0;
+  const publishShippingUsd =
+    Number.isFinite(parseFloat(newShippingLocal)) && parseFloat(newShippingLocal) > 0
+      ? parseFloat(newShippingLocal) / country.rate
+      : 0;
+  const publishCategoryId = resolveFeeCategoryId(newCategory, newMode);
+  const publishOperationType =
+    newMode === "Alquiler" || publishCategoryId === "REAL_ESTATE"
+      ? "DEPOSIT_RESERVATION"
+      : "AUCTION_PURCHASE";
+
+  const offerGrossUsd =
+    Number.isFinite(parseFloat(offerAmountInput)) && parseFloat(offerAmountInput) > 0
+      ? parseFloat(offerAmountInput) / country.rate
+      : currentBidUsd;
+
   const navItems = [
     { id: "marketplace", label: "Marketplace", icon: null },
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
@@ -1191,6 +1384,11 @@ export default function App() {
                   setCountryCode(e.target.value);
                   setCheckoutAmountUsd(null);
                   setPaymentSuccess(false);
+                  setAcceptedPolicies(false);
+                  setAcceptedPublishLegal(false);
+                  setAcceptedSubLegal(false);
+                  setAcceptedRegLegal(false);
+                  setAcceptedOfferLegal(false);
                 }}
                 aria-label="Seleccionar país de Latinoamérica, Centroamérica, México o el Caribe"
                 className="sl-country-select"
@@ -1337,7 +1535,14 @@ export default function App() {
                   </div>
                 </div>
 
-                <div>
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                  }}
+                >
                   <button
                     type="button"
                     onClick={() => refreshSubscriptionAccess(subEmail)}
@@ -1345,43 +1550,92 @@ export default function App() {
                   >
                     Verificar estado de suscripción
                   </button>
+                  <select
+                    value={selectedSubPlanCode}
+                    onChange={(e) => {
+                      setSelectedSubPlanCode(e.target.value);
+                      setAcceptedSubLegal(false);
+                    }}
+                    aria-label="Plan seleccionado para revisar cláusulas"
+                    className="sl-select"
+                    style={{ maxWidth: 260 }}
+                  >
+                    {SELLER_PLANS.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        Cláusulas del plan: {p.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
+              <LegalTermsGate
+                countryCode={country.code}
+                role="SELLER"
+                operationType="SUBSCRIPTION_ACTIVATION"
+                planId={selectedSubPlan.code}
+                categoryId="LIVE_AUCTION"
+                grossAmountUsd={selectedSubPlan.priceUsd}
+                shippingUsd={0}
+                accessState={currentUser ? accessState : null}
+                accepted={acceptedSubLegal}
+                onAcceptedChange={setAcceptedSubLegal}
+                onConsentRecorded={handleRecordLegalConsent}
+              />
+
               <div className="sl-grid-2" style={{ gap: 20 }}>
-                {SELLER_PLANS.map((plan) => (
-                  <article key={plan.code} className="sl-card">
-                    <div className="sl-card-body">
-                      <p className="sl-card-cat">{plan.code}</p>
-                      <h2 className="sl-card-title" style={{ fontSize: 18 }}>
-                        {plan.name}
-                      </h2>
-                      <p className="sl-card-desc">{plan.description}</p>
-                      <p className="sl-card-meta">
-                        Máximo subastas activas: <strong>{plan.maxActiveAuctions}</strong> ·
-                        Live: <strong>{plan.allowsLive ? "Incluido" : "No incluido"}</strong>
-                      </p>
-                    </div>
-                    <div className="sl-card-foot">
-                      <p className="sl-price-label">Tarifa mensual en {country.currency}</p>
-                      <p className="sl-price">
-                        {formatCountryMoney(plan.priceUsd, country)}
-                      </p>
-                      <button
-                        type="button"
-                        disabled={isSubscribing}
-                        onClick={() => handleStartSellerSubscription(plan.code)}
-                        className="sl-btn sl-btn-primary"
-                        style={{ width: "100%" }}
-                      >
-                        <Wallet size={14} />
-                        {isSubscribing
-                          ? "Redirigiendo a PayPal..."
-                          : `Suscribirse con PayPal (${plan.name})`}
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                {SELLER_PLANS.map((plan) => {
+                  const isSelected = selectedSubPlanCode === plan.code;
+                  return (
+                    <article
+                      key={plan.code}
+                      className="sl-card"
+                      style={
+                        isSelected
+                          ? {
+                              borderColor: "var(--brand)",
+                              boxShadow: "0 0 0 2px rgba(37,99,235,0.12)",
+                            }
+                          : undefined
+                      }
+                    >
+                      <div className="sl-card-body">
+                        <p className="sl-card-cat">{plan.code}</p>
+                        <h2 className="sl-card-title" style={{ fontSize: 18 }}>
+                          {plan.name}
+                        </h2>
+                        <p className="sl-card-desc">{plan.description}</p>
+                        <p className="sl-card-meta">
+                          Máximo subastas activas:{" "}
+                          <strong>{plan.maxActiveAuctions}</strong> · Live:{" "}
+                          <strong>{plan.allowsLive ? "Incluido" : "No incluido"}</strong> ·
+                          Comisión base: <strong>{plan.commissionRatePercent}%</strong> (-
+                          {plan.commissionDiscountPercent}% desc.)
+                        </p>
+                      </div>
+                      <div className="sl-card-foot">
+                        <p className="sl-price-label">Tarifa mensual en {country.currency}</p>
+                        <p className="sl-price">
+                          {formatCountryMoney(plan.priceUsd, country)}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={isSubscribing}
+                          onClick={() => handleStartSellerSubscription(plan.code)}
+                          className="sl-btn sl-btn-primary"
+                          style={{ width: "100%" }}
+                        >
+                          <Wallet size={14} />
+                          {isSubscribing
+                            ? "Redirigiendo a PayPal..."
+                            : isSelected
+                            ? `Suscribirse con PayPal (${plan.name})`
+                            : `Seleccionar ${plan.name} y revisar cláusulas`}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1620,6 +1874,7 @@ export default function App() {
                               onClick={() => {
                                 setSelectedItemId(item.id);
                                 setOfferFeedback("");
+                                setAcceptedOfferLegal(false);
                                 setView("item");
                               }}
                               className="sl-btn sl-btn-dark"
@@ -1762,6 +2017,20 @@ export default function App() {
                   </div>
                 </div>
               </div>
+
+              <LegalTermsGate
+                countryCode={country.code}
+                role="BUYER"
+                operationType={checkoutOperationType}
+                planId={activePlanId}
+                categoryId={checkoutCategoryId}
+                grossAmountUsd={offerGrossUsd}
+                shippingUsd={shippingUsd}
+                accessState={accessState}
+                accepted={acceptedOfferLegal}
+                onAcceptedChange={setAcceptedOfferLegal}
+                onConsentRecorded={handleRecordLegalConsent}
+              />
             </div>
           )}
 
@@ -2266,6 +2535,20 @@ export default function App() {
                   </div>
                 </div>
 
+                <LegalTermsGate
+                  countryCode={country.code}
+                  role="SELLER"
+                  operationType={publishOperationType}
+                  planId={activePlanId}
+                  categoryId={publishCategoryId}
+                  grossAmountUsd={publishGrossUsd}
+                  shippingUsd={publishShippingUsd}
+                  accessState={accessState}
+                  accepted={acceptedPublishLegal}
+                  onAcceptedChange={setAcceptedPublishLegal}
+                  onConsentRecorded={handleRecordLegalConsent}
+                />
+
                 <button type="submit" className="sl-btn sl-btn-accent">
                   Validar y publicar en {country.name}
                 </button>
@@ -2392,7 +2675,10 @@ export default function App() {
                   </h2>
                   <select
                     value={regRoleType}
-                    onChange={(e) => setRegRoleType(e.target.value)}
+                    onChange={(e) => {
+                      setRegRoleType(e.target.value);
+                      setAcceptedRegLegal(false);
+                    }}
                     className="sl-select"
                   >
                     <option value="BUYER">
@@ -2450,6 +2736,26 @@ export default function App() {
                     placeholder={`Dirección física verificable en ${country.name}`}
                     className="sl-input"
                   />
+
+                  <LegalTermsGate
+                    countryCode={country.code}
+                    role={mapRoleTypeToLegalRole(regRoleType)}
+                    operationType="ACCOUNT_ONBOARDING"
+                    planId={
+                      regRoleType === "SELLER_BASIC" ||
+                      regRoleType === "SELLER_LIVE_PRO"
+                        ? regRoleType
+                        : "CATALOG_FREE"
+                    }
+                    categoryId="LIVE_AUCTION"
+                    grossAmountUsd={0}
+                    shippingUsd={0}
+                    accessState={currentUser ? accessState : null}
+                    accepted={acceptedRegLegal}
+                    onAcceptedChange={setAcceptedRegLegal}
+                    onConsentRecorded={handleRecordLegalConsent}
+                  />
+
                   <button type="submit" className="sl-btn sl-btn-primary">
                     Enviar registro a validación antifraude
                   </button>
@@ -2841,7 +3147,7 @@ export default function App() {
                       }}
                     >
                       <ShieldCheck size={16} color="#059669" />
-                      Políticas de SubastaLatam
+                      Políticas generales de SubastaLatam
                     </strong>
                     {PLATFORM_POLICIES.map((pol) => (
                       <div
@@ -2860,26 +3166,21 @@ export default function App() {
                         </p>
                       </div>
                     ))}
-                    <label
-                      style={{
-                        display: "flex",
-                        gap: 8,
-                        alignItems: "flex-start",
-                        fontSize: 12,
-                        marginTop: 4,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={acceptedPolicies}
-                        onChange={(e) => setAcceptedPolicies(e.target.checked)}
-                      />
-                      <span>
-                        Acepto la Garantía de Compra, las reglas de subasta/alquiler y las
-                        políticas de envío y devolución.
-                      </span>
-                    </label>
                   </div>
+
+                  <LegalTermsGate
+                    countryCode={country.code}
+                    role="BUYER"
+                    operationType={checkoutOperationType}
+                    planId={activePlanId}
+                    categoryId={checkoutCategoryId}
+                    grossAmountUsd={subtotalUsd}
+                    shippingUsd={shippingUsd}
+                    accessState={accessState}
+                    accepted={acceptedPolicies}
+                    onAcceptedChange={setAcceptedPolicies}
+                    onConsentRecorded={handleRecordLegalConsent}
+                  />
                 </div>
 
                 <div
@@ -2914,6 +3215,45 @@ export default function App() {
                     style={{
                       display: "flex",
                       justifyContent: "space-between",
+                      fontSize: 12,
+                      color: "var(--muted)",
+                    }}
+                  >
+                    <span>
+                      Comisión referencial (
+                      {checkoutLegalPreview.financialBreakdownUsd.platformCommissionPercent}
+                      %)
+                    </span>
+                    <span>
+                      {formatCountryMoney(
+                        checkoutLegalPreview.financialBreakdownUsd.platformCommissionUsd,
+                        country
+                      )}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 12,
+                      color: "var(--muted)",
+                    }}
+                  >
+                    <span>
+                      {checkoutLegalPreview.financialBreakdownUsd.taxLabel} estimado (
+                      {checkoutLegalPreview.financialBreakdownUsd.taxRatePercent}%)
+                    </span>
+                    <span>
+                      {formatCountryMoney(
+                        checkoutLegalPreview.financialBreakdownUsd.estimatedTaxUsd,
+                        country
+                      )}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
                       fontSize: 15,
                       fontWeight: 900,
                       borderTop: "1px solid var(--line)",
@@ -2925,6 +3265,16 @@ export default function App() {
                       {formatCountryMoney(computedTotalUsd, country)}
                     </span>
                   </div>
+
+                  {lastLegalConsent?.consentHash && acceptedPolicies && (
+                    <div
+                      className="sl-card-meta"
+                      style={{ fontSize: 11, wordBreak: "break-all" }}
+                    >
+                      Consentimiento registrado SHA-256:{" "}
+                      <code>{lastLegalConsent.consentHash.slice(0, 20)}...</code>
+                    </div>
+                  )}
 
                   {checkoutError && (
                     <div
