@@ -21,6 +21,9 @@ import {
   Lock,
   PackageCheck,
   BarChart3,
+  LogIn,
+  LogOut,
+  KeyRound,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -46,9 +49,31 @@ import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import { flushProofQueue, listPendingProofs } from "./utils/proofQueue";
+import {
+  getAuthToken,
+  setAuthToken,
+  clearAuthToken,
+  onAuthExpired,
+  installAuthFetchInterceptor,
+  buildAuthHeaders as buildJwtHeaders,
+} from "./utils/authSession";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
+
+// Instala el interceptor JWT una sola vez para toda la app y subcomponentes
+installAuthFetchInterceptor(API_URL);
+
+const INITIAL_ACCESS_STATE = {
+  can_enter_platform: false,
+  can_interact: false,
+  can_buy: false,
+  can_sell: false,
+  can_broadcast_live: false,
+  can_transport: false,
+  account_status: "PENDING_REGISTRATION",
+  security_hold: false,
+};
 
 const SELLER_PLANS = [
   {
@@ -90,6 +115,25 @@ function normalizeUserObject(user, fallback = {}) {
   return {
     ...merged,
     name: String(displayName).trim(),
+  };
+}
+
+function extractAccessFromUser(user) {
+  if (!user) return { ...INITIAL_ACCESS_STATE };
+  const isAdmin =
+    String(user.role_type || "").toUpperCase() === "ADMIN" ||
+    String(user.email || "").toLowerCase() === DEFAULT_ADMIN_EMAIL;
+  return {
+    can_enter_platform: isAdmin || Boolean(user.can_enter_platform),
+    can_interact: isAdmin || Boolean(user.can_interact),
+    can_buy: isAdmin || Boolean(user.can_buy),
+    can_sell: isAdmin || Boolean(user.can_sell),
+    can_broadcast_live: isAdmin || Boolean(user.can_broadcast_live),
+    can_transport: isAdmin || Boolean(user.can_transport),
+    account_status: isAdmin
+      ? "APPROVED"
+      : user.account_status || "PENDING_ADMIN_REVIEW",
+    security_hold: isAdmin ? false : Boolean(user.security_hold),
   };
 }
 
@@ -188,28 +232,35 @@ export default function App() {
   const [aiOfferResult, setAiOfferResult] = useState(null);
   const [aiFraudByApp, setAiFraudByApp] = useState({});
 
-  // Registro antifraude por país, SSO y compuertas de acceso
+  // Autenticación real (JWT), registro antifraude y compuertas de acceso
   const [currentUser, setCurrentUser] = useState(null);
-  const [accessState, setAccessState] = useState({
-    can_enter_platform: false,
-    can_interact: false,
-    can_buy: false,
-    can_sell: false,
-    can_broadcast_live: false,
-    can_transport: false,
-    account_status: "PENDING_REGISTRATION",
-    security_hold: false,
-  });
+  const [isAdminSession, setIsAdminSession] = useState(false);
+  const [accessState, setAccessState] = useState(INITIAL_ACCESS_STATE);
+
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
   const [regName, setRegName] = useState("");
   const [regEmail, setRegEmail] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regPasswordConfirm, setRegPasswordConfirm] = useState("");
   const [regRoleType, setRegRoleType] = useState("BUYER");
   const [regTaxId, setRegTaxId] = useState("");
   const [regPhone, setRegPhone] = useState("");
   const [regPaypal, setRegPaypal] = useState("");
   const [regAddress, setRegAddress] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
+
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("");
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState("");
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+
   const [paymentRefInput, setPaymentRefInput] = useState("");
   const [paymentProviderInput, setPaymentProviderInput] = useState("PAYPAL");
   const [authMessage, setAuthMessage] = useState("");
+  const [authError, setAuthError] = useState("");
 
   // Admin: solicitudes de incorporación antifraude
   const [applications, setApplications] = useState([]);
@@ -280,7 +331,7 @@ export default function App() {
       type: "SISTEMA",
       actor: DEFAULT_ADMIN_EMAIL,
       detail:
-        "Plataforma inicializada con cobertura regional, control antifraude, custodia hasta entrega y PayPal.",
+        "Plataforma inicializada con cobertura regional, autenticación JWT, control antifraude, custodia hasta entrega y PayPal.",
     },
     {
       id: "log-2",
@@ -296,10 +347,10 @@ export default function App() {
   const activeActorEmail = currentUser?.email || subEmail || DEFAULT_ADMIN_EMAIL;
 
   function buildAuthHeaders() {
-    const headers = { "Content-Type": "application/json" };
-    if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
-    if (currentUser?.email) headers["x-user-email"] = currentUser.email;
-    return headers;
+    const extra = { "Content-Type": "application/json" };
+    if (currentUser?.id) extra["x-user-id"] = String(currentUser.id);
+    if (currentUser?.email) extra["x-user-email"] = currentUser.email;
+    return buildJwtHeaders(extra);
   }
 
   function addLog({ type, countryCode: logCountry = country.code, actor, detail }) {
@@ -312,6 +363,66 @@ export default function App() {
       detail,
     };
     setLogs((prev) => [entry, ...prev]);
+  }
+
+  function applyAuthenticatedSession(user, isAdminFlag = false) {
+    const normalized = normalizeUserObject(user);
+    const derivedAdmin =
+      Boolean(isAdminFlag) ||
+      String(normalized?.role_type || "").toUpperCase() === "ADMIN" ||
+      String(normalized?.email || "").toLowerCase() === DEFAULT_ADMIN_EMAIL;
+
+    setCurrentUser(normalized);
+    setIsAdminSession(derivedAdmin);
+    setAccessState(extractAccessFromUser(normalized));
+
+    if (normalized?.email) {
+      setSubEmail(normalized.email);
+      setSubFullName(getUserDisplayName(normalized));
+      localStorage.setItem("subastalatam_sub_email", normalized.email);
+    }
+  }
+
+  function handleLogout(noticeText = "Sesión cerrada correctamente.") {
+    clearAuthToken();
+    setCurrentUser(null);
+    setIsAdminSession(false);
+    setAccessState(INITIAL_ACCESS_STATE);
+    setOffersList([]);
+    setActiveOfferTimeline(null);
+    setApplications([]);
+    setAuthError("");
+    setAuthMessage(noticeText);
+    addLog({
+      type: "LOGOUT",
+      actor: activeActorEmail,
+      detail: "Cierre de sesión seguro (JWT eliminado del navegador).",
+    });
+  }
+
+  async function restoreSessionFromToken() {
+    const token = getAuthToken();
+    if (!API_URL || !token) return null;
+
+    try {
+      const res = await fetch(`${API_URL}/api/auth/me`, {
+        headers: buildJwtHeaders(),
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          clearAuthToken();
+        }
+        return null;
+      }
+      const data = await res.json();
+      if (data.authenticated && data.user) {
+        applyAuthenticatedSession(data.user, data.isAdmin);
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   async function handleRecordLegalConsent(consentPayload) {
@@ -356,12 +467,29 @@ export default function App() {
     return enriched;
   }
 
+  // Escucha expiración de JWT global desde authSession.js
+  useEffect(() => {
+    return onAuthExpired((ev) => {
+      setCurrentUser(null);
+      setIsAdminSession(false);
+      setAccessState(INITIAL_ACCESS_STATE);
+      setAuthMessage("");
+      setAuthError(ev?.detail?.message || "Tu sesión expiró. Inicia sesión nuevamente.");
+      setView("auth");
+    });
+  }, []);
+
   // Cola offline de pruebas de video (drenado automático al volver internet)
   useEffect(() => {
     let active = true;
-    const headers = {};
-    if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
-    if (currentUser?.email) headers["x-user-email"] = currentUser.email;
+    const headers = buildJwtHeaders(
+      currentUser?.id || currentUser?.email
+        ? {
+            ...(currentUser?.id ? { "x-user-id": String(currentUser.id) } : {}),
+            ...(currentUser?.email ? { "x-user-email": currentUser.email } : {}),
+          }
+        : {}
+    );
 
     async function syncQueue() {
       const pending = await listPendingProofs().catch(() => []);
@@ -468,28 +596,17 @@ export default function App() {
     setAiFraudByApp((prev) => ({ ...prev, [app.id]: res }));
   }
 
-  async function refreshUserAccess(targetEmail) {
-    const cleanEmail = (targetEmail || currentUser?.email || "").trim().toLowerCase();
-    if (!API_URL || !cleanEmail) return null;
+  async function refreshUserAccess() {
+    if (!API_URL || !getAuthToken()) return null;
 
     try {
-      const res = await fetch(
-        `${API_URL}/api/me/access?email=${encodeURIComponent(cleanEmail)}`
-      );
+      const res = await fetch(`${API_URL}/api/me/access`, {
+        headers: buildJwtHeaders(),
+      });
       if (!res.ok) return null;
       const data = await res.json();
       if (data.authenticated && data.user) {
-        setCurrentUser((prev) => normalizeUserObject(data.user, prev));
-        setAccessState({
-          can_enter_platform: Boolean(data.user.can_enter_platform),
-          can_interact: Boolean(data.user.can_interact),
-          can_buy: Boolean(data.user.can_buy),
-          can_sell: Boolean(data.user.can_sell),
-          can_broadcast_live: Boolean(data.user.can_broadcast_live),
-          can_transport: Boolean(data.user.can_transport),
-          account_status: data.user.account_status || "PENDING_ADMIN_REVIEW",
-          security_hold: Boolean(data.user.security_hold),
-        });
+        applyAuthenticatedSession(data.user, data.isAdmin);
       }
       return data;
     } catch {
@@ -505,7 +622,8 @@ export default function App() {
 
     try {
       const res = await fetch(
-        `${API_URL}/api/me/can-auction?email=${encodeURIComponent(cleanEmail)}`
+        `${API_URL}/api/me/can-auction?email=${encodeURIComponent(cleanEmail)}`,
+        { headers: buildJwtHeaders() }
       );
       if (!res.ok) return null;
       const data = await res.json();
@@ -521,44 +639,28 @@ export default function App() {
     }
   }
 
-  async function loadAdminApplications(actorEmailOverride) {
-    const emailToUse = (actorEmailOverride || currentUser?.email || DEFAULT_ADMIN_EMAIL)
-      .trim()
-      .toLowerCase();
-    if (!API_URL) return;
+  async function loadAdminApplications() {
+    if (!API_URL || !getAuthToken()) return;
 
     try {
-      const res = await fetch(
-        `${API_URL}/api/admin/onboarding?email=${encodeURIComponent(emailToUse)}`,
-        {
-          headers: {
-            "x-user-email": emailToUse,
-            ...(currentUser?.id ? { "x-user-id": String(currentUser.id) } : {}),
-          },
-        }
-      );
+      const res = await fetch(`${API_URL}/api/admin/onboarding`, {
+        headers: buildJwtHeaders(),
+      });
       if (!res.ok) return;
       const data = await res.json();
       setApplications(data.applications || []);
     } catch {
-      // Ignorar si aún no hay sesión de admin en API
+      // Ignorar si no hay sesión admin
     }
   }
 
-  async function loadMyOffers(actorEmailOverride) {
-    const emailToUse = (actorEmailOverride || currentUser?.email || "").trim().toLowerCase();
-    if (!API_URL || !emailToUse) return;
+  async function loadMyOffers() {
+    if (!API_URL || !getAuthToken()) return;
 
     try {
-      const res = await fetch(
-        `${API_URL}/api/offers?email=${encodeURIComponent(emailToUse)}`,
-        {
-          headers: {
-            "x-user-email": emailToUse,
-            ...(currentUser?.id ? { "x-user-id": String(currentUser.id) } : {}),
-          },
-        }
-      );
+      const res = await fetch(`${API_URL}/api/offers`, {
+        headers: buildJwtHeaders(),
+      });
       if (!res.ok) return;
       const data = await res.json();
       setOffersList(data.offers || []);
@@ -575,49 +677,49 @@ export default function App() {
       setSubEmail(savedEmail);
     }
 
-    if (subParam === "success") {
-      setSubStatusMessage(
-        "Regresaste de PayPal. Verificando estado de tu suscripción de subastador..."
-      );
-      setView("subscriptions");
-      if (savedEmail) {
-        refreshSubscriptionAccess(savedEmail).then((data) => {
-          if (data?.canCreateAuction) {
-            setSubStatusMessage(
-              `Suscripción activa (${data.planCode}). Recuerda que el administrador debe validar tu expediente para operar.`
-            );
-          } else {
-            setSubStatusMessage(
-              "Pago aprobado en PayPal. Si aún figura pendiente, espera unos segundos mientras el webhook activa tu plan."
-            );
-          }
-        });
+    restoreSessionFromToken().then((sessionData) => {
+      const resolvedEmail = sessionData?.user?.email || savedEmail;
+      if (subParam === "success") {
+        setSubStatusMessage(
+          "Regresaste de PayPal. Verificando estado de tu suscripción de subastador..."
+        );
+        setView("subscriptions");
+        if (resolvedEmail) {
+          refreshSubscriptionAccess(resolvedEmail).then((data) => {
+            if (data?.canCreateAuction) {
+              setSubStatusMessage(
+                `Suscripción activa (${data.planCode}). Recuerda que el administrador debe validar tu expediente para operar.`
+              );
+            } else {
+              setSubStatusMessage(
+                "Pago aprobado en PayPal. Si aún figura pendiente, espera unos segundos mientras el webhook activa tu plan."
+              );
+            }
+          });
+        }
+      } else if (subParam === "cancel") {
+        setSubStatusMessage("La suscripción en PayPal fue cancelada.");
+        setView("subscriptions");
+      } else if (resolvedEmail) {
+        refreshSubscriptionAccess(resolvedEmail);
       }
-    } else if (subParam === "cancel") {
-      setSubStatusMessage("La suscripción en PayPal fue cancelada.");
-      setView("subscriptions");
-    } else if (savedEmail) {
-      refreshSubscriptionAccess(savedEmail);
-      refreshUserAccess(savedEmail);
-    }
+    });
   }, []);
 
   useEffect(() => {
     if (currentUser?.email) {
-      if (!subEmail) setSubEmail(currentUser.email);
-      if (!subFullName) setSubFullName(getUserDisplayName(currentUser));
       refreshSubscriptionAccess(currentUser.email);
-      loadMyOffers(currentUser.email);
+      loadMyOffers();
     }
   }, [currentUser?.email]);
 
   useEffect(() => {
-    if (view === "admin") {
+    if (view === "admin" && isAdminSession) {
       loadAdminApplications();
-    } else if (view === "offers") {
+    } else if (view === "offers" && currentUser?.id) {
       loadMyOffers();
     }
-  }, [view, currentUser?.email]);
+  }, [view, isAdminSession, currentUser?.id]);
 
   async function handleStartSellerSubscription(planCode) {
     setSubStatusMessage("");
@@ -659,7 +761,7 @@ export default function App() {
       localStorage.setItem("subastalatam_sub_email", emailToUse);
       const res = await fetch(`${API_URL}/api/subscriptions/create`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders(),
         body: JSON.stringify({
           email: emailToUse,
           fullName: nameToUse,
@@ -877,130 +979,220 @@ export default function App() {
     setLiveChatMessages((prev) => [...prev.slice(-79), entry]);
   }
 
-  function handleProviderLogin(providerName) {
-    const email =
-      providerName === "Google Workspace"
-        ? `equipo@${country.code.toLowerCase()}.subastalatam.org`
-        : `operador@${country.code.toLowerCase()}.onmicrosoft.com`;
+  async function handleLoginSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
 
-    const userObj = normalizeUserObject({
-      name: `Usuario ${providerName}`,
-      email,
-      provider: providerName,
-      role: "Comprador y Vendedor",
-      countryCode: country.code,
-      paypalAccount: country.paypalAccount,
-    });
-    setCurrentUser(userObj);
-    setAuthMessage(`Sesión iniciada mediante ${providerName} (${email}).`);
-    addLog({
-      type: "LOGIN_SSO",
-      actor: email,
-      detail: `Autenticación con ${providerName} en ${country.name}.`,
-    });
-    refreshUserAccess(email);
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@") || !loginPassword) {
+      setAuthError("Ingresa tu correo electrónico y contraseña.");
+      return;
+    }
+
+    if (!API_URL) {
+      setAuthError(
+        "Configura VITE_API_URL apuntando a tu backend en Render para iniciar sesión real con JWT."
+      );
+      return;
+    }
+
+    setIsLoggingIn(true);
+    try {
+      const res = await fetch(`${API_URL}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password: loginPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.token) {
+        setAuthError(data.error || "No se pudo iniciar sesión.");
+        return;
+      }
+
+      setAuthToken(data.token);
+      applyAuthenticatedSession(data.user, data.isAdmin);
+      setLoginPassword("");
+      setAuthMessage(
+        `Sesión verificada con JWT para ${getUserDisplayName(data.user)} (${data.user.email}).`
+      );
+      addLog({
+        type: "LOGIN_JWT",
+        actor: data.user.email,
+        detail: `Inicio de sesión seguro en ${country.name}.`,
+      });
+      await loadMyOffers();
+      if (data.isAdmin) {
+        await loadAdminApplications();
+      }
+    } catch (err) {
+      setAuthError(`Error conectando con el servidor: ${err.message}`);
+    } finally {
+      setIsLoggingIn(false);
+    }
   }
 
   async function handleRegisterSubmit(e) {
     e.preventDefault();
+    setAuthError("");
     setAuthMessage("");
+
     if (!regName.trim() || !regEmail.trim() || !regTaxId.trim()) {
-      setAuthMessage(
+      setAuthError(
         "Completa nombre/negocio, correo electrónico y documento/NIT/DPI/RUC para validar tu país."
       );
       return;
     }
+    if (regPassword.length < 8) {
+      setAuthError("La contraseña debe tener al menos 8 caracteres.");
+      return;
+    }
+    if (regPassword !== regPasswordConfirm) {
+      setAuthError("Las contraseñas no coinciden.");
+      return;
+    }
     if (!acceptedRegLegal) {
-      setAuthMessage(
+      setAuthError(
         "Debes aceptar las cláusulas legales y condiciones antifraude de tu país antes de enviar tu registro."
       );
       return;
     }
 
     const cleanEmail = regEmail.trim().toLowerCase();
-    const registered = normalizeUserObject({
-      name: regName.trim(),
-      email: cleanEmail,
-      provider: "Registro SubastaLatam",
-      role: regRoleType,
-      countryCode: country.code,
-      paypalAccount: regPaypal.trim() || country.paypalAccount,
-      address: regAddress.trim() || country.shippingAddress,
-      account_status: "PENDING_ADMIN_REVIEW",
-      can_enter_platform: false,
-      can_buy: false,
-    });
 
-    setCurrentUser(registered);
-    setSubEmail(cleanEmail);
-    setSubFullName(registered.name);
-    localStorage.setItem("subastalatam_sub_email", cleanEmail);
-
-    if (API_URL) {
-      try {
-        const res = await fetch(`${API_URL}/api/onboarding/apply`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: cleanEmail,
-            fullNameOrBusiness: registered.name,
-            roleType: regRoleType,
-            countryCode: country.code,
-            taxOrNationalId: regTaxId.trim(),
-            phoneNumber: regPhone.trim(),
-            addressLine: registered.address,
-            legalConsent: lastLegalConsent,
-          }),
-        });
-        const data = await res.json();
-        if (res.ok && data.user) {
-          setCurrentUser((prev) => normalizeUserObject(data.user, prev));
-          setAccessState({
-            can_enter_platform: Boolean(data.user.can_enter_platform),
-            can_interact: Boolean(data.user.can_interact),
-            can_buy: Boolean(data.user.can_buy),
-            can_sell: Boolean(data.user.can_sell),
-            can_broadcast_live: Boolean(data.user.can_broadcast_live),
-            can_transport: Boolean(data.user.can_transport),
-            account_status: data.user.account_status,
-            security_hold: Boolean(data.user.security_hold),
-          });
-          setAuthMessage(
-            `${data.message} Riesgo antifraude inicial: ${
-              data.application?.fraud_risk_score ?? 0
-            }.`
-          );
-        } else {
-          setAuthMessage(
-            data.error || "No se pudo registrar el expediente en el servidor."
-          );
-        }
-      } catch (err) {
-        setAuthMessage(`Error conectando con el backend: ${err.message}`);
-      }
-    } else {
+    if (!API_URL) {
+      const registered = normalizeUserObject({
+        name: regName.trim(),
+        email: cleanEmail,
+        role: regRoleType,
+        countryCode: country.code,
+        paypalAccount: regPaypal.trim() || country.paypalAccount,
+        address: regAddress.trim() || country.shippingAddress,
+        account_status: "PENDING_ADMIN_REVIEW",
+      });
+      applyAuthenticatedSession(registered, false);
       setAuthMessage(
-        `Solicitud registrada para ${registered.name} en ${country.name}. Pendiente de validación del administrador.`
+        `Vista previa local: solicitud registrada para ${registered.name}. Configura VITE_API_URL para persistencia real con JWT.`
       );
+      setRegPassword("");
+      setRegPasswordConfirm("");
+      return;
     }
 
-    addLog({
-      type: "REGISTRO_USUARIO",
-      actor: cleanEmail,
-      detail: `Registro ${regRoleType} en ${country.name} (ID/NIT: ${regTaxId.trim()}) en revisión administrativa.`,
-    });
+    setIsRegistering(true);
+    try {
+      const res = await fetch(`${API_URL}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password: regPassword,
+          fullNameOrBusiness: regName.trim(),
+          roleType: regRoleType,
+          countryCode: country.code,
+          taxOrNationalId: regTaxId.trim(),
+          phoneNumber: regPhone.trim(),
+          addressLine: regAddress.trim() || country.shippingAddress,
+          legalConsent: lastLegalConsent,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || "No se pudo registrar la cuenta en el servidor.");
+        return;
+      }
 
-    setRegTaxId("");
-    setRegPhone("");
-    setAcceptedRegLegal(false);
-    refreshSubscriptionAccess(cleanEmail);
+      if (data.token) {
+        setAuthToken(data.token);
+      }
+      if (data.user) {
+        applyAuthenticatedSession(
+          {
+            ...data.user,
+            paypalAccount: regPaypal.trim() || country.paypalAccount,
+            address: regAddress.trim() || country.shippingAddress,
+          },
+          data.isAdmin
+        );
+      }
+
+      setAuthMessage(
+        `${data.message} Riesgo antifraude inicial: ${
+          data.application?.fraud_risk_score ?? 0
+        }.`
+      );
+      addLog({
+        type: "REGISTRO_USUARIO",
+        actor: cleanEmail,
+        detail: `Cuenta segura creada (${regRoleType}) en ${country.name} en revisión administrativa.`,
+      });
+
+      setRegPassword("");
+      setRegPasswordConfirm("");
+      setRegTaxId("");
+      setRegPhone("");
+      setAcceptedRegLegal(false);
+      await refreshSubscriptionAccess(cleanEmail);
+    } catch (err) {
+      setAuthError(`Error conectando con el backend: ${err.message}`);
+    } finally {
+      setIsRegistering(false);
+    }
+  }
+
+  async function handleChangePasswordSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+
+    if (!API_URL || !getAuthToken()) {
+      setAuthError("Debes iniciar sesión con tu cuenta en el backend para cambiar tu contraseña.");
+      return;
+    }
+    if (newPasswordInput.length < 8) {
+      setAuthError("La nueva contraseña debe tener al menos 8 caracteres.");
+      return;
+    }
+    if (newPasswordInput !== confirmNewPasswordInput) {
+      setAuthError("La confirmación de la nueva contraseña no coincide.");
+      return;
+    }
+
+    setIsChangingPassword(true);
+    try {
+      const res = await fetch(`${API_URL}/api/auth/change-password`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          currentPassword: currentPasswordInput,
+          newPassword: newPasswordInput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || "No se pudo actualizar la contraseña.");
+        return;
+      }
+      setCurrentPasswordInput("");
+      setNewPasswordInput("");
+      setConfirmNewPasswordInput("");
+      setAuthMessage(data.message || "Contraseña actualizada correctamente.");
+    } catch (err) {
+      setAuthError(`Error actualizando contraseña: ${err.message}`);
+    } finally {
+      setIsChangingPassword(false);
+    }
   }
 
   async function handleSavePaymentMethod(e) {
     e.preventDefault();
+    setAuthError("");
     setAuthMessage("");
     if (!API_URL) {
-      setAuthMessage("Configura VITE_API_URL para guardar métodos de pago en el backend.");
+      setAuthError("Configura VITE_API_URL para guardar métodos de pago en el backend.");
       return;
     }
     try {
@@ -1016,7 +1208,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setAuthMessage(data.error || "No se pudo guardar el método de pago.");
+        setAuthError(data.error || "No se pudo guardar el método de pago.");
         return;
       }
       setPaymentRefInput("");
@@ -1024,7 +1216,7 @@ export default function App() {
         `Método ${data.paymentMethod?.provider} guardado para cobros automáticos en subastas/Live.`
       );
     } catch (err) {
-      setAuthMessage(`Error guardando método de pago: ${err.message}`);
+      setAuthError(`Error guardando método de pago: ${err.message}`);
     }
   }
 
@@ -1048,9 +1240,7 @@ export default function App() {
       }
       setAdminFeedback(data.message);
       await loadAdminApplications();
-      if (currentUser?.email) {
-        await refreshUserAccess(currentUser.email);
-      }
+      await refreshUserAccess();
     } catch (err) {
       setAdminFeedback(`Error en decisión admin: ${err.message}`);
     }
@@ -1337,7 +1527,7 @@ export default function App() {
         const nextStatus = item.status === "PAUSADO" ? "DISPONIBLE" : "PAUSADO";
         addLog({
           type: "ADMIN_LOTE",
-          actor: DEFAULT_ADMIN_EMAIL,
+          actor: currentUser?.email || DEFAULT_ADMIN_EMAIL,
           detail: `Cambio de estado de "${item.title}" a ${nextStatus}.`,
         });
         return { ...item, status: nextStatus };
@@ -1352,7 +1542,7 @@ export default function App() {
         const nextStatus = car.status === "Aprobado" ? "Observado" : "Aprobado";
         addLog({
           type: "ADMIN_COURIER",
-          actor: DEFAULT_ADMIN_EMAIL,
+          actor: currentUser?.email || DEFAULT_ADMIN_EMAIL,
           detail: `Transportista "${car.companyName}" marcado como ${nextStatus}.`,
         });
         return { ...car, status: nextStatus };
@@ -1440,8 +1630,10 @@ export default function App() {
   ];
 
   const headerLabel = currentUser
-    ? getUserDisplayName(currentUser).split(" ")[0] || "Cuenta"
-    : "Registro / SSO";
+    ? `${getUserDisplayName(currentUser).split(" ")[0] || "Cuenta"}${
+        isAdminSession ? " · Admin" : ""
+      }`
+    : "Iniciar sesión / Registro";
 
   return (
     <div className="sl-shell">
@@ -1492,13 +1684,26 @@ export default function App() {
               type="button"
               onClick={() => {
                 setAuthMessage("");
+                setAuthError("");
                 setView("auth");
               }}
               className="sl-btn sl-btn-light"
             >
-              <UserPlus size={14} />
+              {currentUser ? <ShieldCheck size={14} color="#059669" /> : <UserPlus size={14} />}
               <span>{headerLabel}</span>
             </button>
+
+            {currentUser && (
+              <button
+                type="button"
+                onClick={() => handleLogout()}
+                className="sl-btn sl-btn-light"
+                title="Cerrar sesión"
+              >
+                <LogOut size={14} />
+                <span>Salir</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -2056,7 +2261,7 @@ export default function App() {
                     >
                       <Lock size={14} style={{ display: "inline", marginRight: 6 }} />
                       Puedes ver la publicación, pero para comprar o enviar una oferta tu
-                      registro debe estar aprobado por el administrador.
+                      cuenta debe iniciar sesión y estar aprobada por el administrador.
                     </div>
                   )}
 
@@ -2157,8 +2362,8 @@ export default function App() {
                 )}
                 {offersList.length === 0 ? (
                   <p className="sl-card-desc">
-                    Aún no hay ofertas cargadas para {activeActorEmail}. Envía una oferta
-                    desde un lote o verifica tu sesión aprobada.
+                    Aún no hay ofertas cargadas para {activeActorEmail}. Inicia sesión con
+                    tu cuenta aprobada o envía una oferta desde un lote.
                   </p>
                 ) : (
                   offersList.map((of) => (
@@ -2722,63 +2927,177 @@ export default function App() {
           )}
 
           {view === "auth" && (
-            <div className="sl-stack" style={{ maxWidth: 960, margin: "0 auto", gap: 20 }}>
-              <div className="sl-grid-2" style={{ gap: 20 }}>
+            <div className="sl-stack" style={{ maxWidth: 980, margin: "0 auto", gap: 20 }}>
+              {authError && (
                 <div
-                  className="sl-panel sl-stack"
-                  style={{ gap: 12, height: "fit-content" }}
+                  className="sl-panel"
+                  style={{
+                    padding: 12,
+                    background: "#fff1f2",
+                    borderColor: "#fecdd3",
+                    color: "#9f1239",
+                    fontSize: 12.5,
+                  }}
                 >
-                  <h1 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
-                    Acceso SSO y Estado de Validación ({country.name})
-                  </h1>
-                  <p className="sl-card-desc">
-                    El acceso operativo queda bloqueado hasta completar registro por país,
-                    suscripción (si aplica) y aprobación de{" "}
-                    <strong>{DEFAULT_ADMIN_EMAIL}</strong>.
-                  </p>
-                  {authMessage && (
-                    <div
-                      className="sl-panel"
-                      style={{
-                        padding: 12,
-                        background: "#eff6ff",
-                        borderColor: "#bfdbfe",
-                        fontSize: 12,
-                      }}
-                    >
-                      {authMessage}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleProviderLogin("Google Workspace")}
-                    className="sl-btn sl-btn-light"
-                  >
-                    Continuar con Google Workspace
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleProviderLogin("Microsoft")}
-                    className="sl-btn sl-btn-dark"
-                  >
-                    Continuar con Microsoft
-                  </button>
-                  {currentUser && (
-                    <div
-                      className="sl-panel"
-                      style={{ padding: 12, background: "#f8fafc", fontSize: 12 }}
-                    >
-                      <strong>Cuenta:</strong> {getUserDisplayName(currentUser)} (
-                      {currentUser.email}) · Estado:{" "}
-                      <strong>{accessState.account_status}</strong> · Puede comprar:{" "}
-                      <strong>{accessState.can_buy ? "Sí" : "No"}</strong>
+                  {authError}
+                </div>
+              )}
+
+              {authMessage && (
+                <div
+                  className="sl-panel"
+                  style={{
+                    padding: 12,
+                    background: "#ecfdf5",
+                    borderColor: "#a7f3d0",
+                    color: "#065f46",
+                    fontSize: 12.5,
+                  }}
+                >
+                  <CheckCircle2 size={14} style={{ display: "inline", marginRight: 6 }} />
+                  {authMessage}
+                </div>
+              )}
+
+              <div className="sl-grid-2" style={{ gap: 20 }}>
+                <div className="sl-panel sl-stack" style={{ gap: 14, height: "fit-content" }}>
+                  <div>
+                    <p className="sl-card-cat" style={{ color: "var(--brand)" }}>
+                      Sesión verificada con JWT · {country.flag} {country.name}
+                    </p>
+                    <h1 style={{ margin: "4px 0 0", fontSize: 18, fontWeight: 900 }}>
+                      Iniciar sesión con tu cuenta
+                    </h1>
+                  </div>
+
+                  {!currentUser ? (
+                    <form onSubmit={handleLoginSubmit} className="sl-stack" style={{ gap: 10 }}>
+                      <input
+                        type="email"
+                        value={loginEmail}
+                        onChange={(e) => setLoginEmail(e.target.value)}
+                        placeholder="Correo electrónico *"
+                        autoComplete="email"
+                        className="sl-input"
+                      />
+                      <input
+                        type="password"
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="Contraseña *"
+                        autoComplete="current-password"
+                        className="sl-input"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isLoggingIn}
+                        className="sl-btn sl-btn-primary"
+                      >
+                        <LogIn size={14} />
+                        {isLoggingIn ? "Verificando..." : "Iniciar sesión"}
+                      </button>
+                      <p className="sl-card-meta" style={{ margin: 0 }}>
+                        Las contraseñas se cifran con <code>scrypt</code> y tu sesión usa
+                        tokens <code>JWT</code> firmados.
+                      </p>
+                    </form>
+                  ) : (
+                    <div className="sl-stack" style={{ gap: 10 }}>
+                      <div
+                        className="sl-panel"
+                        style={{ padding: 12, background: "#f8fafc", fontSize: 12.5 }}
+                      >
+                        <div>
+                          <strong>Cuenta activa:</strong> {getUserDisplayName(currentUser)} (
+                          {currentUser.email})
+                        </div>
+                        <div className="sl-card-meta" style={{ marginTop: 4 }}>
+                          Rol: <strong>{currentUser.role_type || currentUser.role || "BUYER"}</strong>{" "}
+                          · Estado: <strong>{accessState.account_status}</strong> · Puede
+                          comprar: <strong>{accessState.can_buy ? "Sí" : "No"}</strong>
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => refreshUserAccess()}
+                          className="sl-btn sl-btn-light"
+                        >
+                          Actualizar permisos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleLogout()}
+                          className="sl-btn sl-btn-dark"
+                        >
+                          <LogOut size={14} />
+                          Cerrar sesión
+                        </button>
+                      </div>
+
+                      <form
+                        onSubmit={handleChangePasswordSubmit}
+                        className="sl-stack"
+                        style={{
+                          gap: 8,
+                          paddingTop: 10,
+                          borderTop: "1px solid var(--line)",
+                        }}
+                      >
+                        <strong
+                          style={{
+                            fontSize: 13,
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <KeyRound size={14} /> Cambiar contraseña
+                        </strong>
+                        <input
+                          type="password"
+                          value={currentPasswordInput}
+                          onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                          placeholder="Contraseña actual *"
+                          autoComplete="current-password"
+                          className="sl-input"
+                        />
+                        <input
+                          type="password"
+                          value={newPasswordInput}
+                          onChange={(e) => setNewPasswordInput(e.target.value)}
+                          placeholder="Nueva contraseña (mín. 8 caracteres) *"
+                          autoComplete="new-password"
+                          className="sl-input"
+                        />
+                        <input
+                          type="password"
+                          value={confirmNewPasswordInput}
+                          onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                          placeholder="Confirmar nueva contraseña *"
+                          autoComplete="new-password"
+                          className="sl-input"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isChangingPassword}
+                          className="sl-btn sl-btn-light"
+                        >
+                          {isChangingPassword ? "Guardando..." : "Actualizar contraseña"}
+                        </button>
+                      </form>
                     </div>
                   )}
 
                   <form
                     onSubmit={handleSavePaymentMethod}
                     className="sl-stack"
-                    style={{ gap: 8, marginTop: 6 }}
+                    style={{
+                      gap: 8,
+                      paddingTop: 10,
+                      borderTop: "1px solid var(--line)",
+                    }}
                   >
                     <strong style={{ fontSize: 13 }}>
                       Método de pago guardado para cobro automático en Live
@@ -2809,9 +3128,15 @@ export default function App() {
                   className="sl-panel sl-stack"
                   style={{ gap: 12 }}
                 >
-                  <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
-                    Registro antifraude por país ({country.flag} {country.name})
-                  </h2>
+                  <div>
+                    <p className="sl-card-cat" style={{ color: "var(--accent)" }}>
+                      Nueva cuenta · Validación antifraude por país
+                    </p>
+                    <h2 style={{ margin: "4px 0 0", fontSize: 18, fontWeight: 900 }}>
+                      Crear cuenta en {country.flag} {country.name}
+                    </h2>
+                  </div>
+
                   <select
                     value={regRoleType}
                     onChange={(e) => {
@@ -2838,6 +3163,7 @@ export default function App() {
                     value={regName}
                     onChange={(e) => setRegName(e.target.value)}
                     placeholder="Nombre completo o razón social *"
+                    autoComplete="name"
                     className="sl-input"
                   />
                   <input
@@ -2845,8 +3171,27 @@ export default function App() {
                     value={regEmail}
                     onChange={(e) => setRegEmail(e.target.value)}
                     placeholder="Correo electrónico *"
+                    autoComplete="email"
                     className="sl-input"
                   />
+                  <div className="sl-grid-2" style={{ gap: 8 }}>
+                    <input
+                      type="password"
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="Contraseña (mín. 8 caracteres) *"
+                      autoComplete="new-password"
+                      className="sl-input"
+                    />
+                    <input
+                      type="password"
+                      value={regPasswordConfirm}
+                      onChange={(e) => setRegPasswordConfirm(e.target.value)}
+                      placeholder="Confirmar contraseña *"
+                      autoComplete="new-password"
+                      className="sl-input"
+                    />
+                  </div>
                   <input
                     type="text"
                     value={regTaxId}
@@ -2895,8 +3240,15 @@ export default function App() {
                     onConsentRecorded={handleRecordLegalConsent}
                   />
 
-                  <button type="submit" className="sl-btn sl-btn-primary">
-                    Enviar registro a validación antifraude
+                  <button
+                    type="submit"
+                    disabled={isRegistering}
+                    className="sl-btn sl-btn-primary"
+                  >
+                    <UserPlus size={14} />
+                    {isRegistering
+                      ? "Creando cuenta segura..."
+                      : "Crear cuenta y enviar a validación"}
                   </button>
                 </form>
               </div>
@@ -2956,13 +3308,47 @@ export default function App() {
                 </div>
               </div>
 
+              {!isAdminSession && (
+                <div
+                  className="sl-panel"
+                  style={{
+                    padding: 14,
+                    background: "#fffbeb",
+                    borderColor: "#fcd34d",
+                    color: "#92400e",
+                    fontSize: 12.5,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    <Lock size={14} style={{ display: "inline", marginRight: 6 }} />
+                    Inicia sesión con tu cuenta administradora (
+                    <strong>{DEFAULT_ADMIN_EMAIL}</strong>) para consultar expedientes y
+                    aprobar cuentas con JWT.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginEmail(DEFAULT_ADMIN_EMAIL);
+                      setView("auth");
+                    }}
+                    className="sl-btn sl-btn-primary"
+                  >
+                    <LogIn size={14} />
+                    Iniciar sesión como Admin
+                  </button>
+                </div>
+              )}
+
               <AiSellerAdminStudio
                 mode="ADMIN"
                 country={country}
                 apiUrl={API_URL}
-                currentUser={
-                  currentUser || { email: DEFAULT_ADMIN_EMAIL, role_type: "ADMIN" }
-                }
+                currentUser={currentUser}
                 adminContext={{
                   applicationsCount: applications.length,
                   listingsCount: listings.length,
@@ -2971,14 +3357,7 @@ export default function App() {
                 }}
               />
 
-              <AdminTrackingConsole
-                currentUser={
-                  currentUser || {
-                    email: DEFAULT_ADMIN_EMAIL,
-                    role_type: "ADMIN",
-                  }
-                }
-              />
+              <AdminTrackingConsole currentUser={currentUser} />
 
               {adminFeedback && (
                 <div
@@ -3009,17 +3388,18 @@ export default function App() {
                   </h2>
                   <button
                     type="button"
-                    onClick={() => loadAdminApplications(DEFAULT_ADMIN_EMAIL)}
+                    onClick={() => loadAdminApplications()}
                     className="sl-btn sl-btn-light"
                   >
-                    Cargar solicitudes con {DEFAULT_ADMIN_EMAIL}
+                    Recargar expedientes
                   </button>
                 </div>
 
                 {applications.length === 0 ? (
                   <p className="sl-card-desc">
-                    No hay solicitudes cargadas desde el backend todavía (o falta
-                    iniciar/usar {DEFAULT_ADMIN_EMAIL} con <code>VITE_API_URL</code> activo).
+                    No hay solicitudes cargadas todavía (inicia sesión con{" "}
+                    <strong>{DEFAULT_ADMIN_EMAIL}</strong> y pulsa{" "}
+                    <strong>Recargar expedientes</strong>).
                   </p>
                 ) : (
                   applications.map((app) => {
