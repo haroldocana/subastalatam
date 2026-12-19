@@ -1,20 +1,3 @@
-### Mejoras y correcciones aplicadas a `SubastaLatamLiveStage.jsx`
-
-1. **Bug corregido en el temporizador (`StrictMode`):** antes se llamaba a `setLotState`, `setBannerNotice` y `setTimeout` dentro del updater `setSecondsLeft(prev => ...)`, lo que provocaba efectos duplicados y timers huérfanos en React 18 `StrictMode`. Ahora el contador es puro y el cierre al llegar a `0` se maneja en un `useEffect` limpio.
-2. **Bug corregido en `leaderLabel` y `Max bid`:**
-   - Ahora el líder se guarda **por lote (`leaderByItem`)** y `maxBidLocal` se limpia al cambiar de producto (ya no arrastra el ganador del lote anterior).
-   - Se bloqueó `Max bid` cuando el lote está cerrado (`SOLD_OUT`) o pausado (`PAUSADO`), y también activa **anti-sniping (+8s)** si faltan `<= 5s`.
-3. **Bug corregido en envío (`0 || 8`):** antes los servicios, alquileres o casas con `shippingUsd: 0` mostraban `$8` por el operador `||`. Ahora respeta `0` y muestra *"Entrega coordinada / sin envío físico"*.
-4. **Audio real + control del reloj + barra de cuenta regresiva:**
-   - El botón de sonido ahora emite tonos suaves con Web Audio API (sin archivos externos) al pujar y en los últimos 3 segundos.
-   - Se agregó botón **Pausar / Reanudar reloj**, botón **Reabrir lote** cuando cierra, y barra visual de cuenta regresiva.
-5. **Estilos unificados al sistema `sl-*`:** se reemplazaron las clases Tailwind sin cargar por el sistema `.sl-panel`, `.sl-btn`, `.sl-input` y estilos responsivos limpios para que el escenario Live vertical se vea nítido en escritorio y móvil, integrado con `legalClausesByCountry.js`.
-
----
-
-### `src/components/SubastaLatamLiveStage.jsx` actualizado
-
-```jsx
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Radio,
@@ -1066,4 +1049,3 @@ export default function SubastaLatamLiveStage({
     </section>
   );
 }
-```
