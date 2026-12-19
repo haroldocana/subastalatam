@@ -1,18 +1,93 @@
+### Mejoras aplicadas a `index.html`
+
+1. **Fuente `Inter` con `preconnect` y `display=swap`:** ahora sí carga la tipografía declarada en tu `index.css` sin bloquear el primer pintado.
+2. **Tarjetas de vista previa (Open Graph / WhatsApp / X):** optimizado para cuando los vendedores compartan enlaces de *SubastaLatam Live* por WhatsApp o redes sociales.
+3. **Soporte móvil y seguridad:** `viewport-fit=cover`, `color-scheme`, `referrer` (`strict-origin-when-cross-origin`) y metadatos para modo app móvil.
+4. **Respaldo `<noscript>`:** mensaje claro si un navegador tiene JavaScript deshabilitado en lugar de una pantalla en blanco.
+
+---
+
+### `index.html` actualizado
+
+```html
 <!doctype html>
-<html lang="es">
+<html lang="es-419">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#0f172a" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="robots" content="index, follow" />
+
+    <title>SubastaLatam — Subastas Live, Ofertas, Alquileres, Casas y Envíos</title>
     <meta
       name="description"
-      content="SubastaLatam — Subastas en vivo, ofertas, alquileres, bienes raíces, tracking en tiempo real y envíos."
+      content="SubastaLatam — Subastas en vivo con prueba SHA-256, mejor oferta, alquileres, bienes raíces, pagos con PayPal en moneda local y tracking courier en Latinoamérica."
     />
+
+    <!-- Vista previa para WhatsApp, Facebook y LinkedIn -->
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="es_LA" />
+    <meta property="og:site_name" content="SubastaLatam" />
+    <meta
+      property="og:title"
+      content="SubastaLatam — Subastas Live, Ofertas, Alquileres y Envíos"
+    />
+    <meta
+      property="og:description"
+      content="Puja en tiempo real con cobro protegido PayPal, prueba verificable SHA-256, control antifraude por país y tracking courier en Latinoamérica."
+    />
+
+    <!-- Vista previa para X / Twitter -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="SubastaLatam — Subastas Live y Marketplace Regional" />
+    <meta
+      name="twitter:description"
+      content="Subastas en vivo, mejor oferta, vehículos, bienes raíces y envíos verificados en moneda local."
+    />
+
+    <!-- Modo app móvil e íconos -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="SubastaLatam" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>SubastaLatam — Subastas, Live, Alquileres, Bienes Raíces y Envíos</title>
+
+    <!-- Tipografía Inter usada en index.css -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap"
+      rel="stylesheet"
+    />
   </head>
   <body>
+    <noscript>
+      <div
+        style="
+          max-width: 560px;
+          margin: 48px auto;
+          padding: 20px;
+          border-radius: 16px;
+          background: #ffffff;
+          border: 1px solid #e2e8f0;
+          font-family: system-ui, -apple-system, sans-serif;
+          color: #0f172a;
+        "
+      >
+        <h1 style="margin: 0 0 8px; font-size: 20px">SubastaLatam requiere JavaScript</h1>
+        <p style="margin: 0; font-size: 14px; color: #475569">
+          Activa JavaScript en tu navegador para participar en subastas en vivo,
+          gestionar pagos con PayPal y consultar el tracking de tus envíos.
+        </p>
+      </div>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
+```
