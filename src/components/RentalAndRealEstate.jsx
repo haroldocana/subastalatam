@@ -1,5 +1,16 @@
+### Nuevas mejoras aplicadas a `RentalAndRealEstate.jsx`
+
+1. **Buscador y atajos de duración:** búsqueda instantánea por título, zona o especificaciones, filtro **Solo disponibles** (oculta pausados) y botones rápidos de estadía (**3 días**, **7 días**, **15 días**).
+2. **Saldo a escriturar en `Venta de Casas`:** muestra el **Precio de venta**, el **Enganche/Arras hoy vía PayPal**, el **Saldo restante a escriturar en notaría** y el plazo de gracia (`48h`).
+3. **Desglose fiscal y legal expandible por unidad:** botón **Ver desglose fiscal y legal** en cada tarjeta con comisión con tope (`VEHICLE` / `REAL_ESTATE`), impuesto local (`IVA`/`ITBMS`/`Sales Tax`) y cláusulas aplicables de `legalClausesByCountry.js`.
+4. **Limpieza automática de estado:** reinicia el aviso de reserva al cambiar país o fechas para evitar mostrar cotizaciones desactualizadas.
+
+---
+
+### `src/components/RentalAndRealEstate.jsx` actualizado
+
 ```jsx
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Car,
   Umbrella,
@@ -11,6 +22,10 @@ import {
   AlertCircle,
   ShieldCheck,
   Lock,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  Scale,
 } from "lucide-react";
 import { formatCountryMoney, getCategoryFeeId } from "../data/catalogData";
 import { buildTransactionClauses, getLegalConfig } from "../data/legalClausesByCountry";
@@ -22,8 +37,15 @@ const SPECIAL_CATEGORIES = [
   "Venta de Casas",
 ];
 
-function formatDateInputOffset(daysFromToday) {
-  const d = new Date();
+const STAY_PRESETS = [
+  { label: "3 días", days: 3 },
+  { label: "7 días", days: 7 },
+  { label: "15 días", days: 15 },
+];
+
+function formatDateInputOffset(daysFromToday, baseDateStr = null) {
+  const d = baseDateStr ? new Date(`${baseDateStr}T00:00:00`) : new Date();
+  if (Number.isNaN(d.getTime())) return "";
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() + daysFromToday);
   const yyyy = d.getFullYear();
@@ -63,12 +85,19 @@ export default function RentalAndRealEstate({
 }) {
   const todayIso = useMemo(() => formatDateInputOffset(0), []);
   const [filterType, setFilterType] = useState("Todos");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [sortBy, setSortBy] = useState("DEFAULT"); // DEFAULT | PRICE_ASC | PRICE_DESC
   const [startDate, setStartDate] = useState(() => formatDateInputOffset(1));
   const [endDate, setEndDate] = useState(() => formatDateInputOffset(4));
   const [reservedId, setReservedId] = useState(null);
+  const [expandedDetails, setExpandedDetails] = useState({});
 
   const legalCfg = useMemo(() => getLegalConfig(country.code), [country.code]);
+
+  useEffect(() => {
+    setReservedId(null);
+  }, [country.code, startDate, endDate]);
 
   const specialUnits = useMemo(() => {
     const allowed = SPECIAL_CATEGORIES.slice(1);
@@ -84,10 +113,18 @@ export default function RentalAndRealEstate({
   }, [specialUnits]);
 
   const units = useMemo(() => {
-    const filtered =
-      filterType === "Todos"
-        ? specialUnits
-        : specialUnits.filter((item) => item.category === filterType);
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = specialUnits.filter((item) => {
+      const matchCat = filterType === "Todos" || item.category === filterType;
+      const matchStatus = !onlyAvailable || item.status !== "PAUSADO";
+      const matchSearch =
+        !q ||
+        String(item.title || "").toLowerCase().includes(q) ||
+        String(item.locationText || "").toLowerCase().includes(q) ||
+        String(item.materialOrSpec || "").toLowerCase().includes(q) ||
+        String(item.brand || "").toLowerCase().includes(q);
+      return matchCat && matchStatus && matchSearch;
+    });
 
     if (sortBy === "PRICE_ASC") {
       return [...filtered].sort(
@@ -100,7 +137,7 @@ export default function RentalAndRealEstate({
       );
     }
     return filtered;
-  }, [specialUnits, filterType, sortBy]);
+  }, [specialUnits, filterType, onlyAvailable, searchQuery, sortBy]);
 
   const { days: nightsOrDays, invalidRange } = useMemo(
     () => calcDaysBetween(startDate, endDate),
@@ -110,15 +147,20 @@ export default function RentalAndRealEstate({
   function handleStartDateChange(nextStart) {
     setStartDate(nextStart);
     if (nextStart && endDate && nextStart >= endDate) {
-      const next = new Date(`${nextStart}T00:00:00`);
-      if (!Number.isNaN(next.getTime())) {
-        next.setDate(next.getDate() + 1);
-        const yyyy = next.getFullYear();
-        const mm = String(next.getMonth() + 1).padStart(2, "0");
-        const dd = String(next.getDate()).padStart(2, "0");
-        setEndDate(`${yyyy}-${mm}-${dd}`);
-      }
+      const bumped = formatDateInputOffset(1, nextStart);
+      if (bumped) setEndDate(bumped);
     }
+  }
+
+  function applyStayPreset(days) {
+    const base = startDate || formatDateInputOffset(1);
+    if (!startDate) setStartDate(base);
+    const nextEnd = formatDateInputOffset(days, base);
+    if (nextEnd) setEndDate(nextEnd);
+  }
+
+  function toggleDetails(id) {
+    setExpandedDetails((prev) => ({ ...prev, [id]: !prev[id] }));
   }
 
   function handleReserve(item) {
@@ -162,71 +204,150 @@ export default function RentalAndRealEstate({
 
   return (
     <section className="sl-stack">
-      <div
-        className="sl-panel"
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 16,
-        }}
-      >
-        <div>
-          <p className="sl-card-cat">
-            Alquiler y Bienes Raíces · {country.flag} {country.name} ({country.currency})
-          </p>
-          <h1 className="sl-section-title" style={{ fontSize: 20 }}>
-            Alquiler de Vehículos, Casas de Playa y Venta de Casas
-          </h1>
-          <p className="sl-section-sub">
-            Cotiza estadías, depósitos reembolsables o enganches en{" "}
-            <strong>{country.currency}</strong> con protección PayPal y reglas locales (
-            {legalCfg.taxLabel} {legalCfg.taxRatePercent}%).
-          </p>
-        </div>
-
+      <div className="sl-panel sl-stack" style={{ gap: 14 }}>
         <div
           style={{
             display: "flex",
             flexWrap: "wrap",
             alignItems: "center",
-            gap: 10,
-            background: "var(--surface-soft)",
-            padding: "10px 12px",
-            borderRadius: 14,
-            border: "1px solid var(--line)",
-            fontSize: 12,
+            justifyContent: "space-between",
+            gap: 16,
           }}
         >
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
-            <Calendar size={14} color="var(--muted)" />
-            <span>Desde:</span>
-            <input
-              type="date"
-              min={todayIso}
-              value={startDate}
-              onChange={(e) => handleStartDateChange(e.target.value)}
-              className="sl-input"
-              style={{ width: "auto", padding: "6px 9px", fontSize: 12 }}
-            />
-          </label>
+          <div>
+            <p className="sl-card-cat">
+              Alquiler y Bienes Raíces · {country.flag} {country.name} ({country.currency})
+            </p>
+            <h1 className="sl-section-title" style={{ fontSize: 20 }}>
+              Alquiler de Vehículos, Casas de Playa y Venta de Casas
+            </h1>
+            <p className="sl-section-sub">
+              Cotiza estadías, depósitos reembolsables o enganches en{" "}
+              <strong>{country.currency}</strong> con protección PayPal y reglas locales (
+              {legalCfg.taxLabel} {legalCfg.taxRatePercent}%).
+            </p>
+          </div>
 
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
-            <span>Hasta:</span>
-            <input
-              type="date"
-              min={startDate || todayIso}
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="sl-input"
-              style={{ width: "auto", padding: "6px 9px", fontSize: 12 }}
-            />
-          </label>
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+              background: "var(--surface-soft)",
+              padding: "10px 12px",
+              borderRadius: 14,
+              border: "1px solid var(--line)",
+              fontSize: 12,
+            }}
+          >
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
+                <Calendar size={14} color="var(--muted)" />
+                <span>Desde:</span>
+                <input
+                  type="date"
+                  min={todayIso}
+                  value={startDate}
+                  onChange={(e) => handleStartDateChange(e.target.value)}
+                  className="sl-input"
+                  style={{ width: "auto", padding: "6px 9px", fontSize: 12 }}
+                />
+              </label>
 
-          <span className="sl-currency-pill">
-            {nightsOrDays} {nightsOrDays === 1 ? "día/noche" : "días/noches"}
-          </span>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
+                <span>Hasta:</span>
+                <input
+                  type="date"
+                  min={startDate || todayIso}
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="sl-input"
+                  style={{ width: "auto", padding: "6px 9px", fontSize: 12 }}
+                />
+              </label>
+
+              <span className="sl-currency-pill">
+                {nightsOrDays} {nightsOrDays === 1 ? "día/noche" : "días/noches"}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 11, color: "var(--muted)", fontWeight: 700 }}>
+                Atajos:
+              </span>
+              {STAY_PRESETS.map((preset) => (
+                <button
+                  key={preset.days}
+                  type="button"
+                  onClick={() => applyStayPreset(preset.days)}
+                  className={`sl-cat-btn ${nightsOrDays === preset.days ? "is-active" : ""}`}
+                  style={{ padding: "3px 10px", fontSize: 11 }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="sl-grid-3" style={{ gap: 10, alignItems: "center" }}>
+          <div className="sl-search-wrap">
+            <Search size={15} className="sl-search-icon" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar por zona, piscina, SUV, habitaciones..."
+              className="sl-input"
+              style={{ paddingLeft: 36 }}
+            />
+          </div>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            aria-label="Ordenar propiedades y alquileres"
+            className="sl-select"
+          >
+            <option value="DEFAULT">Ordenar: Destacados</option>
+            <option value="PRICE_ASC">Precio: Menor a mayor</option>
+            <option value="PRICE_DESC">Precio: Mayor a menor</option>
+          </select>
+
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 8,
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: "pointer",
+              padding: "8px 12px",
+              borderRadius: 12,
+              background: "var(--surface-soft)",
+              border: "1px solid var(--line)",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={onlyAvailable}
+              onChange={(e) => setOnlyAvailable(e.target.checked)}
+            />
+            <span>Ocultar unidades pausadas</span>
+          </label>
+        </div>
+
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {SPECIAL_CATEGORIES.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setFilterType(cat)}
+              className={`sl-cat-btn ${filterType === cat ? "is-active" : ""}`}
+            >
+              {cat} ({countsByCategory[cat] ?? 0})
+            </button>
+          ))}
         </div>
       </div>
 
@@ -250,47 +371,27 @@ export default function RentalAndRealEstate({
         </div>
       )}
 
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-        }}
-      >
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          {SPECIAL_CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setFilterType(cat)}
-              className={`sl-cat-btn ${filterType === cat ? "is-active" : ""}`}
-            >
-              {cat} ({countsByCategory[cat] ?? 0})
-            </button>
-          ))}
-        </div>
-
-        <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value)}
-          aria-label="Ordenar propiedades y alquileres"
-          className="sl-select"
-          style={{ width: "auto", minWidth: 190 }}
-        >
-          <option value="DEFAULT">Ordenar: Destacados</option>
-          <option value="PRICE_ASC">Precio: Menor a mayor</option>
-          <option value="PRICE_DESC">Precio: Mayor a menor</option>
-        </select>
-      </div>
-
       {units.length === 0 ? (
         <div
           className="sl-panel"
           style={{ textAlign: "center", padding: 32, color: "var(--muted)", fontSize: 13 }}
         >
-          No hay unidades disponibles para el filtro <strong>{filterType}</strong>.
+          No hay unidades disponibles para los filtros actuales.
+          {(searchQuery || filterType !== "Todos" || onlyAvailable) && (
+            <div style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterType("Todos");
+                  setSearchQuery("");
+                  setOnlyAvailable(false);
+                }}
+                className="sl-btn sl-btn-light"
+              >
+                Limpiar filtros
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="sl-grid-3">
@@ -305,8 +406,11 @@ export default function RentalAndRealEstate({
                 ? depositUsd
                 : baseUsd
               : rentalSubtotalUsd + depositUsd;
+            const remainingSaleBalanceUsd =
+              isSale && depositUsd > 0 ? Math.max(0, baseUsd - depositUsd) : 0;
             const isReserved = reservedId === unit.id;
             const isReserveDisabled = isPaused || (!isSale && invalidRange);
+            const isExpanded = Boolean(expandedDetails[unit.id]);
 
             const feeCategoryId = getCategoryFeeId(unit.category, unit.mode, unit.status);
             const clausePack = buildTransactionClauses({
@@ -318,6 +422,7 @@ export default function RentalAndRealEstate({
               grossAmountUsd: payableUsd,
               shippingUsd: 0,
             });
+            const fb = clausePack.financialBreakdownUsd;
             const split =
               clausePack.categoryFeeRule.depositSplit || legalCfg.realEstateDepositSplit;
 
@@ -384,14 +489,22 @@ export default function RentalAndRealEstate({
                     )}
 
                     {isSale && depositUsd > 0 && (
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                        <span style={{ color: "var(--muted)" }}>
-                          Enganche / arras en app
-                        </span>
-                        <strong style={{ color: "var(--brand)" }}>
-                          {formatCountryMoney(depositUsd, country)}
-                        </strong>
-                      </div>
+                      <>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span style={{ color: "var(--muted)" }}>
+                            Enganche / arras hoy (PayPal)
+                          </span>
+                          <strong style={{ color: "var(--brand)" }}>
+                            {formatCountryMoney(depositUsd, country)}
+                          </strong>
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <span style={{ color: "var(--muted)" }}>
+                            Saldo a escriturar
+                          </span>
+                          <strong>{formatCountryMoney(remainingSaleBalanceUsd, country)}</strong>
+                        </div>
+                      </>
                     )}
 
                     <div
@@ -405,17 +518,65 @@ export default function RentalAndRealEstate({
                         borderTop: "1px solid var(--line)",
                       }}
                     >
-                      <span>{isSale && depositUsd > 0 ? "A pagar hoy (Arras)" : "Total estimado"}</span>
+                      <span>
+                        {isSale && depositUsd > 0 ? "A pagar hoy (Arras)" : "Total estimado"}
+                      </span>
                       <span style={{ color: "var(--brand)" }}>
                         {formatCountryMoney(payableUsd, country)}
                       </span>
                     </div>
 
-                    <p style={{ margin: "2px 0 0", fontSize: 11, color: "var(--muted)" }}>
-                      Regla de arras ante incumplimiento tras {legalCfg.graceHoursForBalance}h:{" "}
-                      {split.platformFeePercent}% plataforma · {split.sellerCompensationPercent}%
-                      vendedor · {split.disputeReservePercent}% disputa.
-                    </p>
+                    <button
+                      type="button"
+                      onClick={() => toggleDetails(unit.id)}
+                      className="sl-btn sl-btn-light"
+                      style={{
+                        minHeight: 28,
+                        padding: "4px 10px",
+                        fontSize: 11,
+                        marginTop: 4,
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                        <Scale size={12} />
+                        Desglose fiscal y cláusulas ({country.code})
+                      </span>
+                      {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                    </button>
+
+                    {isExpanded && (
+                      <div
+                        style={{
+                          padding: 10,
+                          borderRadius: 10,
+                          background: "#ffffff",
+                          border: "1px solid var(--line)",
+                          fontSize: 11,
+                          color: "#475569",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
+                        }}
+                      >
+                        <div>
+                          <strong>Comisión ref.:</strong>{" "}
+                          {formatCountryMoney(fb.platformCommissionUsd, country)} (
+                          {fb.platformCommissionPercent}% · tope ${fb.capFeeUsd} USD)
+                        </div>
+                        <div>
+                          <strong>{fb.taxLabel} estimado:</strong> {fb.taxRatePercent}% (
+                          {formatCountryMoney(fb.estimatedTaxUsd, country)})
+                        </div>
+                        <div>
+                          <strong>Arras tras {legalCfg.graceHoursForBalance}h:</strong>{" "}
+                          {split.platformFeePercent}% plataforma ·{" "}
+                          {split.sellerCompensationPercent}% vendedor ·{" "}
+                          {split.disputeReservePercent}% disputa.
+                        </div>
+                        <div style={{ color: "var(--muted)" }}>{legalCfg.consumerNotice}</div>
+                      </div>
+                    )}
                   </div>
 
                   <button
@@ -436,7 +597,10 @@ export default function RentalAndRealEstate({
                   </button>
 
                   {isReserved && (
-                    <div className="sl-alert sl-alert-ok" style={{ padding: "8px 10px", fontSize: 11.5 }}>
+                    <div
+                      className="sl-alert sl-alert-ok"
+                      style={{ padding: "8px 10px", fontSize: 11.5 }}
+                    >
                       <CheckCircle2 size={14} />
                       <span>Reserva cargada en Checkout PayPal ({country.currency}).</span>
                     </div>
