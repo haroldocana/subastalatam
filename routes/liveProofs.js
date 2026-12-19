@@ -1,4 +1,3 @@
-```javascript
 import crypto from "crypto";
 import express from "express";
 import multer from "multer";
@@ -703,5 +702,3 @@ router.post("/api/live/proof-clip/verify-certificate", async (req, res) => {
   }
 });
 
-export default router;
-```
