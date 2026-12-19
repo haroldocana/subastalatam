@@ -11,7 +11,7 @@ const pool = new Pool({
     process.env.DATABASE_URL?.includes("supabase") ||
     process.env.DATABASE_URL?.includes("render.com")
       ? { rejectUnauthorized: false }
-      : undefined,
+      : false,
 });
 
 const ALLOWED_EVENTS = new Set([
@@ -38,10 +38,9 @@ const EVENT_RANK = {
   LABEL_CREATED: 1,
   PICKED_UP: 2,
   IN_TRANSIT: 3,
-  CUSTOMS: 3,
-  OUT_FOR_DELIVERY: 4,
-  DELIVERED: 5,
-  EXCEPTION: 6,
+  CUSTOMS: 4,
+  OUT_FOR_DELIVERY: 5,
+  DELIVERED: 6,
 };
 
 function sha256Hex(value) {
@@ -52,31 +51,18 @@ function verifyCarrierSignature(rawBody, signatureHeader, secret) {
   if (!secret) return true;
   if (!signatureHeader || typeof signatureHeader !== "string") return false;
 
-  const provided = signatureHeader.replace(/^sha256=/i, "").trim();
-  if (!/^[a-f0-9]{64}$/i.test(provided)) return false;
-
   const expected = crypto
     .createHmac("sha256", secret)
     .update(rawBody)
     .digest("hex");
 
+  const provided = signatureHeader.replace(/^sha256=/i, "").trim();
+  if (!/^[0-9a-f]+$/i.test(provided)) return false;
+
   const a = Buffer.from(expected, "hex");
   const b = Buffer.from(provided, "hex");
-  if (a.length === 0 || a.length !== b.length) return false;
+  if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
-}
-
-function isTimestampWithinSkew(tsHeader, maxSkewMs = 10 * 60 * 1000) {
-  if (!tsHeader) return true;
-  const raw = String(tsHeader).trim();
-  const numeric = Number(raw);
-  const tsMs = Number.isFinite(numeric)
-    ? numeric < 1e12
-      ? numeric * 1000
-      : numeric
-    : Date.parse(raw);
-  if (!Number.isFinite(tsMs)) return false;
-  return Math.abs(Date.now() - tsMs) <= maxSkewMs;
 }
 
 function parseCoordinate(value, min, max) {
@@ -84,6 +70,39 @@ function parseCoordinate(value, min, max) {
   const num = Number(value);
   if (!Number.isFinite(num) || num < min || num > max) return null;
   return num;
+}
+
+function parsePositiveInt(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function getJwtSecret() {
+  const explicit = (process.env.AUTH_JWT_SECRET || "").trim();
+  if (explicit.length >= 16) return explicit;
+  const fallbackSeed =
+    process.env.PROOF_CERT_SECRET ||
+    process.env.DATABASE_URL ||
+    "subastalatam-dev-insecure-fallback";
+  return crypto
+    .createHash("sha256")
+    .update(`sl_jwt_v1:${fallbackSeed}`)
+    .digest("hex");
+}
+
+function base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), "utf8");
+  return buf
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+function base64UrlDecodeToString(str) {
+  const normalized = str.replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  return Buffer.from(normalized + "=".repeat(padLen), "base64").toString("utf8");
 }
 
 function isAdminUser(user) {
@@ -97,42 +116,67 @@ function isAdminUser(user) {
 }
 
 async function resolveOptionalUser(req) {
-  if (req.currentUser) return req.currentUser;
-  const userId = req.headers["x-user-id"] || req.query.userId;
-  const email = String(req.headers["x-user-email"] || req.query.email || "")
-    .trim()
-    .toLowerCase();
+  const auth = req.headers?.authorization || "";
+  const match = typeof auth === "string" ? auth.match(/^Bearer\s+(.+)$/i) : null;
+  if (match) {
+    const parts = match[1].trim().split(".");
+    if (parts.length === 3) {
+      const [h, p, sig] = parts;
+      const expected = base64UrlEncode(
+        crypto.createHmac("sha256", getJwtSecret()).update(`${h}.${p}`).digest()
+      );
+      const a = Buffer.from(expected, "utf8");
+      const b = Buffer.from(sig, "utf8");
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        try {
+          const payload = JSON.parse(base64UrlDecodeToString(p));
+          const nowSec = Math.floor(Date.now() / 1000);
+          const uid = parsePositiveInt(payload?.sub);
+          if (uid && Number(payload?.exp) > nowSec) {
+            const { rows } = await pool.query(
+              "SELECT id, email, role_type FROM public.users WHERE id = $1 LIMIT 1",
+              [uid]
+            );
+            if (rows.length > 0) return rows[0];
+          }
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
 
-  if (userId && Number.isInteger(Number(userId)) && Number(userId) > 0) {
+  if (String(process.env.ALLOW_LEGACY_HEADER_AUTH || "").toLowerCase() !== "true") {
+    return null;
+  }
+
+  const uid = parsePositiveInt(req.headers["x-user-id"]);
+  const email = String(req.headers["x-user-email"] || "").trim().toLowerCase();
+  if (uid) {
     const { rows } = await pool.query(
       "SELECT id, email, role_type FROM public.users WHERE id = $1 LIMIT 1",
-      [Number(userId)]
+      [uid]
     );
-    if (rows[0]) return rows[0];
+    if (rows.length > 0) return rows[0];
   }
   if (email) {
     const { rows } = await pool.query(
       "SELECT id, email, role_type FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
       [email]
     );
-    if (rows[0]) return rows[0];
+    if (rows.length > 0) return rows[0];
   }
   return null;
 }
 
-// Webhook en tiempo real para transportistas (estilo eBay)
+// Webhook en tiempo real para transportistas (autenticado por x-carrier-api-key + HMAC opcional)
 router.post("/api/webhooks/tracking", async (req, res) => {
   const client = await pool.connect();
   try {
     const apiKey = String(req.headers["x-carrier-api-key"] || "").trim();
     if (!apiKey) {
       return res.status(401).json({ error: "Falta x-carrier-api-key." });
-    }
-
-    if (!isTimestampWithinSkew(req.headers["x-carrier-timestamp"])) {
-      return res.status(401).json({
-        error: "x-carrier-timestamp inválido o fuera de la ventana permitida.",
-      });
     }
 
     const keyHash = sha256Hex(apiKey);
@@ -180,269 +224,219 @@ router.post("/api/webhooks/tracking", async (req, res) => {
     }
 
     const cleanTracking = String(trackingNumber || "").trim();
-    const hasLabelId =
-      dispatchLabelId !== undefined &&
-      dispatchLabelId !== null &&
-      String(dispatchLabelId).trim() !== "";
-    const numericLabelId = Number(dispatchLabelId);
+    const parsedLabelId = parsePositiveInt(dispatchLabelId);
 
-    if (hasLabelId && (!Number.isInteger(numericLabelId) || numericLabelId <= 0)) {
-      return res.status(400).json({ error: "dispatchLabelId inválido." });
-    }
-    if (!hasLabelId && !cleanTracking) {
+    if (!parsedLabelId && !cleanTracking) {
       return res.status(400).json({
-        error: "Debes proporcionar trackingNumber o dispatchLabelId.",
+        error: "Proporciona dispatchLabelId o trackingNumber.",
       });
     }
 
-    const { rows: labelRows } = hasLabelId
-      ? await client.query("SELECT * FROM public.dispatch_labels WHERE id = $1", [
-          numericLabelId,
-        ])
+    const { rows: labelRows } = parsedLabelId
+      ? await client.query(
+          "SELECT * FROM public.dispatch_labels WHERE id = $1 LIMIT 1",
+          [parsedLabelId]
+        )
       : await client.query(
-          "SELECT * FROM public.dispatch_labels WHERE tracking_number = $1 LIMIT 1",
+          `SELECT * FROM public.dispatch_labels
+           WHERE tracking_number = $1
+           ORDER BY created_at DESC
+           LIMIT 1`,
           [cleanTracking]
         );
 
     if (labelRows.length === 0) {
-      return res
-        .status(404)
-        .json({ error: "Etiqueta de despacho / guía no encontrada." });
+      return res.status(404).json({
+        error: "No se encontró ninguna etiqueta de despacho asociada.",
+      });
     }
 
     const label = labelRows[0];
-    const finalTracking =
-      cleanTracking || String(label.tracking_number || "").trim() || `SL-${label.id}`;
-    const eventTime = occurredAtUtc ? new Date(occurredAtUtc) : new Date();
-    if (Number.isNaN(eventTime.getTime())) {
-      return res.status(400).json({ error: "occurredAtUtc inválido." });
-    }
-
-    const cleanLat = parseCoordinate(latitude, -90, 90);
-    const cleanLng = parseCoordinate(longitude, -180, 180);
-    const cleanLocation = String(locationText || "").trim() || null;
-    const cleanNote = String(note || "").trim() || null;
-    const cleanCountry = String(
+    const resolvedTracking = cleanTracking || label.tracking_number || `SL-${label.id}`;
+    const resolvedCountry = String(
       countryCode || label.country_code || carrier.country_code || "GT"
     )
       .trim()
       .toUpperCase();
-    const eventIso = eventTime.toISOString();
-
-    // Idempotencia: evita duplicar eventos exactos en reintentos de webhook
-    const { rows: existingEvents } = await client.query(
-      `SELECT *
-       FROM public.shipment_tracking_events
-       WHERE dispatch_label_id = $1
-         AND event_code = $2
-         AND occurred_at_utc = $3::timestamptz
-         AND COALESCE(location_text, '') = COALESCE($4, '')
-       LIMIT 1`,
-      [label.id, cleanEvent, eventIso, cleanLocation]
-    );
-
-    if (existingEvents.length > 0) {
-      return res.status(200).json({
-        ok: true,
-        idempotent: true,
-        carrier: carrier.carrier_name,
-        dispatchLabelId: label.id,
-        trackingNumber: finalTracking,
-        trackingStatus: label.tracking_status || cleanEvent,
-        dispatchStatus: label.dispatch_status,
-        event: existingEvents[0],
-      });
-    }
+    const cleanLocation = String(locationText || "").trim();
+    const cleanNote = String(note || "").trim();
+    const lat = parseCoordinate(latitude, -90, 90);
+    const lng = parseCoordinate(longitude, -180, 180);
+    const occurredAt =
+      occurredAtUtc && !Number.isNaN(Date.parse(occurredAtUtc))
+        ? new Date(occurredAtUtc).toISOString()
+        : new Date().toISOString();
 
     await client.query("BEGIN");
 
-    const { rows: inserted } = await client.query(
-      `INSERT INTO public.shipment_tracking_events (
-         dispatch_label_id, carrier_api_key_id, tracking_number,
-         event_code, location_text, country_code,
-         latitude, longitude, note, raw_payload, occurred_at_utc
-       )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz)
-       RETURNING *`,
-      [
-        label.id,
-        carrier.id,
-        finalTracking,
-        cleanEvent,
-        cleanLocation,
-        cleanCountry,
-        cleanLat,
-        cleanLng,
-        cleanNote,
-        JSON.stringify(req.body || {}),
-        eventIso,
-      ]
+    // Idempotencia: evita duplicar el mismo evento si el courier reintenta el webhook
+    const { rows: dupRows } = await client.query(
+      `SELECT id FROM public.shipment_tracking_events
+       WHERE dispatch_label_id = $1
+         AND event_code = $2
+         AND COALESCE(location_text, '') = $3
+         AND occurred_at_utc = $4::timestamptz
+       LIMIT 1`,
+      [label.id, cleanEvent, cleanLocation, occurredAt]
     );
 
-    // Evita que un evento retrasado degrade un estado ya confirmado (ej. DELIVERED -> IN_TRANSIT)
-    const prevTimeMs = label.last_tracking_at
-      ? Date.parse(label.last_tracking_at)
-      : NaN;
-    const currentStatusUpper = String(label.tracking_status || "").toUpperCase();
-    const isChronologicallyNewer =
-      !Number.isFinite(prevTimeMs) || eventTime.getTime() >= prevTimeMs;
-    const isDeliveredDowngrade =
-      currentStatusUpper === "DELIVERED" &&
-      cleanEvent !== "DELIVERED" &&
-      cleanEvent !== "EXCEPTION";
-    const isLowerRankEarlier =
-      !isChronologicallyNewer &&
-      (EVENT_RANK[cleanEvent] || 0) < (EVENT_RANK[currentStatusUpper] || 0);
+    let insertedEvent = null;
+    if (dupRows.length === 0) {
+      const { rows: evRows } = await client.query(
+        `INSERT INTO public.shipment_tracking_events (
+           dispatch_label_id, tracking_number, event_code,
+           location_text, country_code, latitude, longitude,
+           note, occurred_at_utc
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
+         RETURNING *`,
+        [
+          label.id,
+          resolvedTracking,
+          cleanEvent,
+          cleanLocation,
+          resolvedCountry,
+          lat,
+          lng,
+          cleanNote || `Actualizado por ${carrier.carrier_name}`,
+          occurredAt,
+        ]
+      );
+      insertedEvent = evRows[0];
+    }
 
-    const shouldAdvanceLabelStatus =
-      !isDeliveredDowngrade && !isLowerRankEarlier;
+    // Evita retroceder un paquete que ya está DELIVERED si llega un evento retrasado
+    const currentStatus = String(label.tracking_status || "").toUpperCase();
+    const currentRank = EVENT_RANK[currentStatus] || 0;
+    const incomingRank = EVENT_RANK[cleanEvent] || 0;
+    const shouldAdvanceStatus =
+      cleanEvent === "EXCEPTION"
+        ? currentStatus !== "DELIVERED"
+        : incomingRank >= currentRank;
 
-    const effectiveTrackingStatus = shouldAdvanceLabelStatus
-      ? cleanEvent
-      : label.tracking_status || cleanEvent;
-    const effectiveDispatchStatus = shouldAdvanceLabelStatus
+    const nextTrackingStatus = shouldAdvanceStatus ? cleanEvent : currentStatus;
+    const nextDispatchStatus = shouldAdvanceStatus
       ? EVENT_TO_DISPATCH_STATUS[cleanEvent] || label.dispatch_status
       : label.dispatch_status;
-    const effectiveLocation =
-      shouldAdvanceLabelStatus && cleanLocation
-        ? cleanLocation
-        : label.last_tracking_location;
-    const effectiveLastAt = isChronologicallyNewer
-      ? eventIso
-      : label.last_tracking_at || eventIso;
 
-    await client.query(
+    const { rows: updatedLabelRows } = await client.query(
       `UPDATE public.dispatch_labels
-       SET tracking_number = $1,
-           tracking_status = $2,
-           dispatch_status = $3,
-           carrier_name = COALESCE(NULLIF(BTRIM(carrier_name), ''), $4),
-           last_tracking_location = COALESCE($5, last_tracking_location),
-           last_tracking_at = $6::timestamptz
-       WHERE id = $7`,
+       SET tracking_number = COALESCE(NULLIF(BTRIM(tracking_number), ''), $1),
+           carrier_name = COALESCE(NULLIF(BTRIM(carrier_name), ''), $2),
+           tracking_status = $3,
+           dispatch_status = $4,
+           last_tracking_location = CASE
+             WHEN $5 <> '' THEN $5
+             ELSE last_tracking_location
+           END,
+           last_tracking_at = GREATEST(COALESCE(last_tracking_at, $6::timestamptz), $6::timestamptz)
+       WHERE id = $7
+       RETURNING *`,
       [
-        finalTracking,
-        effectiveTrackingStatus,
-        effectiveDispatchStatus,
+        resolvedTracking,
         carrier.carrier_name,
-        effectiveLocation,
-        effectiveLastAt,
+        nextTrackingStatus,
+        nextDispatchStatus,
+        cleanLocation,
+        occurredAt,
         label.id,
       ]
     );
 
     await client.query(
-      `UPDATE public.carrier_api_keys
-       SET last_used_at = now()
-       WHERE id = $1`,
+      "UPDATE public.carrier_api_keys SET last_used_at = now() WHERE id = $1",
       [carrier.id]
-    );
-
-    await client.query(
-      `INSERT INTO public.audit_logs (event_type, actor, country_code, detail)
-       VALUES ($1, $2, $3, $4)`,
-      [
-        `TRACKING_${cleanEvent}`,
-        carrier.carrier_name,
-        cleanCountry,
-        `Guía ${finalTracking} (etiqueta #${label.id}) -> ${cleanEvent} en ${
-          cleanLocation || "sin ubicación"
-        }.`,
-      ]
     );
 
     await client.query("COMMIT");
 
-    return res.status(201).json({
+    return res.status(dupRows.length > 0 ? 200 : 201).json({
       ok: true,
-      idempotent: false,
+      deduplicated: dupRows.length > 0,
       carrier: carrier.carrier_name,
-      dispatchLabelId: label.id,
-      trackingNumber: finalTracking,
-      trackingStatus: effectiveTrackingStatus,
-      dispatchStatus: effectiveDispatchStatus,
-      escrowReleaseEligible: effectiveTrackingStatus === "DELIVERED",
-      event: inserted[0],
+      event: insertedEvent,
+      shipment: {
+        id: updatedLabelRows[0].id,
+        tracking_number: updatedLabelRows[0].tracking_number,
+        tracking_status: updatedLabelRows[0].tracking_status,
+        dispatch_status: updatedLabelRows[0].dispatch_status,
+        last_tracking_location: updatedLabelRows[0].last_tracking_location,
+        last_tracking_at: updatedLabelRows[0].last_tracking_at,
+      },
     });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
-    console.error("Error en POST /api/webhooks/tracking:", err);
-    return res
-      .status(500)
-      .json({ error: "No se pudo registrar el evento de tracking." });
+    return res.status(500).json({ error: `Error procesando webhook tracking: ${err.message}` });
   } finally {
     client.release();
   }
 });
 
-// Consulta de tracking por número de guía
+// Consultar tracking por número de guía
 router.get("/api/tracking/:trackingNumber", async (req, res) => {
   try {
     const trackingNumber = String(req.params.trackingNumber || "").trim();
     if (!trackingNumber) {
-      return res.status(400).json({ error: "trackingNumber inválido." });
+      return res.status(400).json({ error: "trackingNumber es obligatorio." });
     }
 
     const { rows: labelRows } = await pool.query(
-      `SELECT dl.id,
-              dl.listing_id,
-              dl.buyer_user_id,
-              COALESCE(dl.seller_user_id, l.seller_user_id) AS seller_user_id,
-              dl.carrier_name,
-              dl.country_code,
-              dl.tracking_number,
-              dl.tracking_status,
-              dl.dispatch_status,
-              dl.last_tracking_location,
-              dl.last_tracking_at
+      `SELECT dl.*, l.title AS listing_title, l.item_code
        FROM public.dispatch_labels dl
        LEFT JOIN public.listings l ON l.id = dl.listing_id
        WHERE dl.tracking_number = $1
+       ORDER BY dl.created_at DESC
        LIMIT 1`,
       [trackingNumber]
     );
 
     if (labelRows.length === 0) {
-      return res.status(404).json({ error: "Guía no encontrada." });
+      return res.status(404).json({ error: "Número de guía no encontrado." });
     }
 
-    const shipment = labelRows[0];
-    const actor = await resolveOptionalUser(req);
-
-    if (actor && !isAdminUser(actor)) {
-      const uid = Number(actor.id);
-      const isParticipant =
-        Number(shipment.buyer_user_id) === uid ||
-        Number(shipment.seller_user_id) === uid;
-      if (!isParticipant) {
-        return res
-          .status(403)
-          .json({ error: "No autorizado para consultar esta guía." });
-      }
-    }
+    const label = labelRows[0];
+    const user = await resolveOptionalUser(req);
+    const isPrivileged =
+      Boolean(user) &&
+      (isAdminUser(user) ||
+        Number(user.id) === Number(label.seller_user_id) ||
+        Number(user.id) === Number(label.buyer_user_id));
 
     const { rows: events } = await pool.query(
       `SELECT id, event_code, location_text, country_code, latitude, longitude, note, occurred_at_utc
        FROM public.shipment_tracking_events
        WHERE dispatch_label_id = $1
        ORDER BY occurred_at_utc DESC, id DESC`,
-      [shipment.id]
+      [label.id]
     );
-
-    const { buyer_user_id: _b, seller_user_id: _s, ...publicShipment } = shipment;
 
     return res.json({
       ok: true,
-      escrowReleaseEligible:
-        String(publicShipment.tracking_status || "").toUpperCase() === "DELIVERED",
-      shipment: publicShipment,
+      shipment: {
+        id: label.id,
+        listing_id: label.listing_id,
+        listing_title: label.listing_title || null,
+        item_code: label.item_code || null,
+        carrier_name: label.carrier_name,
+        country_code: label.country_code,
+        tracking_number: label.tracking_number,
+        tracking_status: label.tracking_status,
+        dispatch_status: label.dispatch_status,
+        last_tracking_location: label.last_tracking_location,
+        last_tracking_at: label.last_tracking_at,
+        ...(isPrivileged
+          ? {
+              shipping_address: label.shipping_address,
+              authorization_code: label.authorization_code,
+              winner_full_name: label.winner_full_name,
+            }
+          : {}),
+      },
       events,
     });
   } catch (err) {
-    console.error("Error en GET /api/tracking/:trackingNumber:", err);
-    return res
-      .status(500)
-      .json({ error: "No se pudo consultar el tracking." });
+    return res.status(500).json({ error: err.message });
   }
 });
 
+export default router;
