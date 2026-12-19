@@ -1,26 +1,73 @@
-# Dependencias y builds
-node_modules
-dist
-dist-ssr
+Aquí tienes tu `.gitignore` actualizado y adaptado al stack de **SubastaLatam** (Vite/React, Node/Express, Supabase/PostgreSQL, PayPal, Gemini, Wasabi y pruebas de video locales):
+
+```gitignore
+# Dependencias y cachés
+node_modules/
+.pnpm-store/
+.npm/
+.vite/
+.cache/
+.eslintcache
+
+# Builds y reportes
+dist/
+dist-ssr/
+build/
+coverage/
 *.tsbuildinfo
 
-# Entorno y secretos
+# Entorno, llaves y credenciales
 .env
 .env.*
 !.env.example
+!.env.template
+.secrets/
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+service-account*.json
+firebase-adminsdk*.json
 
-# Logs y temporales
-logs
+# Logs y depuración
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-.DS_Store
-Thumbs.db
+lerna-debug.log*
 
-# Carpetas de pruebas / subidas locales (si llegas a crearlas)
+# Archivos locales, subidas, clips temporales y respaldos
 uploads/
+proof-clips/
 tmp/
+temp/
+.tmp/
+*.sqlite
+*.sqlite3
+*.dump
+*.bak
+bitacora-subastalatam-*.csv
+certificado-live-*.json
+
+# Sistema operativo
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# Editores / IDEs
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+*.swo
+*~
+```
