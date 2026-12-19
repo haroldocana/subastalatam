@@ -1,4 +1,3 @@
-```javascript
 import crypto from "crypto";
 import express from "express";
 import pg from "pg";
@@ -448,4 +447,3 @@ router.get("/api/tracking/:trackingNumber", async (req, res) => {
 });
 
 export default router;
-```
