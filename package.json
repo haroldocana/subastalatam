@@ -1,18 +1,3 @@
-### Mejoras aplicadas a `package.json`
-
-1. **Seguridad en subidas de video (`multer` `^2.0.0`):** actualiza desde `1.4.5-lts.1` (versión con vulnerabilidades conocidas de DoS/memoria) a `^2.0.0`, compatible con `server.js` y Node 20+.
-2. **Motor de Node fijado (`engines.node >= 20.0.0`):** asegura que Render utilice Node 20+ para `fetch` nativo, `AbortController`, ESM (`"type": "module"`) y `node --watch`.
-3. **Compatibilidad Vite + Tailwind v4:** actualiza `vite` a `^6.0.0` y `@vitejs/plugin-react` a `^4.3.4` para trabajar sin conflictos con `@tailwindcss/vite` v4.
-4. **Scripts útiles de desarrollo y verificación:**
-   - `dev:api`: levanta el backend con recarga automática nativa (`node --watch server.js`).
-   - `check:api`: verifica sintaxis de `server.js` antes de desplegar.
-   - `preview`: expone `--host` para pruebas en red/contenedores.
-
----
-
-### `package.json` actualizado
-
-```json
 {
   "name": "subastalatam",
   "private": true,
