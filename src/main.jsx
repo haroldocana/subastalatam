@@ -1,16 +1,3 @@
-### Mejoras aplicadas a `src/main.jsx`
-
-1. **Recuperación automática tras nuevos despliegues en Render (`vite:preloadError`):** cuando se publica una nueva versión en Vite/Render y el usuario tiene una pestaña abierta con chunks viejos, recarga automáticamente una sola vez (protegido contra bucles con `sessionStorage`) en lugar de quedar en pantalla de error.
-2. **Reintento suave sin recargar toda la app:** agrega el botón **Reintentar vista** para recuperarse de fallos puntuales sin perder el estado en memoria.
-3. **Diagnóstico listo para soporte:** genera un código de incidente (`ERR-...`), captura el `componentStack` en un bloque desplegable y agrega un botón **Copiar diagnóstico** para enviar a `soporte@subastalatam.com` o `haroldocana@comptech.lat`.
-4. **Limpieza segura de sesión local:** envuelve `localStorage` en `try/catch` (evita fallos en navegación privada/WebViews restringidos) y limpia solo las claves de sesión sin borrar la cola offline de pruebas `SHA-256` en IndexedDB.
-5. **Validación segura del contenedor `#root`:** evita fallos silenciosos si el nodo raíz no existe en el DOM.
-
----
-
-### `src/main.jsx` actualizado
-
-```jsx
 import React, { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
