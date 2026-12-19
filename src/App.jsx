@@ -1,6 +1,3 @@
-Aquí tienes `src/App.jsx` completo y actualizado con `LegalTermsGate`, `legalClausesByCountry` y el nuevo `LiveWonModal` (incluyendo manejo de estado `PAID` / `FAILED` / `PREVIEW` y recuperación directa con PayPal si el ganador no tiene método guardado):
-
-```jsx
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Search,
@@ -3412,4 +3409,3 @@ export default function App() {
     </div>
   );
 }
-```
