@@ -456,7 +456,11 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
     const geminiResult = await callGeminiJson(task, payload);
     const result = geminiResult || buildHeuristicAiResult(task, payload);
 
-    if (task === "FRAUD_REVIEW" || task === "DISPATCH_TRACKING_AUDIT" || task === "ADMIN_RISK_DIGEST") {
+    if (
+      task === "FRAUD_REVIEW" ||
+      task === "DISPATCH_TRACKING_AUDIT" ||
+      task === "ADMIN_RISK_DIGEST"
+    ) {
       result.advisoryOnly = true;
     }
 
@@ -476,15 +480,154 @@ app.post("/api/ai/assist", loadUserContext, requireApprovedAccess, async (req, r
 // Webhook de transportistas (usa x-carrier-api-key) y consulta por guía
 app.use(trackingRouter);
 
-// Rutas de prueba en vivo protegidas por usuario aprobado
-app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
-
 app.get("/health", async (_req, res) => {
   try {
     await pool.query("SELECT 1");
     res.json({ ok: true, service: "subastalatam-api" });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Registro auditable de consentimientos legales (LegalTermsGate)
+app.post("/api/legal/consents", async (req, res) => {
+  try {
+    const {
+      clauseVersion,
+      countryCode = "GT",
+      role = "BUYER",
+      operationType = "AUCTION_PURCHASE",
+      planId = "CATALOG_FREE",
+      categoryId = "LIVE_AUCTION",
+      acceptedAtUtc = new Date().toISOString(),
+      snapshot = {},
+      email = "",
+    } = req.body || {};
+
+    if (!clauseVersion || !operationType) {
+      return res.status(400).json({
+        error: "clauseVersion y operationType son obligatorios.",
+      });
+    }
+
+    const user = await resolveUser(req).catch(() => null);
+    const actorEmail = (user?.email || email || "anonymous@subastalatam")
+      .toString()
+      .trim()
+      .toLowerCase();
+    const cleanCountry = String(countryCode || "GT").trim().toUpperCase();
+    const ipAddress = getClientIp(req);
+    const userAgent = String(req.headers["user-agent"] || "").slice(0, 300);
+
+    const consentHash = sha256Hex(
+      JSON.stringify({
+        actorEmail,
+        clauseVersion,
+        countryCode: cleanCountry,
+        role,
+        operationType,
+        planId,
+        categoryId,
+        acceptedAtUtc,
+        snapshot,
+      })
+    );
+
+    let savedRow = null;
+    let persistedInTable = false;
+
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO public.legal_consents (
+           user_id, actor_email, clause_version, country_code,
+           role, operation_type, plan_id, category_id,
+           financial_snapshot, consent_hash_sha256,
+           ip_address, user_agent, accepted_at_utc
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::timestamptz)
+         RETURNING *`,
+        [
+          user?.id || null,
+          actorEmail,
+          String(clauseVersion),
+          cleanCountry,
+          String(role).toUpperCase(),
+          String(operationType).toUpperCase(),
+          String(planId).toUpperCase(),
+          String(categoryId).toUpperCase(),
+          JSON.stringify(snapshot || {}),
+          consentHash,
+          ipAddress,
+          userAgent,
+          acceptedAtUtc,
+        ]
+      );
+      savedRow = rows[0] || null;
+      persistedInTable = true;
+    } catch (dbErr) {
+      if (dbErr.code !== "42P01") {
+        throw dbErr;
+      }
+    }
+
+    await writeLog({
+      eventType: "CONSENTIMIENTO_LEGAL",
+      actor: actorEmail,
+      countryCode: cleanCountry,
+      detail: `Versión ${clauseVersion} · ${role} · ${operationType} · Plan ${planId} · Categoría ${categoryId} · Hash ${consentHash.slice(0, 16)} · IP ${ipAddress || "N/D"}`,
+    });
+
+    res.status(201).json({
+      ok: true,
+      consentHash,
+      persistedInTable,
+      consent: savedRow,
+    });
+  } catch (err) {
+    res.status(500).json({ error: `Error registrando consentimiento legal: ${err.message}` });
+  }
+});
+
+app.get("/api/legal/consents", loadUserContext, async (req, res) => {
+  try {
+    const adminEmails = (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const isAdmin =
+      req.currentUser?.role_type === "ADMIN" ||
+      adminEmails.includes((req.currentUser?.email || "").toLowerCase());
+
+    try {
+      const { rows } = isAdmin
+        ? await pool.query(
+            `SELECT * FROM public.legal_consents ORDER BY accepted_at_utc DESC LIMIT 100`
+          )
+        : await pool.query(
+            `SELECT * FROM public.legal_consents
+             WHERE user_id = $1 OR LOWER(actor_email) = LOWER($2)
+             ORDER BY accepted_at_utc DESC LIMIT 100`,
+            [req.currentUser.id, req.currentUser.email]
+          );
+      return res.json({ consents: rows, source: "legal_consents" });
+    } catch (dbErr) {
+      if (dbErr.code !== "42P01") throw dbErr;
+      const { rows } = isAdmin
+        ? await pool.query(
+            `SELECT * FROM audit_logs
+             WHERE event_type = 'CONSENTIMIENTO_LEGAL'
+             ORDER BY id DESC LIMIT 100`
+          )
+        : await pool.query(
+            `SELECT * FROM audit_logs
+             WHERE event_type = 'CONSENTIMIENTO_LEGAL' AND LOWER(actor) = LOWER($1)
+             ORDER BY id DESC LIMIT 100`,
+            [req.currentUser.email]
+          );
+      return res.json({ consents: rows, source: "audit_logs" });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -544,6 +687,7 @@ app.post("/api/onboarding/apply", async (req, res) => {
       phoneNumber,
       addressLine,
       evidenceUrl,
+      legalConsent = null,
     } = req.body;
 
     if (!email || !fullNameOrBusiness || !countryCode || !taxOrNationalId) {
@@ -660,7 +804,7 @@ app.post("/api/onboarding/apply", async (req, res) => {
       eventType: "SOLICITUD_REGISTRO_ANTIFRAUDE",
       actor: cleanEmail,
       countryCode: declaredCountry,
-      detail: `Rol ${roleType} enviado a revisión del administrador (riesgo=${fraudRiskScore}, flags=${fraudFlags.join(",") || "ninguno"}).`,
+      detail: `Rol ${roleType} enviado a revisión del administrador (riesgo=${fraudRiskScore}, flags=${fraudFlags.join(",") || "ninguno"}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
     });
 
     res.status(201).json({
@@ -1811,7 +1955,13 @@ app.get("/api/offers/:offerId/timeline", loadUserContext, requireApprovedAccess,
 // Suscripciones PayPal para clientes subastadores
 app.post("/api/subscriptions/create", async (req, res) => {
   try {
-    const { email, fullName, countryCode = "GT", planCode = "SELLER_BASIC" } = req.body;
+    const {
+      email,
+      fullName,
+      countryCode = "GT",
+      planCode = "SELLER_BASIC",
+      legalConsent = null,
+    } = req.body;
 
     if (!email || !fullName) {
       return res.status(400).json({ error: "email y fullName son obligatorios." });
@@ -1883,7 +2033,7 @@ app.post("/api/subscriptions/create", async (req, res) => {
       eventType: "SUSCRIPCION_INICIADA",
       actor: user.email,
       countryCode: user.country_code,
-      detail: `Suscripción ${ppSub.id} creada para plan ${plan.code}.`,
+      detail: `Suscripción ${ppSub.id} creada para plan ${plan.code} (legal=${legalConsent?.clauseVersion || "N/D"}).`,
     });
 
     return res.json({
@@ -1989,6 +2139,9 @@ app.post("/api/webhooks/paypal", async (req, res) => {
     return res.status(500).json({ error: err.message });
   }
 });
+
+// Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
+app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
 
 app.listen(PORT, () => {
   console.log(`SubastaLatam API escuchando en puerto ${PORT}`);
