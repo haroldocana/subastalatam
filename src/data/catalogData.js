@@ -546,33 +546,93 @@ export function getCountriesByRegion() {
 
 export const CATEGORIES = [
   "Todos",
-  "Vehículos",
+  "Perfumería y Belleza",
   "Ropa y Moda",
+  "Calzado y Tenis",
+  "Bolsos y Accesorios",
+  "Relojes y Joyería",
+  "Electrónica",
+  "Celulares y Tablets",
+  "Computación y Gaming",
+  "Videojuegos y Consolas",
+  "Coleccionables y Cartas",
+  "Juguetes y Bebés",
+  "Hogar y Muebles",
+  "Electrodomésticos",
+  "Cocina y Decoración",
+  "Herramientas e Industria",
+  "Deportes y Fitness",
+  "Salud y Cuidado Personal",
+  "Mascotas",
+  "Música e Instrumentos",
+  "Libros, Arte y Antigüedades",
+  "Vehículos",
+  "Motos y Repuestos",
   "Alquiler de Vehículos",
   "Casas de Playa",
   "Venta de Casas",
+  "Terrenos y Locales",
   "Servicios",
-  "Relojes y Joyería",
-  "Electrónica",
+  "Lotes y Mayoreo",
 ];
 
 export const CATEGORY_IMAGES = {
-  Vehículos:
-    "https://images.unsplash.com/photo-1549399542-7e3f8b79c341?auto=format&fit=crop&w=900&q=80",
+  "Perfumería y Belleza":
+    "https://images.unsplash.com/photo-1541643600914-78b084683601?auto=format&fit=crop&w=900&q=80",
   "Ropa y Moda":
     "https://images.unsplash.com/photo-1523381210434-271e8be1f52b?auto=format&fit=crop&w=900&q=80",
+  "Calzado y Tenis":
+    "https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=900&q=80",
+  "Bolsos y Accesorios":
+    "https://images.unsplash.com/photo-1548036328-c9fa89d128fa?auto=format&fit=crop&w=900&q=80",
+  "Relojes y Joyería":
+    "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=900&q=80",
+  Electrónica:
+    "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=900&q=80",
+  "Celulares y Tablets":
+    "https://images.unsplash.com/photo-1592899677977-9c10ca588bbd?auto=format&fit=crop&w=900&q=80",
+  "Computación y Gaming":
+    "https://images.unsplash.com/photo-1517336714731-489689fd1ca8?auto=format&fit=crop&w=900&q=80",
+  "Videojuegos y Consolas":
+    "https://images.unsplash.com/photo-1606144042614-b2417e99c4e3?auto=format&fit=crop&w=900&q=80",
+  "Coleccionables y Cartas":
+    "https://images.unsplash.com/photo-1613771404784-3a5686aa2be3?auto=format&fit=crop&w=900&q=80",
+  "Juguetes y Bebés":
+    "https://images.unsplash.com/photo-1566576912321-d58ddd7a6088?auto=format&fit=crop&w=900&q=80",
+  "Hogar y Muebles":
+    "https://images.unsplash.com/photo-1555041469-a586c61ea9bc?auto=format&fit=crop&w=900&q=80",
+  Electrodomésticos:
+    "https://images.unsplash.com/photo-1556911220-bff31c812dba?auto=format&fit=crop&w=900&q=80",
+  "Cocina y Decoración":
+    "https://images.unsplash.com/photo-1556909114-f6e7ad7d3136?auto=format&fit=crop&w=900&q=80",
+  "Herramientas e Industria":
+    "https://images.unsplash.com/photo-1504148455328-c376907d081c?auto=format&fit=crop&w=900&q=80",
+  "Deportes y Fitness":
+    "https://images.unsplash.com/photo-1517836357463-d25dfeac3438?auto=format&fit=crop&w=900&q=80",
+  "Salud y Cuidado Personal":
+    "https://images.unsplash.com/photo-1556228578-0d85b1a4d571?auto=format&fit=crop&w=900&q=80",
+  Mascotas:
+    "https://images.unsplash.com/photo-1583511655857-d19b40a7a54e?auto=format&fit=crop&w=900&q=80",
+  "Música e Instrumentos":
+    "https://images.unsplash.com/photo-1511379938547-c1f69419868d?auto=format&fit=crop&w=900&q=80",
+  "Libros, Arte y Antigüedades":
+    "https://images.unsplash.com/photo-1512820790803-83ca734da794?auto=format&fit=crop&w=900&q=80",
+  Vehículos:
+    "https://images.unsplash.com/photo-1549399542-7e3f8b79c341?auto=format&fit=crop&w=900&q=80",
+  "Motos y Repuestos":
+    "https://images.unsplash.com/photo-1558981806-ec527fa84c39?auto=format&fit=crop&w=900&q=80",
   "Alquiler de Vehículos":
     "https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&w=900&q=80",
   "Casas de Playa":
     "https://images.unsplash.com/photo-1499793983690-e29da59ef1c2?auto=format&fit=crop&w=900&q=80",
   "Venta de Casas":
     "https://images.unsplash.com/photo-1568605114967-8130f3a36994?auto=format&fit=crop&w=900&q=80",
+  "Terrenos y Locales":
+    "https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=900&q=80",
   Servicios:
     "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=900&q=80",
-  "Relojes y Joyería":
-    "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=900&q=80",
-  Electrónica:
-    "https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=900&q=80",
+  "Lotes y Mayoreo":
+    "https://images.unsplash.com/photo-1553413077-190dd305871c?auto=format&fit=crop&w=900&q=80",
 };
 
 export function getCategoryImage(category) {
@@ -588,7 +648,7 @@ export function getCategoryFeeId(category = "", mode = "", status = "") {
   const s = String(status || "").toUpperCase();
 
   if (/veh[ií]culo|auto|moto/.test(cat)) return "VEHICLE";
-  if (/casa|inmueble|propiedad|bienes ra[ií]ces|terreno/.test(cat)) {
+  if (/casa|inmueble|propiedad|bienes ra[ií]ces|terreno|local/.test(cat)) {
     return "REAL_ESTATE";
   }
   if (s === "LIVE" || m.includes("live") || m.includes("subasta")) {
@@ -1012,4 +1072,3 @@ export function formatLocalAmount(amount, country) {
 export function formatCountryMoney(usdAmount, country) {
   return formatLocalAmount(usdToLocal(usdAmount, country), country);
 }
-
