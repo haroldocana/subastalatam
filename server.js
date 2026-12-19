@@ -14,6 +14,7 @@ import {
 import createCounterOffersRouter from "./routes/counterOffers.js";
 import createMarketplaceAuctionsRouter from "./routes/marketplaceAuctions.js";
 import attachLiveRealtimeSocket from "./routes/liveRealtimeSocket.js";
+import createProductionSecurityRouter from "./routes/productionSecurity.js";
 
 const { Pool } = pg;
 const app = express();
@@ -94,6 +95,16 @@ app.use(
     verify: (req, _res, buf) => {
       req.rawBody = buf.toString("utf8");
     },
+  })
+);
+
+// Seguridad de producción, cabeceras HTTP, rate limiting, recuperación de contraseña, verificación de correo y worker 60s de subastas
+app.use(
+  createProductionSecurityRouter({
+    pool,
+    loadUserContext,
+    requireAdmin,
+    writeLog,
   })
 );
 
@@ -1357,6 +1368,7 @@ app.get("/health", async (_req, res) => {
       ok: true,
       service: "subastalatam-api",
       realtime: "socket.io",
+      securityHardening: true,
       authMode: ALLOW_LEGACY_HEADER_AUTH ? "jwt+legacy" : "jwt-strict",
       aiConfigured: Boolean(GEMINI_API_KEY),
       timestamp: new Date().toISOString(),
@@ -3439,7 +3451,7 @@ attachLiveRealtimeSocket({
 ensureAuthSchemaAndAdminBootstrap().finally(() => {
   httpServer.listen(PORT, () => {
     console.log(
-      `SubastaLatam API + WebSockets Live escuchando en puerto ${PORT}`
+      `SubastaLatam API + WebSockets Live + Seguridad Producción escuchando en puerto ${PORT}`
     );
   });
 });
