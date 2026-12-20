@@ -15,6 +15,10 @@ import createCounterOffersRouter from "./routes/counterOffers.js";
 import createMarketplaceAuctionsRouter from "./routes/marketplaceAuctions.js";
 import attachLiveRealtimeSocket from "./routes/liveRealtimeSocket.js";
 import createProductionSecurityRouter from "./routes/productionSecurity.js";
+import createAffiliatesRouter, {
+  attachReferralOnRegistration,
+  creditAffiliateCommission,
+} from "./routes/affiliates.js";
 
 const { Pool } = pg;
 const app = express();
@@ -635,6 +639,12 @@ app.post("/api/auth/register", async (req, res) => {
       addressLine,
       evidenceUrl,
       legalConsent = null,
+      referralCode = "",
+      utmSource = "",
+      utmMedium = "",
+      utmCampaign = "",
+      privacyOptIn = true,
+      marketingOptIn = false,
     } = req.body || {};
 
     const cleanEmail = String(email || "").trim().toLowerCase();
@@ -740,6 +750,18 @@ app.post("/api/auth/register", async (req, res) => {
 
     const user = userRows[0];
 
+    await attachReferralOnRegistration(pool, {
+      userId: user.id,
+      referralCode,
+      utmSource,
+      utmMedium,
+      utmCampaign,
+      privacyOptIn: privacyOptIn !== false,
+      marketingOptIn: Boolean(marketingOptIn),
+      userEmail: cleanEmail,
+      countryCode: declaredCountry,
+    });
+
     const { rows: appRows } = await pool.query(
       `INSERT INTO public.onboarding_applications (
          user_id, role_type, country_code, full_name_or_business, email,
@@ -786,7 +808,7 @@ app.post("/api/auth/register", async (req, res) => {
       eventType: "REGISTRO_AUTH_JWT",
       actor: cleanEmail,
       countryCode: declaredCountry,
-      detail: `Cuenta creada (rol ${safeRole}, riesgo=${aiEval.riskScore}, decisión IA=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
+      detail: `Cuenta creada (rol ${safeRole}, riesgo=${aiEval.riskScore}, decisión IA=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}, ref=${referralCode || "directo"}).`,
     });
 
     const registerMsg =
@@ -1369,6 +1391,7 @@ app.get("/health", async (_req, res) => {
       service: "subastalatam-api",
       realtime: "socket.io",
       securityHardening: true,
+      affiliatesEnabled: true,
       authMode: ALLOW_LEGACY_HEADER_AUTH ? "jwt+legacy" : "jwt-strict",
       aiConfigured: Boolean(GEMINI_API_KEY),
       timestamp: new Date().toISOString(),
@@ -1575,6 +1598,12 @@ app.post("/api/onboarding/apply", async (req, res) => {
       addressLine,
       evidenceUrl,
       legalConsent = null,
+      referralCode = "",
+      utmSource = "",
+      utmMedium = "",
+      utmCampaign = "",
+      privacyOptIn = true,
+      marketingOptIn = false,
     } = req.body || {};
 
     if (!email || !fullNameOrBusiness || !countryCode || !taxOrNationalId) {
@@ -1703,6 +1732,18 @@ app.post("/api/onboarding/apply", async (req, res) => {
 
     const user = userRows[0];
 
+    await attachReferralOnRegistration(pool, {
+      userId: user.id,
+      referralCode,
+      utmSource,
+      utmMedium,
+      utmCampaign,
+      privacyOptIn: privacyOptIn !== false,
+      marketingOptIn: Boolean(marketingOptIn),
+      userEmail: cleanEmail,
+      countryCode: declaredCountry,
+    });
+
     const { rows: appRows } = await pool.query(
       `INSERT INTO public.onboarding_applications (
          user_id, role_type, country_code, full_name_or_business, email,
@@ -1750,7 +1791,7 @@ app.post("/api/onboarding/apply", async (req, res) => {
       eventType: "SOLICITUD_REGISTRO_ANTIFRAUDE",
       actor: cleanEmail,
       countryCode: declaredCountry,
-      detail: `Rol ${safeRole} evaluado por IA (riesgo=${aiEval.riskScore}, decisión=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}).`,
+      detail: `Rol ${safeRole} evaluado por IA (riesgo=${aiEval.riskScore}, decisión=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}, ref=${referralCode || "directo"}).`,
     });
 
     res.status(201).json({
@@ -3362,14 +3403,34 @@ app.post("/api/webhooks/paypal", async (req, res) => {
 
       if (mappedStatus) {
         const nextPeriodEnd = resource.billing_info?.next_billing_time || null;
-        await pool.query(
+        const { rows: updatedSubs } = await pool.query(
           `UPDATE subscriptions
            SET status = $1,
                current_period_end = COALESCE($2::timestamp, current_period_end),
                updated_at = CURRENT_TIMESTAMP
-           WHERE paypal_subscription_id = $3`,
+           WHERE paypal_subscription_id = $3
+           RETURNING user_id, plan_code`,
           [mappedStatus, nextPeriodEnd, subId]
         );
+
+        if (mappedStatus === "ACTIVE" && updatedSubs[0]?.user_id) {
+          const paidUsd = Number(
+            resource.amount?.total ||
+              resource.billing_info?.last_payment?.amount?.value ||
+              (updatedSubs[0].plan_code === "SELLER_LIVE_PRO" ? 49 : 19)
+          );
+          const refKey =
+            eventType === "PAYMENT.SALE.COMPLETED" && resource.id
+              ? `sale_${resource.id}`
+              : `sub_${subId}_${new Date().toISOString().slice(0, 7)}`;
+          await creditAffiliateCommission(pool, {
+            referredUserId: updatedSubs[0].user_id,
+            sourceType: "SUBSCRIPTION_PAYMENT",
+            referenceId: refKey,
+            grossAmountUsd: paidUsd,
+            notes: `Suscripción ${updatedSubs[0].plan_code} (${eventType})`,
+          });
+        }
 
         await writeLog({
           eventType: `PAYPAL_${eventType}`,
@@ -3430,6 +3491,18 @@ app.use(
     requireApprovedAccess,
     isAdminUser,
     writeLog,
+  })
+);
+
+// Programa de Creadores / Influencers, Referidos (?ref=), Privacidad ARCO y Telemetría First-Party ML
+app.use(
+  createAffiliatesRouter({
+    pool,
+    loadUserContext,
+    requireAdmin,
+    writeLog,
+    frontendBaseUrl:
+      process.env.FRONTEND_URL || "https://subastalatam.onrender.com",
   })
 );
 
