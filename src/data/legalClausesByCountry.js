@@ -1,3 +1,16 @@
+export const PAYMENT_GATEWAY_FEES = {
+  DEFAULT_LATAM: {
+    provider: "PayPal / Visa / Mastercard (LATAM)",
+    ratePercent: 5.4,
+    fixedFeeUsd: 0.3,
+  },
+  US: {
+    provider: "PayPal / Visa / Mastercard (US)",
+    ratePercent: 3.49,
+    fixedFeeUsd: 0.49,
+  },
+};
+
 export const SUBSCRIPTION_PLANS = {
   CATALOG_FREE: {
     id: "CATALOG_FREE",
@@ -5,20 +18,23 @@ export const SUBSCRIPTION_PLANS = {
     monthlyFeeUsd: 0,
     commissionRatePercent: 10,
     commissionDiscountPercent: 0,
+    allowsLive: false,
   },
   SELLER_BASIC: {
     id: "SELLER_BASIC",
-    label: "Vendedor Live Básico",
+    label: "Vendedor Básico (Catálogo)",
     monthlyFeeUsd: 19,
     commissionRatePercent: 7,
     commissionDiscountPercent: 15,
+    allowsLive: false,
   },
   SELLER_LIVE_PRO: {
     id: "SELLER_LIVE_PRO",
-    label: "Live Pro",
+    label: "Subastador Live Pro",
     monthlyFeeUsd: 49,
-    commissionRatePercent: 4.5,
-    commissionDiscountPercent: 30,
+    commissionRatePercent: 5,
+    commissionDiscountPercent: 20,
+    allowsLive: true,
   },
 };
 
@@ -27,7 +43,7 @@ export const CATEGORY_FEE_CAPS = {
     id: "CATALOG_ITEM",
     label: "Catálogo general",
     feeModel: "PERCENT",
-    minFeeUsd: 0.75,
+    minFeeUsd: 1.0,
     capFeeUsd: 250,
     depositSplit: null,
   },
@@ -35,7 +51,7 @@ export const CATEGORY_FEE_CAPS = {
     id: "LIVE_AUCTION",
     label: "Subasta en vivo (Live)",
     feeModel: "PERCENT",
-    minFeeUsd: 1.0,
+    minFeeUsd: 1.25,
     capFeeUsd: 400,
     depositSplit: null,
   },
@@ -103,6 +119,14 @@ export const LEGAL_CLAUSES_BY_COUNTRY = {
     consumerNotice:
       "Sujeto a disposiciones fiscales y de comercio electrónico vigentes en México; operaciones inmobiliarias y automotrices requieren formalización notarial o vehicular local.",
   },
+  BZ: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "BZ",
+    countryName: "Belice",
+    taxLabel: "GST",
+    taxRatePercent: 12.5,
+    platformCommissionPercent: 8,
+  },
   SV: {
     ...DEFAULT_LEGAL_CONFIG,
     countryCode: "SV",
@@ -151,6 +175,14 @@ export const LEGAL_CLAUSES_BY_COUNTRY = {
     taxRatePercent: 18,
     platformCommissionPercent: 8.5,
   },
+  PR: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "PR",
+    countryName: "Puerto Rico",
+    taxLabel: "IVU",
+    taxRatePercent: 11.5,
+    platformCommissionPercent: 8,
+  },
   CO: {
     ...DEFAULT_LEGAL_CONFIG,
     countryCode: "CO",
@@ -193,6 +225,38 @@ export const LEGAL_CLAUSES_BY_COUNTRY = {
     taxRatePercent: 15,
     platformCommissionPercent: 8.5,
   },
+  BO: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "BO",
+    countryName: "Bolivia",
+    taxLabel: "IVA",
+    taxRatePercent: 13,
+    platformCommissionPercent: 8.5,
+  },
+  PY: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "PY",
+    countryName: "Paraguay",
+    taxLabel: "IVA",
+    taxRatePercent: 10,
+    platformCommissionPercent: 8.5,
+  },
+  UY: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "UY",
+    countryName: "Uruguay",
+    taxLabel: "IVA",
+    taxRatePercent: 22,
+    platformCommissionPercent: 8.5,
+  },
+  BR: {
+    ...DEFAULT_LEGAL_CONFIG,
+    countryCode: "BR",
+    countryName: "Brasil",
+    taxLabel: "ICMS / ISS",
+    taxRatePercent: 17,
+    platformCommissionPercent: 8.5,
+  },
   US: {
     ...DEFAULT_LEGAL_CONFIG,
     countryCode: "US",
@@ -214,6 +278,11 @@ export function getLegalConfig(countryCode) {
       countryName: code,
     }
   );
+}
+
+export function getGatewayFeeRule(countryCode) {
+  const code = String(countryCode || "GT").toUpperCase();
+  return PAYMENT_GATEWAY_FEES[code] || PAYMENT_GATEWAY_FEES.DEFAULT_LATAM;
 }
 
 export function getSubscriptionPlan(planId) {
@@ -305,8 +374,11 @@ export function buildTransactionClauses({
   const cfg = getLegalConfig(countryCode);
   const plan = getSubscriptionPlan(planId);
   const capRule = getCategoryFeeCap(categoryId);
+  const gatewayRule = getGatewayFeeRule(cfg.countryCode);
+
   const gross = Math.max(0, Number(grossAmountUsd) || 0);
   const shipping = Math.max(0, Number(shippingUsd) || 0);
+  const totalChargedUsd = Number((gross + shipping).toFixed(2));
 
   const feeCalc = calculateCappedCommissionUsd({
     grossAmountUsd: gross,
@@ -314,6 +386,24 @@ export function buildTransactionClauses({
     categoryId: capRule.id,
     countryFallbackRatePercent: cfg.platformCommissionPercent,
   });
+
+  // Cargo de pasarela PayPal / Tarjeta separado de la comisión neta de SubastaLatam
+  const estimatedGatewayFeeUsd =
+    totalChargedUsd > 0
+      ? Number(
+          (
+            (totalChargedUsd * gatewayRule.ratePercent) / 100 +
+            gatewayRule.fixedFeeUsd
+          ).toFixed(2)
+        )
+      : 0;
+
+  const totalDeductionsUsd = Number(
+    (feeCalc.commissionUsd + estimatedGatewayFeeUsd).toFixed(2)
+  );
+  const estimatedSellerNetUsd = Number(
+    Math.max(0, gross - totalDeductionsUsd).toFixed(2)
+  );
 
   const estimatedTaxUsd = Number(
     (((gross + shipping) * cfg.taxRatePercent) / 100).toFixed(2)
@@ -325,11 +415,14 @@ export function buildTransactionClauses({
     ? `Si el comprador incumple el saldo tras ${cfg.graceHoursForBalance}h sin causa imputable al vendedor, el enganche se liquida bajo arras/penalidad: ${split.platformFeePercent}% SubastaLatam, ${split.sellerCompensationPercent}% vendedor y ${split.disputeReservePercent}% reserva de disputa. Si incumple el vendedor, reembolso íntegro al comprador.`
     : `Incumplimiento, fraude o contracargo improcedente habilita retención preventiva, suspensión de cuenta, débito compensatorio y uso de prueba SHA-256 + tracking HMAC. Tope vigente en ${capRule.label}: $${capRule.capFeeUsd} USD (mínimo $${capRule.minFeeUsd} USD).`;
 
+  const sellerScope = plan.allowsLive
+    ? "Publicar hasta 50 lotes, transmitir SubastaLatam Live en video/audio, recibir saldo neto tras DELIVERED y gestionar cuentas de cobro verificadas."
+    : "Publicar hasta 10 lotes en catálogo y subastas programadas (sin transmisión Live), recibir saldo neto tras DELIVERED y gestionar cuentas de cobro verificadas.";
+
   const accessScopeByRole = {
     BUYER:
-      "Pujar, pagar con métodos tokenizados, descargar certificado SHA-256 y rastrear envío.",
-    SELLER:
-      "Publicar, transmitir Live, recibir saldo neto tras DELIVERED y gestionar cuentas de cobro verificadas.",
+      "Pujar, pagar con PayPal/tarjeta bajo custodia Escrow, descargar certificado SHA-256 y rastrear envío.",
+    SELLER: sellerScope,
     LOGISTICS_PROVIDER:
       "Recibir despachos asignados, firmar webhooks HMAC y cobrar tarifa tras DELIVERED.",
     ADMIN:
@@ -337,7 +430,7 @@ export function buildTransactionClauses({
   };
 
   return {
-    version: "2026.12-latam-v2",
+    version: "2026.12-latam-v3",
     countryCode: cfg.countryCode,
     countryName: cfg.countryName,
     role,
@@ -353,8 +446,14 @@ export function buildTransactionClauses({
       commissionDiscountPercent: feeCalc.commissionDiscountPercent,
       platformCommissionPercent: feeCalc.effectiveRatePercent,
       platformCommissionUsd: feeCalc.commissionUsd,
-      minFeeUsd: feeCalc.minFeeUsd,
-      capFeeUsd: feeCalc.capFeeUsd,
+      gatewayProvider: gatewayRule.provider,
+      gatewayFeePercent: gatewayRule.ratePercent,
+      gatewayFixedFeeUsd: gatewayRule.fixedFeeUsd,
+      estimatedGatewayFeeUsd,
+      totalDeductionsUsd,
+      estimatedSellerNetUsd,
+      minFeeUsd: capRule.minFeeUsd,
+      capFeeUsd: capRule.capFeeUsd,
       minApplied: feeCalc.minApplied,
       cappedApplied: feeCalc.cappedApplied,
       taxLabel: cfg.taxLabel,
@@ -370,12 +469,25 @@ export function buildTransactionClauses({
       {
         id: "PLAN_AND_CAP_RULES",
         title: `Plan ${plan.label} y tope en ${capRule.label}`,
-        text: `Suscripción mensual referencial: $${plan.monthlyFeeUsd} USD. Comisión efectiva: ${feeCalc.effectiveRatePercent}% ($${feeCalc.commissionUsd} USD; rango $${capRule.minFeeUsd}–$${capRule.capFeeUsd} USD).`,
+        text: `Suscripción mensual referencial: $${plan.monthlyFeeUsd} USD. Comisión neta de SubastaLatam: ${feeCalc.effectiveRatePercent}% ($${feeCalc.commissionUsd} USD; rango $${capRule.minFeeUsd}–$${capRule.capFeeUsd} USD). ${
+          plan.allowsLive
+            ? "Incluye transmisión en SubastaLatam Live."
+            : "No incluye transmisión en vivo (requiere plan Subastador Live Pro)."
+        }`,
+      },
+      {
+        id: "PAYMENT_GATEWAY_PASSTHROUGH",
+        title: "Cargo de pasarela de pago (PayPal / Tarjeta) independiente",
+        text: `Las tarifas cobradas por el procesador de pagos (${gatewayRule.provider}: ${gatewayRule.ratePercent}% + $${gatewayRule.fixedFeeUsd.toFixed(
+          2
+        )} USD por transacción; estimado $${estimatedGatewayFeeUsd.toFixed(
+          2
+        )} USD en esta operación) son independientes de la comisión neta de SubastaLatam y se descuentan en la liquidación para preservar el margen de intermediación.`,
       },
       {
         id: "ESCROW_RELEASE",
         title: "Retención hasta entrega verificada",
-        text: "Los fondos de venta y tarifa de transporte permanecen retenidos hasta confirmar DELIVERED y vencer la ventana de disputa.",
+        text: "Los fondos de venta y tarifa de transporte permanecen retenidos en custodia (Escrow) hasta confirmar DELIVERED y vencer la ventana de disputa.",
       },
       {
         id: "PENALTIES_CHARGEBACKS",
