@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import express from "express";
 import pg from "pg";
+import { creditAffiliateCommission } from "./affiliates.js";
 
 const router = express.Router();
 
@@ -42,6 +43,35 @@ const EVENT_RANK = {
   OUT_FOR_DELIVERY: 5,
   DELIVERED: 6,
 };
+
+// Tasas referenciales para normalizar comisiones de afiliados a USD
+const CURRENCY_USD_RATE = {
+  USD: 1,
+  PAB: 1,
+  GTQ: 7.8,
+  MXN: 18.0,
+  BZD: 2.0,
+  HNL: 24.7,
+  NIO: 36.8,
+  CRC: 515.0,
+  DOP: 60.0,
+  COP: 4000.0,
+  PEN: 3.75,
+  CLP: 950.0,
+  ARS: 1050.0,
+  BOB: 6.9,
+  PYG: 7700.0,
+  UYU: 42.0,
+  BRL: 5.7,
+};
+
+function convertToUsd(amount, currencyCode = "USD") {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const code = String(currencyCode || "USD").trim().toUpperCase();
+  const rate = CURRENCY_USD_RATE[code] || 1;
+  return Number((num / rate).toFixed(2));
+}
 
 function sha256Hex(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
@@ -168,6 +198,58 @@ async function resolveOptionalUser(req) {
     if (rows.length > 0) return rows[0];
   }
   return null;
+}
+
+// Acredita comisión de creador (1.5% - 2.0% con maduración de 15 días) al confirmarse entrega DELIVERED
+async function triggerDeliveredOrderAffiliateCommission(updatedLabel, carrierName) {
+  try {
+    if (!updatedLabel?.id) return null;
+
+    const grossLocal =
+      Number(updatedLabel.item_amount) > 0
+        ? Number(updatedLabel.item_amount)
+        : Number(updatedLabel.total_charged_amount || 0);
+    const grossUsd = convertToUsd(grossLocal, updatedLabel.currency_code || "USD");
+    if (grossUsd <= 0) return null;
+
+    const referenceId = `DL-${updatedLabel.id}`;
+    const countryCode = String(updatedLabel.country_code || "GT").toUpperCase();
+    const trackingTag = updatedLabel.tracking_number || referenceId;
+
+    // 1) Prioriza al creador que refirió al comprador
+    if (updatedLabel.buyer_user_id) {
+      const buyerCredit = await creditAffiliateCommission(pool, {
+        referredUserId: updatedLabel.buyer_user_id,
+        sourceType: "ORDER_DELIVERED",
+        referenceId,
+        grossAmountUsd: grossUsd,
+        countryCode,
+        notes: `Entrega confirmada por ${carrierName} · Guía ${trackingTag} (comprador referido).`,
+      });
+      if (buyerCredit?.credited) return buyerCredit;
+    }
+
+    // 2) Si el comprador no tenía referido, acredita al creador que refirió al vendedor (sin duplicar por UNIQUE reference_id)
+    if (updatedLabel.seller_user_id) {
+      const sellerCredit = await creditAffiliateCommission(pool, {
+        referredUserId: updatedLabel.seller_user_id,
+        sourceType: "ORDER_DELIVERED",
+        referenceId,
+        grossAmountUsd: grossUsd,
+        countryCode,
+        notes: `Entrega confirmada por ${carrierName} · Guía ${trackingTag} (vendedor referido).`,
+      });
+      if (sellerCredit?.credited) return sellerCredit;
+    }
+
+    return null;
+  } catch (err) {
+    console.warn(
+      "[TRACKING->AFFILIATES] Aviso acreditando comisión DELIVERED:",
+      err.message
+    );
+    return null;
+  }
 }
 
 // Webhook en tiempo real para transportistas (autenticado por x-carrier-api-key + HMAC opcional)
@@ -350,11 +432,34 @@ router.post("/api/webhooks/tracking", async (req, res) => {
 
     await client.query("COMMIT");
 
+    // Al confirmarse DELIVERED: habilita liberación de escrow y acredita comisión de creador (1.5% - 2.0%)
+    let affiliateCommission = null;
+    if (nextTrackingStatus === "DELIVERED") {
+      await pool
+        .query(
+          `UPDATE public.marketplace_orders
+           SET escrow_status = CASE
+                 WHEN escrow_status = 'HELD_UNTIL_DELIVERED' THEN 'DELIVERED_READY_FOR_RELEASE'
+                 ELSE escrow_status
+               END,
+               updated_at = now()
+           WHERE dispatch_label_id = $1`,
+          [label.id]
+        )
+        .catch(() => {});
+
+      affiliateCommission = await triggerDeliveredOrderAffiliateCommission(
+        updatedLabelRows[0],
+        carrier.carrier_name
+      );
+    }
+
     return res.status(dupRows.length > 0 ? 200 : 201).json({
       ok: true,
       deduplicated: dupRows.length > 0,
       carrier: carrier.carrier_name,
       event: insertedEvent,
+      affiliateCommissionCredited: Boolean(affiliateCommission?.credited),
       shipment: {
         id: updatedLabelRows[0].id,
         tracking_number: updatedLabelRows[0].tracking_number,
