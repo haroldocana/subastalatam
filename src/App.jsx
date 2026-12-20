@@ -28,6 +28,7 @@ import {
   Upload,
   Image as ImageIcon,
   X,
+  Share2,
 } from "lucide-react";
 import {
   COUNTRIES,
@@ -53,6 +54,7 @@ import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import SecurityAccountPanel from "./components/SecurityAccountPanel";
+import AffiliateCreatorStudio from "./components/AffiliateCreatorStudio";
 import { flushProofQueue, listPendingProofs } from "./utils/proofQueue";
 import {
   getAuthToken,
@@ -66,9 +68,80 @@ import {
 const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
 const PENDING_PAYPAL_ORDER_KEY = "subastalatam_pending_paypal_order";
+const ATTRIBUTION_STORAGE_KEY = "subastalatam_attribution_v1";
+const ATTRIBUTION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 días de atribución de creador
+const SESSION_KEY_STORAGE = "subastalatam_session_key_v1";
 
 // Instala el interceptor JWT una sola vez para toda la app y subcomponentes
 installAuthFetchInterceptor(API_URL);
+
+function getOrCreateSessionKey() {
+  try {
+    const existing = sessionStorage.getItem(SESSION_KEY_STORAGE);
+    if (existing) return existing;
+    const created = `sl_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 10)}`;
+    sessionStorage.setItem(SESSION_KEY_STORAGE, created);
+    return created;
+  } catch {
+    return "";
+  }
+}
+
+function normalizeReferralCodeClient(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 24);
+}
+
+function readSavedAttribution() {
+  try {
+    const raw = localStorage.getItem(ATTRIBUTION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (parsed.expiresAt && Date.now() > Number(parsed.expiresAt))) {
+      localStorage.removeItem(ATTRIBUTION_STORAGE_KEY);
+      return null;
+    }
+    return {
+      referralCode: normalizeReferralCodeClient(parsed.referralCode || ""),
+      utmSource: String(parsed.utmSource || "").trim().slice(0, 80),
+      utmMedium: String(parsed.utmMedium || "").trim().slice(0, 80),
+      utmCampaign: String(parsed.utmCampaign || "").trim().slice(0, 120),
+      expiresAt: parsed.expiresAt || Date.now() + ATTRIBUTION_TTL_MS,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveAttribution(next) {
+  const cleaned = {
+    referralCode: normalizeReferralCodeClient(next?.referralCode || ""),
+    utmSource: String(next?.utmSource || "").trim().slice(0, 80),
+    utmMedium: String(next?.utmMedium || "").trim().slice(0, 80),
+    utmCampaign: String(next?.utmCampaign || "").trim().slice(0, 120),
+    savedAt: Date.now(),
+    expiresAt: Date.now() + ATTRIBUTION_TTL_MS,
+  };
+  try {
+    if (
+      cleaned.referralCode ||
+      cleaned.utmSource ||
+      cleaned.utmMedium ||
+      cleaned.utmCampaign
+    ) {
+      localStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(cleaned));
+    }
+  } catch {
+    // Sin acceso a localStorage
+  }
+  return cleaned;
+}
 
 const INITIAL_ACCESS_STATE = {
   can_enter_platform: false,
@@ -280,6 +353,11 @@ export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
   const [view, setView] = useState("marketplace");
 
+  // Atribución de Creadores (?ref=CODIGO) + UTM persistida por 30 días + Opt-in ARCO
+  const [attribution, setAttribution] = useState(() => readSavedAttribution());
+  const [regPrivacyOptIn, setRegPrivacyOptIn] = useState(true);
+  const [regMarketingOptIn, setRegMarketingOptIn] = useState(false);
+
   // En producción (cuando VITE_API_URL está configurado) arrancamos limpios sin datos demo mezclados
   const [runtimeConfig, setRuntimeConfig] = useState({
     productionCleanMode: Boolean(API_URL),
@@ -445,6 +523,82 @@ export default function App() {
     };
     setLogs((prev) => [entry, ...prev]);
   }
+
+  // Telemetría First-Party legal (sin PII, respetando opt-out ARCO del usuario)
+  function trackBehaviorEvent(eventType, details = {}) {
+    if (!API_URL) return;
+    if (currentUser && currentUser.privacy_opt_in === false) return;
+    try {
+      fetch(`${API_URL}/api/affiliates/event`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eventType,
+          userId: currentUser?.id || null,
+          sessionKey: getOrCreateSessionKey(),
+          countryCode: details.countryCode || country.code,
+          categorySlug: details.categorySlug || "",
+          listingId: details.listingId ? String(details.listingId) : "",
+          referralCode: attribution?.referralCode || "",
+          metadata: details.metadata || {},
+        }),
+      }).catch(() => {});
+    } catch {
+      // No bloquear nunca la experiencia del usuario
+    }
+  }
+
+  // Captura automática de ?ref=CODIGO y parámetros UTM (persistencia 30 días + track-click)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const refParam = normalizeReferralCodeClient(
+      params.get("ref") || params.get("referral") || ""
+    );
+    const utmSource = String(params.get("utm_source") || "").trim().slice(0, 80);
+    const utmMedium = String(params.get("utm_medium") || "").trim().slice(0, 80);
+    const utmCampaign = String(params.get("utm_campaign") || "").trim().slice(0, 120);
+
+    if (!refParam && !utmSource && !utmMedium && !utmCampaign) return;
+
+    const existing = readSavedAttribution();
+    const merged = saveAttribution({
+      referralCode: refParam || existing?.referralCode || "",
+      utmSource: utmSource || existing?.utmSource || "",
+      utmMedium: utmMedium || existing?.utmMedium || "",
+      utmCampaign: utmCampaign || existing?.utmCampaign || "",
+    });
+    setAttribution(merged);
+
+    if (API_URL) {
+      const dedupeKey = `sl_tracked_${merged.referralCode || "utm"}_${merged.utmSource}_${merged.utmCampaign}`;
+      let alreadyTracked = false;
+      try {
+        alreadyTracked = Boolean(sessionStorage.getItem(dedupeKey));
+      } catch {
+        alreadyTracked = false;
+      }
+
+      if (!alreadyTracked) {
+        try {
+          sessionStorage.setItem(dedupeKey, "1");
+        } catch {
+          // ignore
+        }
+        fetch(`${API_URL}/api/affiliates/track-click`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            referralCode: merged.referralCode,
+            utmSource: merged.utmSource,
+            utmMedium: merged.utmMedium,
+            utmCampaign: merged.utmCampaign,
+            countryCode: countryCode,
+            sessionKey: getOrCreateSessionKey(),
+          }),
+        }).catch(() => {});
+      }
+    }
+  }, []);
 
   // Cargar configuración runtime de producción y catálogo real desde PostgreSQL
   async function loadCatalogListings(
@@ -856,6 +1010,15 @@ export default function App() {
         escrowStatus: data.order?.escrow_status || "ESCROW_HELD",
       });
 
+      trackBehaviorEvent("PURCHASE_OK", {
+        listingId: data.order?.listing_id || selectedItem?.dbId || "",
+        categorySlug: selectedItem?.category || "",
+        metadata: {
+          paypalOrderId,
+          totalAmount: data.order?.total_amount || null,
+        },
+      });
+
       addLog({
         type: "PAGO_PAYPAL_CAPTURADO",
         actor: activeActorEmail,
@@ -950,6 +1113,11 @@ export default function App() {
       loadAdminApplications();
     } else if (view === "offers" && currentUser?.id) {
       loadMyOffers();
+    } else if (view === "live") {
+      trackBehaviorEvent("JOIN_LIVE", {
+        categorySlug: selectedItem?.category || "live",
+        listingId: selectedItem?.dbId || selectedItem?.id || "",
+      });
     }
   }, [view, isAdminSession, currentUser?.id]);
 
@@ -1097,6 +1265,11 @@ export default function App() {
   function handleLiveBidUsd(item, nextUsd, localLabel = null) {
     if (!item) return;
     setActiveBidByItem((prev) => ({ ...prev, [item.id]: nextUsd }));
+    trackBehaviorEvent("BID_PLACED", {
+      categorySlug: item.category || "",
+      listingId: item.dbId || item.id,
+      metadata: { bidUsd: Number(nextUsd.toFixed(2)) },
+    });
     addLog({
       type: "PUJA_LIVE",
       actor: currentUser?.email || `comprador_${country.code.toLowerCase()}`,
@@ -1332,6 +1505,12 @@ export default function App() {
           phoneNumber: regPhone.trim(),
           addressLine: regAddress.trim() || country.shippingAddress,
           legalConsent: lastLegalConsent,
+          referralCode: attribution?.referralCode || "",
+          utmSource: attribution?.utmSource || "",
+          utmMedium: attribution?.utmMedium || "",
+          utmCampaign: attribution?.utmCampaign || "",
+          privacyOptIn: regPrivacyOptIn,
+          marketingOptIn: regMarketingOptIn,
         }),
       });
       const data = await res.json();
@@ -1357,12 +1536,18 @@ export default function App() {
       setAuthMessage(
         `${data.message} Riesgo antifraude inicial: ${
           data.application?.fraud_risk_score ?? 0
-        }.`
+        }.${
+          attribution?.referralCode
+            ? ` Referido por código: ${attribution.referralCode}.`
+            : ""
+        }`
       );
       addLog({
         type: "REGISTRO_USUARIO",
         actor: cleanEmail,
-        detail: `Cuenta segura creada (${regRoleType}) en ${country.name} en revisión administrativa.`,
+        detail: `Cuenta segura creada (${regRoleType}) en ${country.name}${
+          attribution?.referralCode ? ` · ref=${attribution.referralCode}` : ""
+        }.`,
       });
 
       setRegPassword("");
@@ -1877,6 +2062,10 @@ export default function App() {
     setCheckoutError("");
     setPaymentSuccess(false);
     setPaypalReceipt(null);
+    trackBehaviorEvent("CHECKOUT_START", {
+      categorySlug: item.category || "",
+      listingId: item.dbId || item.id,
+    });
     setView("checkout");
   }
 
@@ -2071,6 +2260,7 @@ export default function App() {
   const navItems = [
     { id: "marketplace", label: "Marketplace", icon: null },
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
+    { id: "creators", label: "Creadores", icon: Share2 },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
     { id: "analytics", label: "Analítica IA", icon: BarChart3 },
     { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
@@ -2205,6 +2395,26 @@ export default function App() {
 
       <main className="sl-main">
         <div className="sl-container">
+          {view === "creators" && (
+            <AffiliateCreatorStudio
+              currentUser={currentUser}
+              isAdmin={isAdminSession}
+              country={country}
+              onGoToAuth={() => {
+                setAuthMessage("");
+                setAuthError("");
+                setView("auth");
+              }}
+              onNotify={(msg) =>
+                addLog({
+                  type: "PROGRAMA_CREADORES",
+                  actor: activeActorEmail,
+                  detail: msg,
+                })
+              }
+            />
+          )}
+
           {view === "subscriptions" && (
             <div className="sl-stack">
               <div className="sl-panel sl-stack" style={{ gap: 14 }}>
@@ -2429,11 +2639,11 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setView("analytics")}
+                      onClick={() => setView("creators")}
                       className="sl-btn sl-btn-light"
                     >
-                      <BarChart3 size={15} />
-                      Analítica IA
+                      <Share2 size={15} />
+                      Programa Creadores
                     </button>
                     <button
                       type="button"
@@ -2731,6 +2941,10 @@ export default function App() {
                                   setSelectedItemId(item.id);
                                   setOfferFeedback("");
                                   setAcceptedOfferLegal(false);
+                                  trackBehaviorEvent("VIEW_LISTING", {
+                                    categorySlug: item.category || "",
+                                    listingId: item.dbId || item.id,
+                                  });
                                   setView("item");
                                 }}
                                 className="sl-btn sl-btn-dark"
@@ -3869,6 +4083,50 @@ export default function App() {
                     </h2>
                   </div>
 
+                  {attribution?.referralCode && (
+                    <div
+                      className="sl-panel"
+                      style={{
+                        padding: "10px 12px",
+                        background: "#eff6ff",
+                        borderColor: "#93c5fd",
+                        color: "#1e3a8a",
+                        fontSize: 12.5,
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <span>
+                        <Sparkles size={13} style={{ display: "inline", marginRight: 5 }} />
+                        Invitado por código de creador:{" "}
+                        <strong>{attribution.referralCode}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            localStorage.removeItem(ATTRIBUTION_STORAGE_KEY);
+                          } catch {
+                            // ignore
+                          }
+                          setAttribution(null);
+                        }}
+                        style={{
+                          border: "none",
+                          background: "transparent",
+                          color: "#1e3a8a",
+                          cursor: "pointer",
+                          fontSize: 11.5,
+                          textDecoration: "underline",
+                        }}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  )}
+
                   <select
                     value={regRoleType}
                     onChange={(e) => {
@@ -3952,6 +4210,42 @@ export default function App() {
                     placeholder={`Dirección física verificable en ${country.name}`}
                     className="sl-input"
                   />
+
+                  {/* Consentimiento de Privacidad First-Party y Marketing Opt-in (ARCO) */}
+                  <div
+                    className="sl-panel sl-stack"
+                    style={{
+                      padding: 10,
+                      gap: 6,
+                      background: "var(--surface-soft)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={regPrivacyOptIn}
+                        onChange={(e) => setRegPrivacyOptIn(e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <span>
+                        Autorizo analítica First-Party anonimizada para mejorar mis
+                        recomendaciones de subastas (revocable en cualquier momento).
+                      </span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={regMarketingOptIn}
+                        onChange={(e) => setRegMarketingOptIn(e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <span>
+                        Quiero recibir alertas de Lives, lotes gancho y ofertas de mis
+                        categorías favoritas (opcional).
+                      </span>
+                    </label>
+                  </div>
 
                   <LegalTermsGate
                     countryCode={country.code}
@@ -4767,6 +5061,9 @@ export default function App() {
           <div className="sl-footer-links">
             <button type="button" onClick={() => setView("subscriptions")}>
               Suscripciones
+            </button>
+            <button type="button" onClick={() => setView("creators")}>
+              Creadores / Afiliados
             </button>
             <button type="button" onClick={() => setView("analytics")}>
               Analítica IA
