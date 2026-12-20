@@ -55,6 +55,11 @@ import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import SecurityAccountPanel from "./components/SecurityAccountPanel";
 import AffiliateCreatorStudio from "./components/AffiliateCreatorStudio";
+import CookieConsentBanner from "./components/CookieConsentBanner";
+import {
+  getCookieConsent,
+  trackMarketingEvent,
+} from "./utils/marketingPixels";
 import { flushProofQueue, listPendingProofs } from "./utils/proofQueue";
 import {
   getAuthToken,
@@ -353,10 +358,11 @@ export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
   const [view, setView] = useState("marketplace");
 
-  // Atribución de Creadores (?ref=CODIGO) + UTM persistida por 30 días + Opt-in ARCO
+  // Atribución de Creadores (?ref=CODIGO) + UTM persistida por 30 días + Opt-in ARCO + Cookies
   const [attribution, setAttribution] = useState(() => readSavedAttribution());
   const [regPrivacyOptIn, setRegPrivacyOptIn] = useState(true);
   const [regMarketingOptIn, setRegMarketingOptIn] = useState(false);
+  const [showCookieSettings, setShowCookieSettings] = useState(false);
 
   // En producción (cuando VITE_API_URL está configurado) arrancamos limpios sin datos demo mezclados
   const [runtimeConfig, setRuntimeConfig] = useState({
@@ -524,10 +530,12 @@ export default function App() {
     setLogs((prev) => [entry, ...prev]);
   }
 
-  // Telemetría First-Party legal (sin PII, respetando opt-out ARCO del usuario)
+  // Telemetría First-Party legal (sin PII, respetando opt-out ARCO y banner de cookies)
   function trackBehaviorEvent(eventType, details = {}) {
     if (!API_URL) return;
     if (currentUser && currentUser.privacy_opt_in === false) return;
+    const cookieConsent = getCookieConsent();
+    if (cookieConsent && cookieConsent.analytics === false) return;
     try {
       fetch(`${API_URL}/api/affiliates/event`, {
         method: "POST",
@@ -1018,6 +1026,14 @@ export default function App() {
           totalAmount: data.order?.total_amount || null,
         },
       });
+      trackMarketingEvent("Purchase", {
+        eventId: `pp_${paypalOrderId}`,
+        value: Number(data.order?.total_amount || 0),
+        currency: data.order?.currency_code || country.currency,
+        contentId: data.order?.listing_id || selectedItem?.dbId || "",
+        contentName: selectedItem?.title || "Compra SubastaLatam",
+        contentCategory: selectedItem?.category || "marketplace",
+      });
 
       addLog({
         type: "PAGO_PAYPAL_CAPTURADO",
@@ -1082,6 +1098,16 @@ export default function App() {
         if (resolvedEmail) {
           refreshSubscriptionAccess(resolvedEmail).then((data) => {
             if (data?.canCreateAuction) {
+              trackMarketingEvent("Subscribe", {
+                contentId: data.planCode || "SELLER_PLAN",
+                contentName: `Suscripción ${data.planCode || "Vendedor"}`,
+                contentCategory: "seller_subscription",
+                currency: "USD",
+                value:
+                  data.planCode === SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.id
+                    ? SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.monthlyFeeUsd
+                    : SUBSCRIPTION_PLANS.SELLER_BASIC.monthlyFeeUsd,
+              });
               setSubStatusMessage(
                 `Suscripción activa (${data.planCode}). Recuerda que el administrador debe validar tu expediente para operar.`
               );
@@ -1179,6 +1205,17 @@ export default function App() {
         return;
       }
 
+      const targetPlan =
+        SELLER_PLANS.find((p) => p.code === planCode) || SELLER_PLANS[0];
+      trackMarketingEvent("InitiateCheckout", {
+        eventId: `sub_${data.subscriptionId || Date.now()}`,
+        value: targetPlan.priceUsd,
+        currency: "USD",
+        contentId: planCode,
+        contentName: targetPlan.name,
+        contentCategory: "seller_subscription",
+      });
+
       addLog({
         type: "SUSCRIPCION_PAYPAL_INICIADA",
         actor: emailToUse,
@@ -1257,9 +1294,22 @@ export default function App() {
     : 0;
 
   function toggleWatchlist(id) {
+    const exists = watchlist.includes(id);
     setWatchlist((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
+    if (!exists) {
+      const target = listings.find((x) => x.id === id);
+      if (target) {
+        trackMarketingEvent("AddToWishlist", {
+          contentId: target.dbId || target.id,
+          contentName: target.title,
+          contentCategory: target.category,
+          value: Number((target.basePriceUsd * country.rate).toFixed(2)),
+          currency: country.currency,
+        });
+      }
+    }
   }
 
   function handleLiveBidUsd(item, nextUsd, localLabel = null) {
@@ -1269,6 +1319,13 @@ export default function App() {
       categorySlug: item.category || "",
       listingId: item.dbId || item.id,
       metadata: { bidUsd: Number(nextUsd.toFixed(2)) },
+    });
+    trackMarketingEvent("LiveBid", {
+      contentId: item.dbId || item.id,
+      contentName: item.title,
+      contentCategory: item.category,
+      value: Number((nextUsd * country.rate).toFixed(2)),
+      currency: country.currency,
     });
     addLog({
       type: "PUJA_LIVE",
@@ -1346,6 +1403,14 @@ export default function App() {
         chargeStatus: data.charge?.status || "PAID",
         proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
         settledAt,
+      });
+      trackMarketingEvent("Purchase", {
+        eventId: `live_${captureId}`,
+        value: Number((bidUsd * country.rate).toFixed(2)),
+        currency: country.currency,
+        contentId: item.dbId || item.id,
+        contentName: item.title,
+        contentCategory: item.category || "live_auction",
       });
       addLog({
         type: "COBRO_LIVE_APROBADO",
@@ -1542,6 +1607,11 @@ export default function App() {
             : ""
         }`
       );
+      trackMarketingEvent("CompleteRegistration", {
+        contentName: regRoleType,
+        contentCategory: country.code,
+        currency: country.currency,
+      });
       addLog({
         type: "REGISTRO_USUARIO",
         actor: cleanEmail,
@@ -2065,6 +2135,15 @@ export default function App() {
     trackBehaviorEvent("CHECKOUT_START", {
       categorySlug: item.category || "",
       listingId: item.dbId || item.id,
+    });
+    const totalUsdForPixel =
+      customUsdTotal !== null ? customUsdTotal : fallbackTotal;
+    trackMarketingEvent("InitiateCheckout", {
+      contentId: item.dbId || item.id,
+      contentName: item.title,
+      contentCategory: item.category,
+      value: Number((totalUsdForPixel * country.rate).toFixed(2)),
+      currency: country.currency,
     });
     setView("checkout");
   }
@@ -2944,6 +3023,13 @@ export default function App() {
                                   trackBehaviorEvent("VIEW_LISTING", {
                                     categorySlug: item.category || "",
                                     listingId: item.dbId || item.id,
+                                  });
+                                  trackMarketingEvent("ViewContent", {
+                                    contentId: item.dbId || item.id,
+                                    contentName: item.title,
+                                    contentCategory: item.category,
+                                    value: Number((bidUsd * country.rate).toFixed(2)),
+                                    currency: country.currency,
                                   });
                                   setView("item");
                                 }}
@@ -5080,9 +5166,26 @@ export default function App() {
             <button type="button" onClick={() => setView("admin")}>
               Administración
             </button>
+            <button type="button" onClick={() => setShowCookieSettings(true)}>
+              Cookies y Privacidad
+            </button>
           </div>
         </div>
       </footer>
+
+      <CookieConsentBanner
+        forceOpen={showCookieSettings}
+        onCloseForceOpen={() => setShowCookieSettings(false)}
+        onConsentUpdated={(consent) =>
+          addLog({
+            type: "PRIVACIDAD_COOKIES",
+            actor: activeActorEmail,
+            detail: `Preferencias guardadas (${consent.version}): analítica=${
+              consent.analytics ? "Sí" : "No"
+            }, marketing=${consent.marketing ? "Sí" : "No"}.`,
+          })
+        }
+      />
     </div>
   );
 }
