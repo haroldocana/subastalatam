@@ -130,6 +130,7 @@ function loadTikTokPixelIfConfigured() {
 
   try {
     if (!window.ttq) {
+      window.TiktokAnalyticsObject = "ttq";
       const ttq = (window.ttq = window.ttq || []);
       ttq.methods = [
         "page",
@@ -278,17 +279,35 @@ export function trackMarketingEvent(eventName, params = {}) {
     }
   }
 
-  // 2) TikTok Pixel
+  // 2) TikTok Pixel (esquema oficial v2: contents, value, currency, event_id en 3er parámetro)
   if (TIKTOK_PIXEL_ID && window.ttq) {
     try {
       const ttEvent = TIKTOK_EVENT_MAP[eventName] || eventName;
       if (ttEvent === "PAGE") {
         window.ttq.page();
       } else {
-        window.ttq.track(ttEvent, {
-          ...safePayload,
-          event_id: eventId,
-        });
+        const ttPayload = {};
+        if (Number.isFinite(valueNum) && valueNum >= 0) {
+          ttPayload.value = Number(valueNum.toFixed(2));
+          ttPayload.currency = currency;
+        }
+        if (params.contentName) {
+          ttPayload.description = String(params.contentName).slice(0, 120);
+        }
+        if (params.contentId) {
+          ttPayload.contents = [
+            {
+              content_id: String(params.contentId),
+              content_type: safePayload.content_type || "product",
+              content_name: safePayload.content_name || "SubastaLatam",
+              quantity: 1,
+              ...(Number.isFinite(valueNum) && valueNum >= 0
+                ? { price: Number(valueNum.toFixed(2)) }
+                : {}),
+            },
+          ];
+        }
+        window.ttq.track(ttEvent, ttPayload, { event_id: eventId });
       }
     } catch {
       // No interrumpir UX
