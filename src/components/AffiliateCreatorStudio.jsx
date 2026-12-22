@@ -218,6 +218,11 @@ export default function AffiliateCreatorStudio({
   const shareUrl = meData?.shareUrl || "";
   const partner = meData?.partner || null;
   const stats = meData?.stats || null;
+  const maxRecurringMonths =
+    meData?.policy?.maxRecurringSubscriptionMonths ||
+    stats?.maxRecurringSubscriptionMonths ||
+    6;
+  const contractVersion = meData?.policy?.contractVersion || "2026.12-creator-v2";
 
   const tiktokBioTemplate = shareUrl
     ? `🔥 Subastas EN VIVO desde Q10 con pago protegido y video SHA-256 👇 ${shareUrl} #AliadoSubastaLatam`
@@ -246,8 +251,11 @@ export default function AffiliateCreatorStudio({
             </h1>
             <p className="sl-muted" style={{ margin: 0 }}>
               Comparte tu enlace oficial en TikTok, Instagram, Facebook o WhatsApp y gana{" "}
-              <strong>20% a 30% recurrente</strong> en suscripciones de vendedores +{" "}
-              <strong>1.5% a 2.0%</strong> en ventas entregadas (con validación PayPal y
+              <strong>
+                10% a 15% recurrente durante los primeros {maxRecurringMonths} meses
+              </strong>{" "}
+              en suscripciones pagadas de vendedores +{" "}
+              <strong>1.0% a 1.5%</strong> en ventas entregadas (con validación PayPal y
               retención anti-contracargos de 15 días).
             </p>
           </div>
@@ -275,22 +283,25 @@ export default function AffiliateCreatorStudio({
           <div className="sl-detail-card" style={{ padding: 12 }}>
             <strong style={{ color: "#92400e" }}>🥉 Bronce (0–9 vendedores)</strong>
             <p className="sl-small sl-muted" style={{ margin: "4px 0 0" }}>
-              <strong>20%</strong> mensual por suscripción de vendedor +{" "}
-              <strong>1.5%</strong> en compras entregadas.
+              <strong>10%</strong> mensual por suscripción de vendedor (hasta{" "}
+              <strong>{maxRecurringMonths} meses</strong>) + <strong>1.0%</strong> en
+              compras entregadas.
             </p>
           </div>
           <div className="sl-detail-card" style={{ padding: 12 }}>
             <strong style={{ color: "#1d4ed8" }}>🥈 Plata (10–24 vendedores)</strong>
             <p className="sl-small sl-muted" style={{ margin: "4px 0 0" }}>
-              <strong>25%</strong> mensual por suscripción de vendedor +{" "}
-              <strong>1.75%</strong> en compras entregadas.
+              <strong>12%</strong> mensual por suscripción de vendedor (hasta{" "}
+              <strong>{maxRecurringMonths} meses</strong>) + <strong>1.25%</strong> en
+              compras entregadas.
             </p>
           </div>
           <div className="sl-detail-card" style={{ padding: 12 }}>
             <strong style={{ color: "#065f46" }}>🥇 Oro (25+ vendedores)</strong>
             <p className="sl-small sl-muted" style={{ margin: "4px 0 0" }}>
-              <strong>30%</strong> mensual por suscripción de vendedor +{" "}
-              <strong>2.0%</strong> en compras entregadas + prioridad en Lives.
+              <strong>15%</strong> mensual por suscripción de vendedor (hasta{" "}
+              <strong>{maxRecurringMonths} meses</strong>) + <strong>1.5%</strong> en
+              compras entregadas + prioridad en Lives.
             </p>
           </div>
         </div>
@@ -428,9 +439,19 @@ export default function AffiliateCreatorStudio({
               style={{ marginTop: 3 }}
             />
             <span>
-              Acepto las <strong>Reglas del Programa de Creadores (2026.12-creator-v1)</strong>:
-              las comisiones se acreditan únicamente sobre pagos confirmados sin contracargo
-              (maduración de 15 días), prohíbe spam/bots o auto-referidos y me comprometo a
+              Acepto los{" "}
+              <strong>
+                Términos para Creadores de Contenido ({contractVersion})
+              </strong>
+              : las comisiones recurrentes sobre suscripciones de vendedores referidos son
+              del <strong>10% al 15%</strong> según nivel y aplican{" "}
+              <strong>
+                únicamente durante los primeros {maxRecurringMonths} meses (6 ciclos
+                mensuales efectivamente pagados)
+              </strong>
+              ; a partir del mes 7 no generan comisión recurrente. Todas las comisiones se
+              acreditan solo sobre pagos confirmados sin contracargo (maduración de 15
+              días), queda prohibido el spam, bots o auto-referidos y me comprometo a
               divulgar mi alianza usando <code>#AliadoSubastaLatam</code> o{" "}
               <code>#Publicidad</code>.
             </span>
@@ -465,8 +486,8 @@ export default function AffiliateCreatorStudio({
               <div>
                 <span className="sl-badge">
                   <Crown size={12} /> Rango {partner.tier_label || partner.tier} ·{" "}
-                  {partner.sub_commission_percent}% Suscripciones ·{" "}
-                  {partner.gmv_commission_percent}% Ventas
+                  {partner.sub_commission_percent}% Suscripciones (máx.{" "}
+                  {maxRecurringMonths} meses) · {partner.gmv_commission_percent}% Ventas
                 </span>
                 <h2 className="sl-panel-title" style={{ margin: "6px 0 2px" }}>
                   Tu enlace oficial de referido ({partner.referral_code})
@@ -757,7 +778,7 @@ export default function AffiliateCreatorStudio({
                   color: "#b45309",
                 }}
               >
-                <AlertTriangle size={14} /> Alerta Churn: Vendedores inactivos (&gt;7 días)
+                <AlertTriangle size={14} /> Alerta Churn: Vendedores inactivos (>7 días)
               </strong>
               {(!adminData.sellerChurnAlerts ||
                 adminData.sellerChurnAlerts.length === 0) ? (
