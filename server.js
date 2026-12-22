@@ -6,7 +6,7 @@ import cors from "cors";
 import pg from "pg";
 import liveProofsRouter from "./routes/liveProofs.js";
 import trackingRouter from "./routes/tracking.js";
-import createMarketplaceOrdersRouter from "./routes/marketplaceOrders.js";
+import createLocalPaymentsRouter from "./routes/localPayments.js";
 import {
   evaluateOnboardingOptionB,
   createAiExtensionsRouter,
@@ -3505,7 +3505,20 @@ app.use(
       process.env.FRONTEND_URL || "https://subastalatam.onrender.com",
   })
 );
-
+// Pagos Locales (Transferencia Bancaria GTQ con Gemini IA, Billetera Poder de Puja Live, Validación DPI + Tarjeta y Conector Visa/Mastercard Recurrente) — PayPal LIVE intacto
+app.use(
+  createLocalPaymentsRouter({
+    pool,
+    loadUserContext,
+    requireApprovedAccess,
+    requireCanBuy,
+    requireAdmin,
+    isAdminUser,
+    writeLog,
+    geminiApiKey: GEMINI_API_KEY,
+    geminiModel: GEMINI_MODEL,
+  })
+);
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
 
