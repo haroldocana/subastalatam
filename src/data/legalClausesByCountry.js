@@ -38,6 +38,36 @@ export const SUBSCRIPTION_PLANS = {
   },
 };
 
+export const CREATOR_AFFILIATE_POLICY = {
+  contractVersion: "2026.12-creator-v2",
+  maxRecurringSubscriptionMonths: 6,
+  maturityDays: 15,
+  requiredDisclosureTags: ["#AliadoSubastaLatam", "#Publicidad"],
+  tiers: {
+    BRONZE: {
+      id: "BRONZE",
+      label: "Bronce",
+      minActiveSellers: 0,
+      subCommissionPercent: 10,
+      gmvCommissionPercent: 1.0,
+    },
+    SILVER: {
+      id: "SILVER",
+      label: "Plata",
+      minActiveSellers: 10,
+      subCommissionPercent: 12,
+      gmvCommissionPercent: 1.25,
+    },
+    GOLD: {
+      id: "GOLD",
+      label: "Oro",
+      minActiveSellers: 25,
+      subCommissionPercent: 15,
+      gmvCommissionPercent: 1.5,
+    },
+  },
+};
+
 export const CATEGORY_FEE_CAPS = {
   CATALOG_ITEM: {
     id: "CATALOG_ITEM",
@@ -362,6 +392,40 @@ export function calculateCappedCommissionUsd({
   };
 }
 
+export function buildCreatorClauses({ countryCode = "GT" } = {}) {
+  const cfg = getLegalConfig(countryCode);
+  const p = CREATOR_AFFILIATE_POLICY;
+
+  return {
+    version: p.contractVersion,
+    countryCode: cfg.countryCode,
+    countryName: cfg.countryName,
+    policy: p,
+    clauses: [
+      {
+        id: "CREATOR_RECURRING_6_MONTHS",
+        title: `Comisiones recurrentes limitadas a ${p.maxRecurringSubscriptionMonths} meses`,
+        text: `Las comisiones recurrentes por suscripción de vendedores referidos son del ${p.tiers.BRONZE.subCommissionPercent}% (Bronce), ${p.tiers.SILVER.subCommissionPercent}% (Plata) o ${p.tiers.GOLD.subCommissionPercent}% (Oro) y aplican exclusivamente durante los primeros ${p.maxRecurringSubscriptionMonths} meses (6 ciclos mensuales efectivamente pagados). A partir del séptimo (7.º) mes, la suscripción deja de generar comisión recurrente.`,
+      },
+      {
+        id: "CREATOR_GMV_AND_MATURITY",
+        title: `Comisión por ventas entregadas y maduración de ${p.maturityDays} días`,
+        text: `Las ventas entregadas (DELIVERED) generan ${p.tiers.BRONZE.gmvCommissionPercent}% a ${p.tiers.GOLD.gmvCommissionPercent}% según rango. Toda comisión permanece en maduración por ${p.maturityDays} días para prevención de reembolsos o contracargos; en caso de disputa o reversión, la comisión queda anulada.`,
+      },
+      {
+        id: "CREATOR_ANTI_FRAUD_DISCLOSURE",
+        title: "Prohibición de auto-referidos y transparencia publicitaria",
+        text: `Queda estrictamente prohibido el uso de bots, spam, tráfico incentivado fraudulento o auto-referidos. El creador se obliga a divulgar su vínculo comercial usando ${p.requiredDisclosureTags.join(" o ")}.`,
+      },
+      {
+        id: "CREATOR_JURISDICTION",
+        title: `Cumplimiento fiscal y local (${cfg.countryName})`,
+        text: `El creador actúa como aliado comercial independiente y es responsable de sus obligaciones fiscales locales en ${cfg.countryName}. ${cfg.consumerNotice}`,
+      },
+    ],
+  };
+}
+
 export function buildTransactionClauses({
   countryCode = "GT",
   role = "BUYER",
@@ -423,14 +487,60 @@ export function buildTransactionClauses({
     BUYER:
       "Pujar, pagar con PayPal/tarjeta bajo custodia Escrow, descargar certificado SHA-256 y rastrear envío.",
     SELLER: sellerScope,
+    CREATOR: `Promocionar SubastaLatam con código de referido oficial y recibir comisiones de 10% a 15% en suscripciones de vendedores durante los primeros ${CREATOR_AFFILIATE_POLICY.maxRecurringSubscriptionMonths} meses + 1.0% a 1.5% en compras entregadas.`,
     LOGISTICS_PROVIDER:
       "Recibir despachos asignados, firmar webhooks HMAC y cobrar tarifa tras DELIVERED.",
     ADMIN:
       "Aprobar expedientes, auditar disputas, revocar claves courier y liberar retenciones.",
   };
 
+  const baseClauses = [
+    {
+      id: "MANDATE_INTERMEDIATION",
+      title: "Mandato de intermediación y no responsabilidad por vicios ocultos",
+      text: "SubastaLatam actúa como plataforma tecnológica de intermediación; no es propietario del bien salvo indicación expresa ni garantiza títulos registrales sin revisión notarial.",
+    },
+    {
+      id: "PLAN_AND_CAP_RULES",
+      title: `Plan ${plan.label} y tope en ${capRule.label}`,
+      text: `Suscripción mensual referencial: $${plan.monthlyFeeUsd} USD. Comisión neta de SubastaLatam: ${feeCalc.effectiveRatePercent}% ($${feeCalc.commissionUsd} USD; rango $${capRule.minFeeUsd}–$${capRule.capFeeUsd} USD). ${
+        plan.allowsLive
+          ? "Incluye transmisión en SubastaLatam Live."
+          : "No incluye transmisión en vivo (requiere plan Subastador Live Pro)."
+      }`,
+    },
+    {
+      id: "PAYMENT_GATEWAY_PASSTHROUGH",
+      title: "Cargo de pasarela de pago (PayPal / Tarjeta) independiente",
+      text: `Las tarifas cobradas por el procesador de pagos (${gatewayRule.provider}: ${gatewayRule.ratePercent}% + $${gatewayRule.fixedFeeUsd.toFixed(
+        2
+      )} USD por transacción; estimado $${estimatedGatewayFeeUsd.toFixed(
+        2
+      )} USD en esta operación) son independientes de la comisión neta de SubastaLatam y se descuentan en la liquidación para preservar el margen de intermediación.`,
+    },
+    {
+      id: "ESCROW_RELEASE",
+      title: "Retención hasta entrega verificada",
+      text: "Los fondos de venta y tarifa de transporte permanecen retenidos en custodia (Escrow) hasta confirmar DELIVERED y vencer la ventana de disputa.",
+    },
+    {
+      id: "PENALTIES_CHARGEBACKS",
+      title: "Penalizaciones, enganche y contracargos",
+      text: penaltySummary,
+    },
+    {
+      id: "JURISDICTION_NOTICE",
+      title: `Cumplimiento local (${cfg.countryName})`,
+      text: cfg.consumerNotice,
+    },
+  ];
+
+  if (role === "CREATOR" || operationType === "CREATOR_ENROLLMENT") {
+    baseClauses.unshift(...buildCreatorClauses({ countryCode: cfg.countryCode }).clauses);
+  }
+
   return {
-    version: "2026.12-latam-v3",
+    version: "2026.12-latam-v4",
     countryCode: cfg.countryCode,
     countryName: cfg.countryName,
     role,
@@ -460,45 +570,6 @@ export function buildTransactionClauses({
       taxRatePercent: cfg.taxRatePercent,
       estimatedTaxUsd,
     },
-    clauses: [
-      {
-        id: "MANDATE_INTERMEDIATION",
-        title: "Mandato de intermediación y no responsabilidad por vicios ocultos",
-        text: "SubastaLatam actúa como plataforma tecnológica de intermediación; no es propietario del bien salvo indicación expresa ni garantiza títulos registrales sin revisión notarial.",
-      },
-      {
-        id: "PLAN_AND_CAP_RULES",
-        title: `Plan ${plan.label} y tope en ${capRule.label}`,
-        text: `Suscripción mensual referencial: $${plan.monthlyFeeUsd} USD. Comisión neta de SubastaLatam: ${feeCalc.effectiveRatePercent}% ($${feeCalc.commissionUsd} USD; rango $${capRule.minFeeUsd}–$${capRule.capFeeUsd} USD). ${
-          plan.allowsLive
-            ? "Incluye transmisión en SubastaLatam Live."
-            : "No incluye transmisión en vivo (requiere plan Subastador Live Pro)."
-        }`,
-      },
-      {
-        id: "PAYMENT_GATEWAY_PASSTHROUGH",
-        title: "Cargo de pasarela de pago (PayPal / Tarjeta) independiente",
-        text: `Las tarifas cobradas por el procesador de pagos (${gatewayRule.provider}: ${gatewayRule.ratePercent}% + $${gatewayRule.fixedFeeUsd.toFixed(
-          2
-        )} USD por transacción; estimado $${estimatedGatewayFeeUsd.toFixed(
-          2
-        )} USD en esta operación) son independientes de la comisión neta de SubastaLatam y se descuentan en la liquidación para preservar el margen de intermediación.`,
-      },
-      {
-        id: "ESCROW_RELEASE",
-        title: "Retención hasta entrega verificada",
-        text: "Los fondos de venta y tarifa de transporte permanecen retenidos en custodia (Escrow) hasta confirmar DELIVERED y vencer la ventana de disputa.",
-      },
-      {
-        id: "PENALTIES_CHARGEBACKS",
-        title: "Penalizaciones, enganche y contracargos",
-        text: penaltySummary,
-      },
-      {
-        id: "JURISDICTION_NOTICE",
-        title: `Cumplimiento local (${cfg.countryName})`,
-        text: cfg.consumerNotice,
-      },
-    ],
+    clauses: baseClauses,
   };
 }
