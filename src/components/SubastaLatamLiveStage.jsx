@@ -43,6 +43,7 @@ import { enqueueProofClip } from "../utils/proofQueue";
 import { uploadProofClipWithRetry } from "../utils/uploadProofClip";
 import { getAuthToken } from "../utils/authSession";
 import { useLiveWebRtc } from "../utils/useLiveWebRtc";
+import SocialInviteHub from "./SocialInviteHub";
 
 const GESTURE_ICONS = [
   { id: "heart", emoji: "❤️", label: "Corazón" },
@@ -3917,6 +3918,15 @@ export default function SubastaLatamLiveStage({
                     : "Cerrar ya y adjudicar ganador"}
                 </button>
               </div>
+
+              {/* 4. Invitar audiencia desde WhatsApp, Facebook, Instagram y TikTok */}
+              <SocialInviteHub
+                title={stageItem?.title || liveTitleInput}
+                countryName={country?.name || "Guatemala"}
+                campaign="subastalatam_live"
+                dark
+                onNotify={(msg) => setBannerNotice(msg)}
+              />
             </div>
           )}
 
