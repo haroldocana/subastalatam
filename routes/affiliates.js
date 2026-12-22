@@ -19,8 +19,48 @@ const VALID_BEHAVIOR_EVENTS = new Set([
   "PURCHASE_OK",
 ]);
 
-export const CREATOR_CONTRACT_VERSION = "2026.12-creator-v1";
+export const CREATOR_CONTRACT_VERSION = "2026.12-creator-v2";
 export const PRIVACY_POLICY_VERSION = "2026.12-privacy-v1";
+export const MAX_RECURRING_SUBSCRIPTION_MONTHS = 6;
+
+export const AFFILIATE_TIERS = {
+  BRONZE: {
+    tier: "BRONZE",
+    label: "Bronce",
+    minActiveSellers: 0,
+    subCommissionPercent: 10,
+    gmvCommissionPercent: 1.0,
+  },
+  SILVER: {
+    tier: "SILVER",
+    label: "Plata",
+    minActiveSellers: 10,
+    subCommissionPercent: 12,
+    gmvCommissionPercent: 1.25,
+  },
+  GOLD: {
+    tier: "GOLD",
+    label: "Oro",
+    minActiveSellers: 25,
+    subCommissionPercent: 15,
+    gmvCommissionPercent: 1.5,
+  },
+};
+
+export function getAffiliatePolicySummary() {
+  return {
+    contractVersion: CREATOR_CONTRACT_VERSION,
+    privacyPolicyVersion: PRIVACY_POLICY_VERSION,
+    maxRecurringSubscriptionMonths: MAX_RECURRING_SUBSCRIPTION_MONTHS,
+    maturityDays: 15,
+    tiers: [
+      AFFILIATE_TIERS.BRONZE,
+      AFFILIATE_TIERS.SILVER,
+      AFFILIATE_TIERS.GOLD,
+    ],
+    recurringTermsClause: `Las comisiones recurrentes por suscripción de vendedores referidos aplican únicamente durante los primeros ${MAX_RECURRING_SUBSCRIPTION_MONTHS} meses (6 ciclos mensuales efectivamente pagados y sin contracargo). A partir del mes 7, la suscripción deja de generar comisión recurrente.`,
+  };
+}
 
 function sha256Hex(value) {
   return crypto.createHash("sha256").update(String(value)).digest("hex");
@@ -51,33 +91,30 @@ function generateDefaultReferralCode(displayName = "", userId = "") {
 
 export function computeAffiliateTier(activeSellersCount = 0) {
   const count = Number(activeSellersCount) || 0;
-  if (count >= 25) {
+  if (count >= AFFILIATE_TIERS.GOLD.minActiveSellers) {
     return {
-      tier: "GOLD",
-      label: "Oro",
-      subCommissionPercent: 30,
-      gmvCommissionPercent: 2.0,
+      ...AFFILIATE_TIERS.GOLD,
       nextTier: null,
       sellersNeededForNext: 0,
     };
   }
-  if (count >= 10) {
+  if (count >= AFFILIATE_TIERS.SILVER.minActiveSellers) {
     return {
-      tier: "SILVER",
-      label: "Plata",
-      subCommissionPercent: 25,
-      gmvCommissionPercent: 1.75,
+      ...AFFILIATE_TIERS.SILVER,
       nextTier: "GOLD",
-      sellersNeededForNext: Math.max(0, 25 - count),
+      sellersNeededForNext: Math.max(
+        0,
+        AFFILIATE_TIERS.GOLD.minActiveSellers - count
+      ),
     };
   }
   return {
-    tier: "BRONZE",
-    label: "Bronce",
-    subCommissionPercent: 20,
-    gmvCommissionPercent: 1.5,
+    ...AFFILIATE_TIERS.BRONZE,
     nextTier: "SILVER",
-    sellersNeededForNext: Math.max(0, 10 - count),
+    sellersNeededForNext: Math.max(
+      0,
+      AFFILIATE_TIERS.SILVER.minActiveSellers - count
+    ),
   };
 }
 
@@ -215,6 +252,29 @@ export async function creditAffiliateCommission(
       return { credited: false, reason: "PARTNER_INACTIVE" };
     }
 
+    // Tope estricto de 6 meses (6 ciclos pagados) para comisiones recurrentes de suscripción
+    let cycleTag = "";
+    if (sourceType === "SUBSCRIPTION_PAYMENT") {
+      const { rows: cycleRows } = await pool.query(
+        `SELECT COUNT(*)::int AS paid_cycles
+         FROM public.affiliate_commissions
+         WHERE affiliate_user_id = $1
+           AND referred_user_id = $2
+           AND source_type = 'SUBSCRIPTION_PAYMENT'
+           AND status <> 'REVERSED'`,
+        [partner.user_id, referredUserId]
+      );
+      const paidCycles = Number(cycleRows[0]?.paid_cycles || 0);
+      if (paidCycles >= MAX_RECURRING_SUBSCRIPTION_MONTHS) {
+        return {
+          credited: false,
+          reason: "MAX_RECURRING_MONTHS_REACHED",
+          maxRecurringMonths: MAX_RECURRING_SUBSCRIPTION_MONTHS,
+        };
+      }
+      cycleTag = ` [Mes ${paidCycles + 1}/${MAX_RECURRING_SUBSCRIPTION_MONTHS}]`;
+    }
+
     // Recalcula rango del creador según vendedores activos referidos
     const { rows: activeSellerRows } = await pool.query(
       `SELECT COUNT(*)::int AS total
@@ -228,7 +288,8 @@ export async function creditAffiliateCommission(
 
     if (
       tierInfo.tier !== partner.tier ||
-      Number(partner.sub_commission_percent) !== tierInfo.subCommissionPercent
+      Number(partner.sub_commission_percent) !== tierInfo.subCommissionPercent ||
+      Number(partner.gmv_commission_percent) !== tierInfo.gmvCommissionPercent
     ) {
       await pool.query(
         `UPDATE public.affiliate_partners
@@ -255,6 +316,8 @@ export async function creditAffiliateCommission(
       return { credited: false, reason: "ZERO_COMMISSION" };
     }
 
+    const finalNotes = `${String(notes || "").trim()}${cycleTag}`.trim().slice(0, 240);
+
     const { rows: inserted } = await pool.query(
       `INSERT INTO public.affiliate_commissions (
          affiliate_user_id, referred_user_id, referral_code,
@@ -275,7 +338,7 @@ export async function creditAffiliateCommission(
         gross,
         ratePercent,
         commissionUsd,
-        String(notes || "").slice(0, 240),
+        finalNotes,
       ]
     );
 
@@ -306,6 +369,11 @@ export default function createAffiliatesRouter({
     .split(",")[0]
     .trim()
     .replace(/\/+$/, "");
+
+  // 0) Política vigente del Programa de Creadores (pública para sincronizar UI y términos)
+  router.get("/api/affiliates/policy", (_req, res) => {
+    res.json({ ok: true, policy: getAffiliatePolicySummary() });
+  });
 
   // 1) Registrar clic de referido + UTM (público y liviano)
   router.post("/api/affiliates/track-click", async (req, res) => {
@@ -449,7 +517,7 @@ export default function createAffiliatesRouter({
       if (!acceptedTerms) {
         return res.status(400).json({
           error:
-            "Debes aceptar las reglas del Programa de Creadores y transparencia publicitaria (#AliadoSubastaLatam).",
+            "Debes aceptar las reglas del Programa de Creadores (incluyendo el tope de 6 meses en comisiones recurrentes de suscripción y #AliadoSubastaLatam).",
         });
       }
 
@@ -464,14 +532,22 @@ export default function createAffiliatesRouter({
            SET primary_platform = $2,
                social_handle = $3,
                payout_paypal_email = $4,
+               contract_version = $5,
                updated_at = NOW()
            WHERE id = $1
            RETURNING *`,
-          [current.id, platform, socialHandle, payoutPaypalEmail]
+          [
+            current.id,
+            platform,
+            socialHandle,
+            payoutPaypalEmail,
+            CREATOR_CONTRACT_VERSION,
+          ]
         );
         return res.json({
           ok: true,
           partner: updated.rows[0],
+          policy: getAffiliatePolicySummary(),
           shareUrl: `${baseUrl}/?ref=${encodeURIComponent(updated.rows[0].referral_code)}`,
           message: "Perfil de Creador actualizado correctamente.",
         });
@@ -495,8 +571,9 @@ export default function createAffiliatesRouter({
         });
       }
 
+      const bronze = AFFILIATE_TIERS.BRONZE;
       const consentHash = sha256Hex(
-        `${CREATOR_CONTRACT_VERSION}|u:${user.id}|code:${desiredCode}|handle:${socialHandle}|paypal:${payoutPaypalEmail}`
+        `${CREATOR_CONTRACT_VERSION}|u:${user.id}|code:${desiredCode}|handle:${socialHandle}|paypal:${payoutPaypalEmail}|maxMonths:${MAX_RECURRING_SUBSCRIPTION_MONTHS}`
       );
 
       const { rows } = await pool.query(
@@ -506,7 +583,7 @@ export default function createAffiliatesRouter({
            tier, sub_commission_percent, gmv_commission_percent,
            status, contract_version, consent_hash
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'BRONZE', 20.00, 1.50, 'ACTIVE', $8, $9)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'ACTIVE', $11, $12)
          RETURNING *`,
         [
           user.id,
@@ -516,6 +593,9 @@ export default function createAffiliatesRouter({
           socialHandle,
           String(user.country_code || "GT").toUpperCase(),
           payoutPaypalEmail,
+          bronze.tier,
+          bronze.subCommissionPercent,
+          bronze.gmvCommissionPercent,
           CREATOR_CONTRACT_VERSION,
           consentHash,
         ]
@@ -525,12 +605,13 @@ export default function createAffiliatesRouter({
         eventType: "CREATOR_ENROLLED",
         actor: user.email || String(user.id),
         countryCode: user.country_code || "GT",
-        detail: `Creador afiliado ${desiredCode} (${platform}: ${socialHandle}) · hash ${consentHash.slice(0, 16)}.`,
+        detail: `Creador afiliado ${desiredCode} (${platform}: ${socialHandle}) · contrato ${CREATOR_CONTRACT_VERSION} (tope ${MAX_RECURRING_SUBSCRIPTION_MONTHS}m) · hash ${consentHash.slice(0, 16)}.`,
       });
 
       res.status(201).json({
         ok: true,
         partner: rows[0],
+        policy: getAffiliatePolicySummary(),
         shareUrl: `${baseUrl}/?ref=${encodeURIComponent(rows[0].referral_code)}`,
         message: `¡Bienvenido al Programa de Creadores! Tu código ${rows[0].referral_code} ya está activo.`,
       });
@@ -552,6 +633,7 @@ export default function createAffiliatesRouter({
         [user.id]
       );
       const partner = partnerRows[0] || null;
+      const policy = getAffiliatePolicySummary();
 
       const privacy = {
         privacyOptIn: user.privacy_opt_in !== false,
@@ -565,6 +647,7 @@ export default function createAffiliatesRouter({
           enrolled: false,
           partner: null,
           shareUrl: null,
+          policy,
           privacy,
         });
       }
@@ -617,6 +700,7 @@ export default function createAffiliatesRouter({
 
       res.json({
         enrolled: true,
+        policy,
         partner: {
           ...partner,
           tier: tierInfo.tier,
@@ -637,6 +721,7 @@ export default function createAffiliatesRouter({
           totalGeneratedUsd: Number(commStats.total_generated_usd || 0),
           nextTier: tierInfo.nextTier,
           sellersNeededForNext: tierInfo.sellersNeededForNext,
+          maxRecurringSubscriptionMonths: MAX_RECURRING_SUBSCRIPTION_MONTHS,
         },
         recentCommissions: recentCommRes.rows,
         recentReferrals: recentRefsRes.rows.map((r) => ({
@@ -763,6 +848,7 @@ export default function createAffiliatesRouter({
         res.json({
           ok: true,
           maturedNow,
+          policy: getAffiliatePolicySummary(),
           partners: partnersRes.rows,
           commissions: commissionsRes.rows,
           mlSignals30d: mlSignalsRes.rows,
