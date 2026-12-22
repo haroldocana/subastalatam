@@ -9,6 +9,22 @@ const VIEWER_COUNT_FLUSH_MS = 1500;
 const REACTION_FLUSH_MS = 400;
 const BUYER_ACCESS_CACHE_TTL_MS = 30 * 1000;
 const IDLE_ROOM_TTL_MS = 30 * 60 * 1000;
+const CLOCK_TICK_MS = 250;
+const ALLOWED_RESET_PRESETS = [5, 10, 15, 20, 30];
+
+function clampTimerSeconds(value, fallback = 10, min = 3, max = 300) {
+  const num = Math.round(Number(value));
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function getRemainingSeconds(room, now = Date.now()) {
+  if (!room.timerRunning || !room.endsAtMs) {
+    return Math.max(0, Math.ceil(Number(room.secondsLeft) || 0));
+  }
+  const remainingMs = Math.max(0, room.endsAtMs - now);
+  return Math.ceil(remainingMs / 1000);
+}
 
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input)
@@ -94,9 +110,12 @@ function createInitialRoomState(roomId) {
     currencySymbol: "Q",
     currencyCode: "GTQ",
     defaultDuration: 20,
+    resetSeconds: 10, // Presets sugeridos: 5, 10, 15, 20, 30 o personalizado
     secondsLeft: 20,
+    endsAtMs: null, // Timestamp exacto de cierre en servidor (ms)
+    lastBroadcastSec: 20,
     timerRunning: false,
-    antiSniping: true,
+    antiSniping: false, // Por defecto el reinicio lo maneja directamente el vendedor
     lotState: "STANDBY", // "STANDBY" | "LIVE" | "WON" | "ENDED_NO_BIDS"
     currentPriceLocal: 10,
     bidsCount: 0,
@@ -113,6 +132,8 @@ function createInitialRoomState(roomId) {
 }
 
 function toPublicRoomSnapshot(room, livekitEnabled) {
+  const now = Date.now();
+  const secondsLeft = getRemainingSeconds(room, now);
   const nextBidLocal =
     room.bidsCount === 0
       ? Number(room.minAuctionPriceLocal)
@@ -136,7 +157,10 @@ function toPublicRoomSnapshot(room, livekitEnabled) {
     currencySymbol: room.currencySymbol,
     currencyCode: room.currencyCode,
     defaultDuration: room.defaultDuration,
-    secondsLeft: room.secondsLeft,
+    resetSeconds: room.resetSeconds,
+    resetPresets: ALLOWED_RESET_PRESETS,
+    secondsLeft,
+    endsAtMs: room.timerRunning ? room.endsAtMs : null,
     timerRunning: room.timerRunning,
     antiSniping: room.antiSniping,
     lotState: room.lotState,
@@ -156,7 +180,7 @@ function toPublicRoomSnapshot(room, livekitEnabled) {
     liveCaptionText: room.liveCaptionText,
     chatMessages: room.chatMessages.slice(-40),
     viewersCount: room.viewersCount,
-    serverTime: Date.now(),
+    serverTime: now,
   };
 }
 
@@ -284,6 +308,17 @@ export default function attachLiveRealtimeSocket({
     );
   }
 
+  function setRoomClockRunning(room, seconds) {
+    const sec = clampTimerSeconds(seconds, room.defaultDuration || 20);
+    const now = Date.now();
+    room.secondsLeft = sec;
+    room.endsAtMs = now + sec * 1000;
+    room.lastBroadcastSec = sec;
+    room.timerRunning = true;
+    room.lotState = "LIVE";
+    room.auctionOverlayVisible = true;
+  }
+
   function canControlRoom(user, room) {
     if (!user) return false;
     if (isAdminUser(user)) return true;
@@ -359,7 +394,9 @@ export default function attachLiveRealtimeSocket({
 
   function settleRoomLot(room, reason = "TIMER_ZERO") {
     room.timerRunning = false;
+    room.endsAtMs = null;
     room.secondsLeft = 0;
+    room.lastBroadcastSec = 0;
 
     if (room.bidsCount === 0 || !room.highestBidder) {
       room.lotState = "ENDED_NO_BIDS";
@@ -427,21 +464,31 @@ export default function attachLiveRealtimeSocket({
     });
   }
 
-  // Reloj maestro en el servidor (1 tick por segundo para todas las salas activas)
+  // Reloj maestro calibrado por timestamp exacto en servidor (revisa cada 250ms)
   const masterTicker = setInterval(() => {
     const now = Date.now();
     for (const [roomKey, room] of rooms.entries()) {
       if (room.timerRunning && room.lotState === "LIVE") {
-        if (room.secondsLeft <= 1) {
+        if (!room.endsAtMs) {
+          room.endsAtMs = now + Math.max(1, room.secondsLeft) * 1000;
+        }
+        const remainingMs = room.endsAtMs - now;
+        if (remainingMs <= 0) {
           settleRoomLot(room, "TIMER_ZERO");
         } else {
-          room.secondsLeft -= 1;
-          io.to(`live:${room.roomId}`).emit("live:tick", {
-            roomId: room.roomId,
-            secondsLeft: room.secondsLeft,
-            timerRunning: room.timerRunning,
-            lotState: room.lotState,
-          });
+          const secLeft = Math.ceil(remainingMs / 1000);
+          room.secondsLeft = secLeft;
+          if (secLeft !== room.lastBroadcastSec) {
+            room.lastBroadcastSec = secLeft;
+            io.to(`live:${room.roomId}`).emit("live:tick", {
+              roomId: room.roomId,
+              secondsLeft: secLeft,
+              endsAtMs: room.endsAtMs,
+              serverTime: now,
+              timerRunning: room.timerRunning,
+              lotState: room.lotState,
+            });
+          }
         }
       } else if (
         room.viewersCount === 0 &&
@@ -451,7 +498,7 @@ export default function attachLiveRealtimeSocket({
         rooms.delete(roomKey);
       }
     }
-  }, 1000);
+  }, CLOCK_TICK_MS);
 
   if (typeof masterTicker.unref === "function") {
     masterTicker.unref();
@@ -593,7 +640,6 @@ export default function attachLiveRealtimeSocket({
         });
       }
 
-      // Identidad opaca sin PII (requerimiento oficial de seguridad LiveKit)
       const shortNonce = crypto.randomBytes(4).toString("hex");
       const identity = canPublish
         ? `host_u${socket.user?.id || "admin"}_${shortNonce}`
@@ -679,7 +725,6 @@ export default function attachLiveRealtimeSocket({
         return ack?.({ ok: false, reason: "IS_HOST" });
       }
 
-      // En modo LiveKit SFU NO enviamos señal P2P al vendedor para proteger su ancho de banda
       const livekitNow = getLiveKitConfig().enabled;
       if (livekitNow) {
         return ack?.({
@@ -724,7 +769,7 @@ export default function attachLiveRealtimeSocket({
     });
 
     // =======================================================================
-    // CONTROLES DEL VENDEDOR (LOTE, RELOJ, MARQUESINA, SUBTÍTULOS CC)
+    // CONTROLES DEL VENDEDOR (LOTE, RELOJ CALIBRADO, REINICIO DIRECTO, CC)
     // =======================================================================
     socket.on("live:host_launch_lot", (payload = {}, ack) => {
       const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
@@ -743,10 +788,8 @@ export default function attachLiveRealtimeSocket({
 
       const minPrice = Math.max(1, Number(payload.minAuctionPriceLocal) || 10);
       const increment = Math.max(1, Number(payload.bidIncrementLocal) || 1);
-      const duration = Math.min(
-        300,
-        Math.max(5, Math.round(Number(payload.durationSeconds) || 20))
-      );
+      const duration = clampTimerSeconds(payload.durationSeconds, 20, 3, 300);
+      const resetSec = clampTimerSeconds(payload.resetSeconds, room.resetSeconds || 10, 3, 300);
       const shipping = Math.max(0, Number(payload.shippingLocal) || 0);
 
       room.activeItem = payload.item || room.activeItem;
@@ -767,15 +810,23 @@ export default function attachLiveRealtimeSocket({
       }
 
       room.defaultDuration = duration;
-      room.secondsLeft = duration;
+      room.resetSeconds = resetSec;
       room.currentPriceLocal = room.minAuctionPriceLocal;
       room.bidsCount = 0;
       room.highestBidder = null;
       room.highestMaxProxy = null;
       room.lastWinner = null;
       room.auctionOverlayVisible = true;
-      room.lotState = payload.autoStartClock ? "LIVE" : "STANDBY";
-      room.timerRunning = Boolean(payload.autoStartClock);
+
+      if (payload.autoStartClock) {
+        setRoomClockRunning(room, duration);
+      } else {
+        room.secondsLeft = duration;
+        room.endsAtMs = null;
+        room.lastBroadcastSec = duration;
+        room.lotState = "STANDBY";
+        room.timerRunning = false;
+      }
 
       broadcastRoomState(room);
       ack?.({
@@ -806,6 +857,45 @@ export default function attachLiveRealtimeSocket({
       ack?.({ ok: true });
     });
 
+    function handleSellerResetTimer(room, requestedSeconds) {
+      const sec = clampTimerSeconds(
+        requestedSeconds,
+        room.resetSeconds || room.defaultDuration || 10,
+        3,
+        300
+      );
+      room.resetSeconds = sec;
+      setRoomClockRunning(room, sec);
+
+      const sysMsg = {
+        id: `sys-${Date.now()}`,
+        sender: "SubastaLatam Live",
+        text: `⏱️ El vendedor reinició el contador a ${sec}s`,
+        isSystem: true,
+        createdAt: new Date().toISOString(),
+      };
+      room.chatMessages = [...room.chatMessages.slice(-49), sysMsg];
+      broadcastRoomState(room);
+      return sec;
+    }
+
+    // Evento dedicado para reinicio manual del reloj por el vendedor (5s, 10s, 15s, 20s, 30s o personalizado)
+    socket.on("live:seller_reset_timer", (payload = {}, ack) => {
+      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
+      if (!canControlRoom(socket.user, room)) {
+        return ack?.({
+          ok: false,
+          error: "Solo el vendedor anfitrión puede reiniciar el reloj.",
+        });
+      }
+      const sec = handleSellerResetTimer(room, payload.seconds);
+      ack?.({
+        ok: true,
+        seconds: sec,
+        state: toPublicRoomSnapshot(room, getLiveKitConfig().enabled),
+      });
+    });
+
     socket.on("live:host_timer_control", (payload = {}, ack) => {
       const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
       if (!canControlRoom(socket.user, room)) {
@@ -818,47 +908,50 @@ export default function attachLiveRealtimeSocket({
       const action = String(payload.action || "").toUpperCase();
       if (action === "START") {
         room.auctionOverlayVisible = true;
+        const currentRemaining = getRemainingSeconds(room);
         if (
-          room.secondsLeft <= 0 ||
+          currentRemaining <= 0 ||
           room.lotState === "WON" ||
           room.lotState === "ENDED_NO_BIDS"
         ) {
-          room.secondsLeft = room.defaultDuration;
           room.bidsCount = 0;
           room.highestBidder = null;
           room.highestMaxProxy = null;
           room.currentPriceLocal = room.minAuctionPriceLocal;
           room.lastWinner = null;
+          setRoomClockRunning(room, room.defaultDuration);
+        } else {
+          setRoomClockRunning(room, currentRemaining);
         }
-        room.lotState = "LIVE";
-        room.timerRunning = true;
       } else if (action === "PAUSE") {
+        room.secondsLeft = getRemainingSeconds(room);
+        room.endsAtMs = null;
         room.timerRunning = false;
       } else if (action === "ADD_TIME") {
-        const extra = Math.min(120, Math.max(5, Number(payload.seconds) || 10));
-        room.auctionOverlayVisible = true;
-        room.secondsLeft = Math.min(300, room.secondsLeft + extra);
-        room.lotState = "LIVE";
-        room.timerRunning = true;
-      } else if (action === "RESTART") {
-        const sec = Math.min(
-          300,
-          Math.max(5, Number(payload.seconds) || room.defaultDuration)
-        );
-        room.defaultDuration = sec;
-        room.secondsLeft = sec;
-        room.auctionOverlayVisible = true;
-        room.lotState = "LIVE";
-        room.timerRunning = true;
+        const extra = clampTimerSeconds(payload.seconds, 10, 3, 120);
+        const baseSec = getRemainingSeconds(room);
+        setRoomClockRunning(room, Math.min(300, baseSec + extra));
+      } else if (action === "RESTART" || action === "RESET_TIMER") {
+        handleSellerResetTimer(room, payload.seconds);
+        return ack?.({
+          ok: true,
+          state: toPublicRoomSnapshot(room, getLiveKitConfig().enabled),
+        });
       } else if (action === "SET_PRESET") {
-        const sec = Math.min(
-          300,
-          Math.max(5, Number(payload.seconds) || 20)
-        );
+        const sec = clampTimerSeconds(payload.seconds, 20, 3, 300);
         room.defaultDuration = sec;
-        if (!room.timerRunning) room.secondsLeft = sec;
+        room.resetSeconds = sec;
+        if (!room.timerRunning) {
+          room.secondsLeft = sec;
+          room.lastBroadcastSec = sec;
+        }
+      } else if (action === "SET_RESET_SECONDS") {
+        room.resetSeconds = clampTimerSeconds(payload.seconds, 10, 3, 300);
       } else if (action === "ANTI_SNIPING") {
         room.antiSniping = Boolean(payload.enabled);
+        if (payload.resetSeconds !== undefined) {
+          room.resetSeconds = clampTimerSeconds(payload.resetSeconds, 10, 3, 300);
+        }
       }
 
       broadcastRoomState(room);
@@ -911,6 +1004,15 @@ export default function attachLiveRealtimeSocket({
         });
       }
 
+      // Validación atómica contra el reloj exacto del servidor
+      if (room.endsAtMs && now > room.endsAtMs) {
+        settleRoomLot(room, "TIMER_ZERO");
+        return ack?.({
+          ok: false,
+          error: "El tiempo de este lote ya finalizó.",
+        });
+      }
+
       const access = await checkBuyerAllowed(socket.user, room.hostUserId);
       if (!access.ok) {
         return ack?.({ ok: false, error: access.reason });
@@ -950,7 +1052,7 @@ export default function attachLiveRealtimeSocket({
           email: bidderEmail,
           name: bidderName,
           amountLocal: room.currentPriceLocal,
-          timestamp: Date.now(),
+          timestamp: now,
         };
         if (isMaxBid) {
           room.highestMaxProxy = {
@@ -975,7 +1077,7 @@ export default function attachLiveRealtimeSocket({
           email: room.highestMaxProxy.email,
           name: room.highestMaxProxy.name,
           amountLocal: defendedPrice,
-          timestamp: Date.now(),
+          timestamp: now,
         };
         outbidByAutoProxy = true;
       } else {
@@ -996,7 +1098,7 @@ export default function attachLiveRealtimeSocket({
           email: bidderEmail,
           name: bidderName,
           amountLocal: room.currentPriceLocal,
-          timestamp: Date.now(),
+          timestamp: now,
         };
         if (isMaxBid) {
           room.highestMaxProxy = {
@@ -1010,8 +1112,15 @@ export default function attachLiveRealtimeSocket({
 
       room.bidsCount += 1;
 
-      if (room.antiSniping && room.secondsLeft <= 5 && room.secondsLeft > 0) {
-        room.secondsLeft += 10;
+      // Solo reinicia automáticamente si el vendedor activó antiSniping explícitamente
+      if (room.antiSniping && room.endsAtMs) {
+        const resetSec = clampTimerSeconds(room.resetSeconds, 10, 3, 300);
+        const remainingMs = room.endsAtMs - now;
+        if (remainingMs > 0 && remainingMs < resetSec * 1000) {
+          room.endsAtMs = now + resetSec * 1000;
+          room.secondsLeft = resetSec;
+          room.lastBroadcastSec = resetSec;
+        }
       }
 
       broadcastRoomState(room);
