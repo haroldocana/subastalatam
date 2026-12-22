@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Lock,
 } from "lucide-react";
+import SocialInviteHub from "./SocialInviteHub";
 
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
@@ -635,6 +636,16 @@ export default function AffiliateCreatorStudio({
               </div>
             </div>
           </div>
+
+          {/* Hub de invitación multicanal (WhatsApp, Facebook, Instagram, TikTok, Agenda móvil y CSV) */}
+          <SocialInviteHub
+            shareUrl={shareUrl}
+            referralCode={partner.referral_code}
+            title={`Subastas y Open House EN VIVO en ${country?.name || "LATAM"}`}
+            countryName={country?.name || "Guatemala"}
+            campaign="creator_affiliate"
+            onNotify={(msg) => setSuccessMsg(msg)}
+          />
 
           {/* Comisiones recientes */}
           <div className="sl-panel sl-stack">
