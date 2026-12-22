@@ -75,6 +75,10 @@ import {
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
+const ADMIN_EMAILS = [
+  "haroldocana@comptech.lat",
+  "harold.ocana@gmail.com",
+];
 const PENDING_PAYPAL_ORDER_KEY = "subastalatam_pending_paypal_order";
 const ATTRIBUTION_STORAGE_KEY = "subastalatam_attribution_v1";
 const ATTRIBUTION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 días de atribución de creador
@@ -218,7 +222,7 @@ function extractAccessFromUser(user) {
   if (!user) return { ...INITIAL_ACCESS_STATE };
   const isAdmin =
     String(user.role_type || "").toUpperCase() === "ADMIN" ||
-    String(user.email || "").toLowerCase() === DEFAULT_ADMIN_EMAIL;
+    ADMIN_EMAILS.includes(String(user.email || "").toLowerCase());
   return {
     can_enter_platform: isAdmin || Boolean(user.can_enter_platform),
     can_interact: isAdmin || Boolean(user.can_interact),
@@ -237,10 +241,14 @@ function resolveFeeCategoryId(category = "", mode = "", status = "") {
   const cat = String(category || "").toLowerCase();
   const m = String(mode || "").toLowerCase();
   const s = String(status || "").toUpperCase();
+  const isRental =
+    m.includes("alquiler") || cat.includes("alquiler") || cat.includes("playa");
 
-  if (/veh[ií]culo|auto|moto/.test(cat)) return "VEHICLE";
+  if (/veh[ií]culo|auto|moto/.test(cat)) {
+    return isRental ? "VEHICLE_RENTAL" : "VEHICLE_SALE";
+  }
   if (/casa|inmueble|propiedad|bienes ra[ií]ces|terreno/.test(cat)) {
-    return "REAL_ESTATE";
+    return isRental ? "REAL_ESTATE_RENTAL" : "REAL_ESTATE_SALE";
   }
   if (s === "LIVE" || m.includes("live") || m.includes("subasta")) {
     return "LIVE_AUCTION";
@@ -254,7 +262,8 @@ function resolveOperationType(item) {
   if (
     Number(item.depositUsd || 0) > 0 ||
     String(item.mode || "").toLowerCase().includes("alquiler") ||
-    catId === "REAL_ESTATE"
+    catId === "REAL_ESTATE_SALE" ||
+    catId === "REAL_ESTATE_RENTAL"
   ) {
     return "DEPOSIT_RESERVATION";
   }
@@ -685,7 +694,7 @@ export default function App() {
     const derivedAdmin =
       Boolean(isAdminFlag) ||
       String(normalized?.role_type || "").toUpperCase() === "ADMIN" ||
-      String(normalized?.email || "").toLowerCase() === DEFAULT_ADMIN_EMAIL;
+      ADMIN_EMAILS.includes(String(normalized?.email || "").toLowerCase());
 
     setCurrentUser(normalized);
     setIsAdminSession(derivedAdmin);
@@ -2374,7 +2383,9 @@ export default function App() {
       : 0;
   const publishCategoryId = resolveFeeCategoryId(newCategory, newMode);
   const publishOperationType =
-    newMode === "Alquiler" || publishCategoryId === "REAL_ESTATE"
+    newMode === "Alquiler" ||
+    publishCategoryId === "REAL_ESTATE_SALE" ||
+    publishCategoryId === "REAL_ESTATE_RENTAL"
       ? "DEPOSIT_RESERVATION"
       : "AUCTION_PURCHASE";
 
@@ -4465,7 +4476,7 @@ export default function App() {
               <div className="sl-panel sl-section-head" style={{ marginBottom: 0 }}>
                 <div>
                   <p className="sl-card-cat">
-                    Control Antifraude y Moderación · Admin: {DEFAULT_ADMIN_EMAIL}
+                    Control Antifraude y Moderación · Admins: {ADMIN_EMAILS.join(" · ")}
                   </p>
                   <h1 className="sl-section-title">Módulo de Administración</h1>
                 </div>
@@ -4507,7 +4518,7 @@ export default function App() {
                   <span>
                     <Lock size={14} style={{ display: "inline", marginRight: 6 }} />
                     Inicia sesión con tu cuenta administradora (
-                    <strong>{DEFAULT_ADMIN_EMAIL}</strong>) para consultar expedientes y
+                    <strong>{ADMIN_EMAILS.join(" o ")}</strong>) para consultar expedientes y
                     aprobar cuentas con JWT.
                   </span>
                   <button
@@ -4589,7 +4600,7 @@ export default function App() {
                 {applications.length === 0 ? (
                   <p className="sl-card-desc">
                     No hay solicitudes cargadas todavía (inicia sesión con{" "}
-                    <strong>{DEFAULT_ADMIN_EMAIL}</strong> y pulsa{" "}
+                    <strong>{ADMIN_EMAILS.join(" o ")}</strong> y pulsa{" "}
                     <strong>Recargar expedientes</strong>).
                   </p>
                 ) : (
