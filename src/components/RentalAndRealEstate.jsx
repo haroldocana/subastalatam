@@ -14,13 +14,20 @@ import {
   ChevronDown,
   ChevronUp,
   Scale,
+  Video,
+  FileCheck2,
+  X,
+  ExternalLink,
+  Download,
+  Clock,
 } from "lucide-react";
-import { formatCountryMoney, getCategoryFeeId } from "../data/catalogData";
+import { formatCountryMoney } from "../data/catalogData";
 import { buildTransactionClauses, getLegalConfig } from "../data/legalClausesByCountry";
 
 const SPECIAL_CATEGORIES = [
   "Todos",
   "Alquiler de Vehículos",
+  "Venta de Vehículos",
   "Casas de Playa",
   "Venta de Casas",
 ];
@@ -56,6 +63,153 @@ function calcDaysBetween(startStr, endStr) {
   };
 }
 
+const SELLER_CALENDAR_URL_KEY = "subastalatam_seller_calendar_url_v1";
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function buildCalendarDateParts(dateStr, timeStr = "10:00", durationMinutes = 45) {
+  const [y, m, d] = String(dateStr || "").split("-").map(Number);
+  const [hh, mm] = String(timeStr || "10:00").split(":").map(Number);
+  if (!y || !m || !d) return null;
+
+  const start = new Date(y, m - 1, d, Number.isFinite(hh) ? hh : 10, Number.isFinite(mm) ? mm : 0, 0);
+  if (Number.isNaN(start.getTime())) return null;
+  const end = new Date(start.getTime() + Math.max(15, Number(durationMinutes) || 45) * 60 * 1000);
+
+  const fmtCompact = (dt) =>
+    `${dt.getFullYear()}${pad2(dt.getMonth() + 1)}${pad2(dt.getDate())}T${pad2(dt.getHours())}${pad2(dt.getMinutes())}00`;
+
+  const fmtIsoLocal = (dt) =>
+    `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}T${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:00`;
+
+  return {
+    startCompact: fmtCompact(start),
+    endCompact: fmtCompact(end),
+    startIso: fmtIsoLocal(start),
+    endIso: fmtIsoLocal(end),
+  };
+}
+
+function buildCalendarEventUrls({
+  title,
+  date,
+  time = "10:00",
+  durationMinutes = 45,
+  location = "",
+  description = "",
+}) {
+  const parts = buildCalendarDateParts(date, time, durationMinutes);
+  if (!parts) return null;
+
+  const googleParams = new URLSearchParams({
+    action: "TEMPLATE",
+    text: title,
+    dates: `${parts.startCompact}/${parts.endCompact}`,
+    details: description,
+    location,
+  });
+
+  const outlookParams = new URLSearchParams({
+    path: "/calendar/action/compose",
+    rru: "addevent",
+    subject: title,
+    startdt: parts.startIso,
+    enddt: parts.endIso,
+    body: description,
+    location,
+  });
+
+  return {
+    googleUrl: `https://calendar.google.com/calendar/render?${googleParams.toString()}`,
+    outlookLiveUrl: `https://outlook.live.com/calendar/0/deeplink/compose?${outlookParams.toString()}`,
+    outlookOfficeUrl: `https://outlook.office.com/calendar/0/deeplink/compose?${outlookParams.toString()}`,
+    parts,
+  };
+}
+
+function escapeIcsText(value) {
+  return String(value || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,")
+    .replace(/\r?\n/g, "\\n");
+}
+
+function downloadIcsAppointment({
+  title,
+  date,
+  time = "10:00",
+  durationMinutes = 45,
+  location = "",
+  description = "",
+  filename = "cita-subastalatam.ics",
+}) {
+  const parts = buildCalendarDateParts(date, time, durationMinutes);
+  if (!parts) return;
+
+  const uid = `sl-cita-${Date.now()}@subastalatam.com`;
+  const nowStamp = `${new Date().toISOString().replace(/[-:]/g, "").split(".")[0]}Z`;
+
+  const icsLines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//SubastaLatam//Agenda Citas Casas y Vehiculos//ES",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    "BEGIN:VEVENT",
+    `UID:${uid}`,
+    `DTSTAMP:${nowStamp}`,
+    `DTSTART:${parts.startCompact}`,
+    `DTEND:${parts.endCompact}`,
+    `SUMMARY:${escapeIcsText(title)}`,
+    `LOCATION:${escapeIcsText(location)}`,
+    `DESCRIPTION:${escapeIcsText(description)}`,
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  const blob = new Blob([icsLines], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function classifySpecialUnit(item) {
+  const cat = String(item?.category || "").toLowerCase();
+  const mode = String(item?.mode || "").toLowerCase();
+  const isRental =
+    mode.includes("alquiler") ||
+    cat.includes("alquiler") ||
+    cat.includes("playa");
+
+  if (/veh[ií]culo|auto|moto/.test(cat)) {
+    return {
+      bucket: isRental ? "Alquiler de Vehículos" : "Venta de Vehículos",
+      feeCategoryId: isRental ? "VEHICLE_RENTAL" : "VEHICLE_SALE",
+      isSale: !isRental,
+      isVehicle: true,
+    };
+  }
+
+  if (/casa|inmueble|propiedad|bienes ra[ií]ces|terreno|playa/.test(cat)) {
+    return {
+      bucket: isRental ? "Casas de Playa" : "Venta de Casas",
+      feeCategoryId: isRental ? "REAL_ESTATE_RENTAL" : "REAL_ESTATE_SALE",
+      isSale: !isRental,
+      isVehicle: false,
+    };
+  }
+
+  return null;
+}
+
 export default function RentalAndRealEstate({
   country = {
     code: "GT",
@@ -81,6 +235,27 @@ export default function RentalAndRealEstate({
   const [reservedId, setReservedId] = useState(null);
   const [expandedDetails, setExpandedDetails] = useState({});
 
+  // Confirmación de licencia vigente para Alquiler de Vehículos
+  const [licenseConfirmedByUnit, setLicenseConfirmedByUnit] = useState({});
+
+  // Agenda de citas para Casas y Vehículos (Google Calendar, Microsoft Outlook/365, .ics o agenda externa)
+  const [visitUnit, setVisitUnit] = useState(null);
+  const [visitDate, setVisitDate] = useState(() => formatDateInputOffset(2));
+  const [visitTime, setVisitTime] = useState("10:00");
+  const [visitDuration, setVisitDuration] = useState(45);
+  const [visitMode, setVisitMode] = useState("PRESENCIAL"); // PRESENCIAL | VIDEO_TOUR
+  const [visitContact, setVisitContact] = useState("");
+  const [visitNotes, setVisitNotes] = useState("");
+  const [scheduledVisits, setScheduledVisits] = useState({});
+  const [showSellerCalConfig, setShowSellerCalConfig] = useState(false);
+  const [sellerBookingUrl, setSellerBookingUrl] = useState(() => {
+    try {
+      return localStorage.getItem(SELLER_CALENDAR_URL_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+
   const legalCfg = useMemo(() => getLegalConfig(country.code), [country.code]);
 
   useEffect(() => {
@@ -88,14 +263,18 @@ export default function RentalAndRealEstate({
   }, [country.code, startDate, endDate]);
 
   const specialUnits = useMemo(() => {
-    const allowed = SPECIAL_CATEGORIES.slice(1);
-    return (listings || []).filter((item) => allowed.includes(item.category));
+    return (listings || [])
+      .map((item) => {
+        const meta = classifySpecialUnit(item);
+        return meta ? { ...item, _specialMeta: meta } : null;
+      })
+      .filter(Boolean);
   }, [listings]);
 
   const countsByCategory = useMemo(() => {
     const counts = { Todos: specialUnits.length };
     for (const cat of SPECIAL_CATEGORIES.slice(1)) {
-      counts[cat] = specialUnits.filter((u) => u.category === cat).length;
+      counts[cat] = specialUnits.filter((u) => u._specialMeta.bucket === cat).length;
     }
     return counts;
   }, [specialUnits]);
@@ -103,7 +282,8 @@ export default function RentalAndRealEstate({
   const units = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = specialUnits.filter((item) => {
-      const matchCat = filterType === "Todos" || item.category === filterType;
+      const matchCat =
+        filterType === "Todos" || item._specialMeta.bucket === filterType;
       const matchStatus = !onlyAvailable || item.status !== "PAUSADO";
       const matchSearch =
         !q ||
@@ -152,14 +332,21 @@ export default function RentalAndRealEstate({
   }
 
   function handleReserve(item) {
-    const isSale = item.category === "Venta de Casas";
+    const { isSale, isVehicle } = item._specialMeta;
     const isPaused = item.status === "PAUSADO";
-    if (isPaused || (!isSale && invalidRange)) return;
+    const needsLicenseCheck = isVehicle && !isSale;
+    if (
+      isPaused ||
+      (!isSale && invalidRange) ||
+      (needsLicenseCheck && !licenseConfirmedByUnit[item.id])
+    ) {
+      return;
+    }
 
     const baseUsd = Number(item.basePriceUsd) || 0;
     const depositUsd = Number(item.depositUsd) || 0;
 
-    // En Venta de Casas con enganche definido, el pago inicial en app corresponde a las arras/enganche
+    // En ventas de casas/vehículos con enganche definido, el pago inicial en app corresponde a las arras/enganche
     const payableUsd = isSale
       ? depositUsd > 0
         ? depositUsd
@@ -184,9 +371,83 @@ export default function RentalAndRealEstate({
     onPayPalReserve?.(item, payableUsd);
   }
 
-  function renderIcon(category) {
-    if (category === "Alquiler de Vehículos") return <Car size={14} />;
-    if (category === "Casas de Playa") return <Umbrella size={14} />;
+  function handleSaveSellerBookingUrl(nextUrl) {
+    const clean = String(nextUrl || "").trim();
+    setSellerBookingUrl(clean);
+    try {
+      if (clean) {
+        localStorage.setItem(SELLER_CALENDAR_URL_KEY, clean);
+      } else {
+        localStorage.removeItem(SELLER_CALENDAR_URL_KEY);
+      }
+    } catch {
+      // Sin acceso a localStorage
+    }
+  }
+
+  function handleSubmitVisit(e) {
+    e.preventDefault();
+    if (!visitUnit || !visitDate || !visitContact.trim()) return;
+
+    const eventTitle = `Cita SubastaLatam (${visitMode === "VIDEO_TOUR" ? "Video Tour" : "Presencial"}): ${visitUnit.title}`;
+    const eventLocation =
+      visitMode === "VIDEO_TOUR"
+        ? "Videollamada / SubastaLatam Live"
+        : `${visitUnit.locationText || "Ubicación por confirmar"} (${country.name})`;
+    const eventDescription = [
+      `Unidad: ${visitUnit.title}`,
+      `Categoría: ${visitUnit._specialMeta?.bucket || visitUnit.category}`,
+      `Modalidad: ${visitMode === "VIDEO_TOUR" ? "Tour en vivo por videollamada" : "Visita presencial verificada"}`,
+      `Contacto interesado: ${visitContact.trim()}`,
+      visitNotes.trim() ? `Notas: ${visitNotes.trim()}` : "",
+      `Plataforma: SubastaLatam (${country.name})`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const calUrls = buildCalendarEventUrls({
+      title: eventTitle,
+      date: visitDate,
+      time: visitTime,
+      durationMinutes: visitDuration,
+      location: eventLocation,
+      description: eventDescription,
+    });
+
+    const record = {
+      date: visitDate,
+      time: visitTime,
+      durationMinutes: Number(visitDuration) || 45,
+      mode: visitMode,
+      contact: visitContact.trim(),
+      notes: visitNotes.trim(),
+      eventTitle,
+      eventLocation,
+      eventDescription,
+      googleUrl: calUrls?.googleUrl || "",
+      outlookLiveUrl: calUrls?.outlookLiveUrl || "",
+      outlookOfficeUrl: calUrls?.outlookOfficeUrl || "",
+    };
+
+    setScheduledVisits((prev) => ({ ...prev, [visitUnit.id]: record }));
+
+    onLogEvent?.({
+      type: "VISITA_AGENDADA",
+      countryCode: country.code,
+      actor: visitContact.trim(),
+      detail: `Cita ${visitMode === "VIDEO_TOUR" ? "por Tour en Video" : "Presencial"} (${visitDuration} min) agendada para "${visitUnit.title}" el ${visitDate} a las ${visitTime}.`,
+    });
+
+    setVisitUnit(null);
+    setVisitContact("");
+    setVisitNotes("");
+  }
+
+  function renderIcon(bucket) {
+    if (bucket === "Alquiler de Vehículos" || bucket === "Venta de Vehículos") {
+      return <Car size={14} />;
+    }
+    if (bucket === "Casas de Playa") return <Umbrella size={14} />;
     return <Home size={14} />;
   }
 
@@ -207,12 +468,14 @@ export default function RentalAndRealEstate({
               Alquiler y Bienes Raíces · {country.flag} {country.name} ({country.currency})
             </p>
             <h1 className="sl-section-title" style={{ fontSize: 20 }}>
-              Alquiler de Vehículos, Casas de Playa y Venta de Casas
+              Vehículos, Casas de Playa y Venta de Propiedades
             </h1>
             <p className="sl-section-sub">
-              Cotiza estadías, depósitos reembolsables o enganches en{" "}
-              <strong>{country.currency}</strong> con protección PayPal y reglas locales (
-              {legalCfg.taxLabel} {legalCfg.taxRatePercent}%).
+              Comisiones ajustadas al mercado de <strong>{country.name}</strong> +{" "}
+              <strong>
+                {legalCfg.taxLabel} ({legalCfg.taxRatePercent}%)
+              </strong>{" "}
+              sobre el servicio de intermediación, con custodia PayPal y agenda de visitas.
             </p>
           </div>
 
@@ -285,7 +548,7 @@ export default function RentalAndRealEstate({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar por zona, piscina, SUV, habitaciones..."
+              placeholder="Buscar por zona, piscina, SUV, año, habitaciones..."
               className="sl-input"
               style={{ paddingLeft: 36 }}
             />
@@ -294,7 +557,7 @@ export default function RentalAndRealEstate({
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
-            aria-label="Ordenar propiedades y alquileres"
+            aria-label="Ordenar propiedades y vehículos"
             className="sl-select"
           >
             <option value="DEFAULT">Ordenar: Destacados</option>
@@ -325,18 +588,81 @@ export default function RentalAndRealEstate({
           </label>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          {SPECIAL_CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setFilterType(cat)}
-              className={`sl-cat-btn ${filterType === cat ? "is-active" : ""}`}
-            >
-              {cat} ({countsByCategory[cat] ?? 0})
-            </button>
-          ))}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {SPECIAL_CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setFilterType(cat)}
+                className={`sl-cat-btn ${filterType === cat ? "is-active" : ""}`}
+              >
+                {cat} ({countsByCategory[cat] ?? 0})
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowSellerCalConfig((v) => !v)}
+            className="sl-btn sl-btn-light"
+            style={{ fontSize: 11.5, padding: "6px 11px" }}
+          >
+            <Calendar size={13} />
+            {sellerBookingUrl
+              ? "Agenda externa conectada"
+              : "Conectar agenda vendedor (Google / Microsoft / Calendly)"}
+          </button>
         </div>
+
+        {showSellerCalConfig && (
+          <div
+            className="sl-panel sl-stack"
+            style={{
+              gap: 8,
+              padding: 12,
+              background: "#f8fafc",
+              borderColor: "#cbd5e1",
+              fontSize: 12,
+            }}
+          >
+            <strong>Enlace de agenda personal del vendedor (opcional)</strong>
+            <p className="sl-card-desc" style={{ margin: 0 }}>
+              Pega tu enlace de <strong>Google Calendar Appointment Schedule</strong>,{" "}
+              <strong>Microsoft Bookings</strong>, <strong>Calendly</strong> o{" "}
+              <strong>Cal.com</strong> para que los compradores vean tu disponibilidad en
+              tiempo real. Además, cada cita creada aquí genera botones directos para
+              Google Calendar, Microsoft Outlook y archivo universal <code>.ics</code>.
+            </p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <input
+                type="url"
+                value={sellerBookingUrl}
+                onChange={(e) => handleSaveSellerBookingUrl(e.target.value)}
+                placeholder="https://calendar.app.google/... o https://outlook.office365.com/book/... o https://calendly.com/..."
+                className="sl-input"
+                style={{ flex: 1, minWidth: 240 }}
+              />
+              {sellerBookingUrl && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveSellerBookingUrl("")}
+                  className="sl-btn sl-btn-light"
+                >
+                  Quitar
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {invalidRange && (
@@ -353,10 +679,145 @@ export default function RentalAndRealEstate({
         <div className="sl-alert sl-alert-info">
           <Lock size={15} />
           <span>
-            Puedes cotizar fechas y enganches aquí; para confirmar el pago en Checkout tu
-            registro requiere aprobación del administrador.
+            Puedes cotizar fechas, agendar visitas y revisar comisiones aquí; para confirmar
+            el pago en Checkout tu registro requiere aprobación del administrador.
           </span>
         </div>
+      )}
+
+      {/* Modal para crear cita y sincronizar con Google Calendar, Microsoft Outlook o .ics */}
+      {visitUnit && (
+        <form
+          onSubmit={handleSubmitVisit}
+          className="sl-panel sl-stack"
+          style={{
+            gap: 12,
+            borderColor: "var(--brand)",
+            background: "#eff6ff",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: 14, color: "#1e3a8a" }}>
+                Crear cita de inspección / visita: {visitUnit.title}
+              </strong>
+              <div style={{ fontSize: 11.5, color: "#3b82f6" }}>
+                Al confirmar podrás agregarla con 1 clic a Google Calendar, Microsoft
+                Outlook/365 o Apple Calendar (.ics).
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVisitUnit(null)}
+              className="sl-btn sl-btn-light"
+              style={{ padding: "4px 8px" }}
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+              gap: 10,
+            }}
+          >
+            <div>
+              <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                Fecha deseada *
+              </label>
+              <input
+                type="date"
+                min={todayIso}
+                value={visitDate}
+                onChange={(e) => setVisitDate(e.target.value)}
+                className="sl-input"
+                required
+              />
+            </div>
+            <div>
+              <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                Hora *
+              </label>
+              <input
+                type="time"
+                value={visitTime}
+                onChange={(e) => setVisitTime(e.target.value)}
+                className="sl-input"
+                required
+              />
+            </div>
+            <div>
+              <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                Duración
+              </label>
+              <select
+                value={visitDuration}
+                onChange={(e) => setVisitDuration(Number(e.target.value))}
+                className="sl-select"
+              >
+                <option value={30}>30 minutos</option>
+                <option value={45}>45 minutos</option>
+                <option value={60}>60 minutos</option>
+              </select>
+            </div>
+            <div>
+              <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                Modalidad
+              </label>
+              <select
+                value={visitMode}
+                onChange={(e) => setVisitMode(e.target.value)}
+                className="sl-select"
+              >
+                <option value="PRESENCIAL">Visita presencial verificada</option>
+                <option value="VIDEO_TOUR">Tour en vivo por videollamada</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="sl-grid-2" style={{ gap: 8 }}>
+            <input
+              type="text"
+              value={visitContact}
+              onChange={(e) => setVisitContact(e.target.value)}
+              placeholder="Teléfono / WhatsApp o correo del comprador *"
+              className="sl-input"
+              required
+            />
+            <input
+              type="text"
+              value={visitNotes}
+              onChange={(e) => setVisitNotes(e.target.value)}
+              placeholder="Notas (ej. punto de encuentro, revisar papeles o motor)"
+              className="sl-input"
+            />
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <button type="submit" className="sl-btn sl-btn-primary">
+              <Calendar size={14} /> Confirmar cita y generar calendario
+            </button>
+            {sellerBookingUrl && (
+              <a
+                href={sellerBookingUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="sl-btn sl-btn-light"
+              >
+                <ExternalLink size={13} /> Ver disponibilidad externa del vendedor
+              </a>
+            )}
+          </div>
+        </form>
       )}
 
       {units.length === 0 ? (
@@ -384,8 +845,9 @@ export default function RentalAndRealEstate({
       ) : (
         <div className="sl-grid-3">
           {units.map((unit) => {
-            const isSale = unit.category === "Venta de Casas";
+            const { bucket, feeCategoryId, isSale, isVehicle } = unit._specialMeta;
             const isPaused = unit.status === "PAUSADO";
+            const needsLicenseCheck = isVehicle && !isSale;
             const baseUsd = Number(unit.basePriceUsd) || 0;
             const depositUsd = Number(unit.depositUsd) || 0;
             const rentalSubtotalUsd = isSale ? baseUsd : baseUsd * nightsOrDays;
@@ -397,10 +859,13 @@ export default function RentalAndRealEstate({
             const remainingSaleBalanceUsd =
               isSale && depositUsd > 0 ? Math.max(0, baseUsd - depositUsd) : 0;
             const isReserved = reservedId === unit.id;
-            const isReserveDisabled = isPaused || (!isSale && invalidRange);
+            const isReserveDisabled =
+              isPaused ||
+              (!isSale && invalidRange) ||
+              (needsLicenseCheck && !licenseConfirmedByUnit[unit.id]);
             const isExpanded = Boolean(expandedDetails[unit.id]);
+            const scheduledVisit = scheduledVisits[unit.id];
 
-            const feeCategoryId = getCategoryFeeId(unit.category, unit.mode, unit.status);
             const clausePack = buildTransactionClauses({
               countryCode: country.code,
               role: "BUYER",
@@ -421,8 +886,8 @@ export default function RentalAndRealEstate({
                     <img src={unit.image} alt={unit.title} />
                     <div className="sl-badges">
                       <span className="sl-badge">
-                        {renderIcon(unit.category)}
-                        {unit.category}
+                        {renderIcon(bucket)}
+                        {bucket}
                       </span>
                       <span
                         className={`sl-badge ${
@@ -448,7 +913,11 @@ export default function RentalAndRealEstate({
                       <ShieldCheck size={13} color="var(--accent)" />
                       <span>
                         {isSale
-                          ? `Notaría local · Gracia ${legalCfg.graceHoursForBalance}h`
+                          ? isVehicle
+                            ? `Traspaso vehicular verificado · Gracia ${legalCfg.graceHoursForBalance}h`
+                            : `Escritura ante notario local · Gracia ${legalCfg.graceHoursForBalance}h`
+                          : isVehicle
+                          ? `Checklist entrega/devolución · Licencia vigente (${country.code})`
                           : `Garantía y retención hasta check-in (${country.code})`}
                       </span>
                     </div>
@@ -488,7 +957,7 @@ export default function RentalAndRealEstate({
                         </div>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                           <span style={{ color: "var(--muted)" }}>
-                            Saldo a escriturar
+                            {isVehicle ? "Saldo contra traspaso" : "Saldo a escriturar"}
                           </span>
                           <strong>{formatCountryMoney(remainingSaleBalanceUsd, country)}</strong>
                         </div>
@@ -514,6 +983,43 @@ export default function RentalAndRealEstate({
                       </span>
                     </div>
 
+                    {needsLicenseCheck && (
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: 7,
+                          fontSize: 11.5,
+                          padding: "7px 9px",
+                          borderRadius: 10,
+                          background: "#f8fafc",
+                          border: "1px solid var(--line)",
+                          cursor: "pointer",
+                          marginTop: 4,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(licenseConfirmedByUnit[unit.id])}
+                          onChange={(e) =>
+                            setLicenseConfirmedByUnit((prev) => ({
+                              ...prev,
+                              [unit.id]: e.target.checked,
+                            }))
+                          }
+                          style={{ marginTop: 2 }}
+                        />
+                        <span>
+                          <FileCheck2
+                            size={12}
+                            style={{ display: "inline", marginRight: 4 }}
+                          />
+                          Confirmo contar con licencia de conducir vigente y DPI/ID para el
+                          checklist de entrega.
+                        </span>
+                      </label>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => toggleDetails(unit.id)}
@@ -528,7 +1034,8 @@ export default function RentalAndRealEstate({
                     >
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                         <Scale size={12} />
-                        Desglose fiscal y cláusulas ({country.code})
+                        Comisión de mercado ({fb.platformCommissionPercent}%) e impuestos (
+                        {country.code})
                       </span>
                       {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                     </button>
@@ -548,13 +1055,18 @@ export default function RentalAndRealEstate({
                         }}
                       >
                         <div>
-                          <strong>Comisión ref.:</strong>{" "}
+                          <strong>Comisión SubastaLatam ({country.name}):</strong>{" "}
                           {formatCountryMoney(fb.platformCommissionUsd, country)} (
-                          {fb.platformCommissionPercent}% · tope ${fb.capFeeUsd} USD)
+                          {fb.platformCommissionPercent}% mercado local · tope ${fb.capFeeUsd} USD)
                         </div>
                         <div>
-                          <strong>{fb.taxLabel} estimado:</strong> {fb.taxRatePercent}% (
-                          {formatCountryMoney(fb.estimatedTaxUsd, country)})
+                          <strong>
+                            {fb.taxLabel} de ley sobre comisión ({fb.taxRatePercent}%):
+                          </strong>{" "}
+                          {formatCountryMoney(
+                            fb.estimatedTaxOnCommissionUsd ?? fb.estimatedTaxUsd,
+                            country
+                          )}
                         </div>
                         <div>
                           <strong>Arras tras {legalCfg.graceHoursForBalance}h:</strong>{" "}
@@ -569,6 +1081,91 @@ export default function RentalAndRealEstate({
 
                   <button
                     type="button"
+                    onClick={() => setVisitUnit(unit)}
+                    className="sl-btn sl-btn-light"
+                    style={{ width: "100%", fontSize: 12 }}
+                  >
+                    <Video size={14} />
+                    {scheduledVisit
+                      ? `Cita agendada (${scheduledVisit.date} ${scheduledVisit.time})`
+                      : "Agendar cita / inspección"}
+                  </button>
+
+                  {scheduledVisit && (
+                    <div
+                      style={{
+                        padding: 8,
+                        borderRadius: 10,
+                        background: "#f0fdf4",
+                        border: "1px solid #bbf7d0",
+                        fontSize: 11,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ color: "#166534", fontWeight: 700 }}>
+                        <Clock size={12} style={{ display: "inline", marginRight: 4 }} />
+                        Agregar cita ({scheduledVisit.durationMinutes} min) a tu calendario:
+                      </div>
+                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                        {scheduledVisit.googleUrl && (
+                          <a
+                            href={scheduledVisit.googleUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="sl-btn sl-btn-light"
+                            style={{ padding: "4px 8px", fontSize: 11 }}
+                          >
+                            <ExternalLink size={11} /> Google
+                          </a>
+                        )}
+                        {scheduledVisit.outlookLiveUrl && (
+                          <a
+                            href={scheduledVisit.outlookLiveUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="sl-btn sl-btn-light"
+                            style={{ padding: "4px 8px", fontSize: 11 }}
+                          >
+                            <ExternalLink size={11} /> Outlook
+                          </a>
+                        )}
+                        {scheduledVisit.outlookOfficeUrl && (
+                          <a
+                            href={scheduledVisit.outlookOfficeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="sl-btn sl-btn-light"
+                            style={{ padding: "4px 8px", fontSize: 11 }}
+                          >
+                            <ExternalLink size={11} /> Microsoft 365
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadIcsAppointment({
+                              title: scheduledVisit.eventTitle,
+                              date: scheduledVisit.date,
+                              time: scheduledVisit.time,
+                              durationMinutes: scheduledVisit.durationMinutes,
+                              location: scheduledVisit.eventLocation,
+                              description: scheduledVisit.eventDescription,
+                              filename: `cita-${unit.id}.ics`,
+                            })
+                          }
+                          className="sl-btn sl-btn-light"
+                          style={{ padding: "4px 8px", fontSize: 11 }}
+                        >
+                          <Download size={11} /> .ics (Apple / Otros)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
                     disabled={isReserveDisabled}
                     onClick={() => handleReserve(unit)}
                     className="sl-btn sl-btn-primary"
@@ -577,6 +1174,8 @@ export default function RentalAndRealEstate({
                     <Wallet size={14} />
                     {isPaused
                       ? "Unidad pausada por Admin"
+                      : needsLicenseCheck && !licenseConfirmedByUnit[unit.id]
+                      ? "Confirma licencia vigente para reservar"
                       : isSale && depositUsd > 0
                       ? "Apartar con enganche vía PayPal"
                       : isSale
@@ -602,4 +1201,3 @@ export default function RentalAndRealEstate({
     </section>
   );
 }
-
