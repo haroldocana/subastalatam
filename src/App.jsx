@@ -51,6 +51,7 @@ import LiveWonModal from "./components/LiveWonModal";
 import AdminTrackingConsole from "./components/AdminTrackingConsole";
 import BuyerPurchasesTracking from "./components/BuyerPurchasesTracking";
 import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
+import HighValueLiveStage from "./components/HighValueLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import SecurityAccountPanel from "./components/SecurityAccountPanel";
@@ -2399,6 +2400,7 @@ export default function App() {
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "creators", label: "Creadores", icon: Share2 },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
+    { id: "high-value-live", label: "Live Casas y Autos", icon: Building2 },
     { id: "analytics", label: "Analítica IA", icon: BarChart3 },
     { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
     { id: "purchases", label: "Mis compras", icon: PackageCheck },
@@ -3557,6 +3559,22 @@ export default function App() {
               onPayPalReserve={(unit, totalUsd) => openCheckoutForItem(unit, totalUsd)}
               onLogEvent={addLog}
               accessState={accessState}
+            />
+          )}
+
+          {view === "high-value-live" && (
+            <HighValueLiveStage
+              country={country}
+              listings={listings}
+              currentUser={currentUser}
+              apiUrl={API_URL}
+              onGoToAuth={() => {
+                setAuthMessage("");
+                setAuthError("");
+                setView("auth");
+              }}
+              onReserveDeposit={(unit, totalUsd) => openCheckoutForItem(unit, totalUsd)}
+              onLogEvent={addLog}
             />
           )}
 
