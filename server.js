@@ -13,6 +13,7 @@ import {
 } from "./routes/aiValidation.js";
 import createCounterOffersRouter from "./routes/counterOffers.js";
 import createMarketplaceAuctionsRouter from "./routes/marketplaceAuctions.js";
+import createMarketplaceOrdersRouter from "./routes/marketplaceOrders.js";
 import attachLiveRealtimeSocket from "./routes/liveRealtimeSocket.js";
 import createProductionSecurityRouter from "./routes/productionSecurity.js";
 import createAffiliatesRouter, {
@@ -121,7 +122,10 @@ function generateSecretToken(prefix, bytes = 24) {
 }
 
 function getAdminEmails() {
-  return (process.env.ADMIN_EMAILS || "haroldocana@comptech.lat")
+  return (
+    process.env.ADMIN_EMAILS ||
+    "haroldocana@comptech.lat,harold.ocana@gmail.com"
+  )
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
@@ -306,58 +310,61 @@ async function ensureAuthSchemaAndAdminBootstrap() {
   }
 
   const bootstrapPassword = (process.env.ADMIN_INITIAL_PASSWORD || "").trim();
-  const primaryAdminEmail = getAdminEmails()[0];
-  if (bootstrapPassword && bootstrapPassword.length >= 8 && primaryAdminEmail) {
-    try {
-      const { rows } = await pool.query(
-        "SELECT id, password_hash FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
-        [primaryAdminEmail]
-      );
-      if (rows.length === 0) {
-        const pwHash = await hashPassword(bootstrapPassword);
-        await pool.query(
-          `INSERT INTO public.users (
-             email, full_name, country_code, role, role_type,
-             account_status, declared_country_code, country_verified, security_hold,
-             can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
-             password_hash, password_updated_at, updated_at
-           )
-           VALUES (
-             $1, 'Administrador SubastaLatam', 'GT', 'ADMIN', 'ADMIN',
-             'APPROVED', 'GT', true, false,
-             true, true, true, true, true, true,
-             $2, now(), now()
-           )`,
-          [primaryAdminEmail, pwHash]
+  const adminEmails = getAdminEmails();
+
+  if (bootstrapPassword && bootstrapPassword.length >= 8 && adminEmails.length > 0) {
+    for (const adminEmail of adminEmails) {
+      try {
+        const { rows } = await pool.query(
+          "SELECT id, password_hash FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
+          [adminEmail]
         );
-        console.log(`[AUTH] Cuenta admin inicializada para ${primaryAdminEmail}.`);
-      } else if (!rows[0].password_hash) {
-        const pwHash = await hashPassword(bootstrapPassword);
-        await pool.query(
-          `UPDATE public.users
-           SET password_hash = $1,
-               password_updated_at = now(),
-               role = 'ADMIN',
-               role_type = 'ADMIN',
-               account_status = 'APPROVED',
-               country_verified = true,
-               security_hold = false,
-               can_enter_platform = true,
-               can_interact = true,
-               can_buy = true,
-               can_sell = true,
-               can_broadcast_live = true,
-               can_transport = true,
-               updated_at = now()
-           WHERE id = $2`,
-          [pwHash, rows[0].id]
-        );
-        console.log(
-          `[AUTH] Contraseña inicial asignada al admin ${primaryAdminEmail}.`
-        );
+        if (rows.length === 0) {
+          const pwHash = await hashPassword(bootstrapPassword);
+          await pool.query(
+            `INSERT INTO public.users (
+               email, full_name, country_code, role, role_type,
+               account_status, declared_country_code, country_verified, security_hold,
+               can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
+               password_hash, password_updated_at, updated_at
+             )
+             VALUES (
+               $1, 'Administrador SubastaLatam', 'GT', 'ADMIN', 'ADMIN',
+               'APPROVED', 'GT', true, false,
+               true, true, true, true, true, true,
+               $2, now(), now()
+             )`,
+            [adminEmail, pwHash]
+          );
+          console.log(`[AUTH] Cuenta admin inicializada para ${adminEmail}.`);
+        } else {
+          const pwHash = rows[0].password_hash
+            ? rows[0].password_hash
+            : await hashPassword(bootstrapPassword);
+          await pool.query(
+            `UPDATE public.users
+             SET password_hash = $1,
+                 password_updated_at = COALESCE(password_updated_at, now()),
+                 role = 'ADMIN',
+                 role_type = 'ADMIN',
+                 account_status = 'APPROVED',
+                 country_verified = true,
+                 security_hold = false,
+                 can_enter_platform = true,
+                 can_interact = true,
+                 can_buy = true,
+                 can_sell = true,
+                 can_broadcast_live = true,
+                 can_transport = true,
+                 updated_at = now()
+             WHERE id = $2`,
+            [pwHash, rows[0].id]
+          );
+          console.log(`[AUTH] Permisos admin asegurados para ${adminEmail}.`);
+        }
+      } catch (err) {
+        console.error(`[AUTH] Error en bootstrap de admin (${adminEmail}):`, err.message);
       }
-    } catch (err) {
-      console.error("[AUTH] Error en bootstrap de admin:", err.message);
     }
   }
 }
@@ -3413,16 +3420,18 @@ app.post("/api/webhooks/paypal", async (req, res) => {
           [mappedStatus, nextPeriodEnd, subId]
         );
 
-        if (mappedStatus === "ACTIVE" && updatedSubs[0]?.user_id) {
+        if (
+          eventType === "PAYMENT.SALE.COMPLETED" &&
+          mappedStatus === "ACTIVE" &&
+          updatedSubs[0]?.user_id
+        ) {
           const paidUsd = Number(
             resource.amount?.total ||
               resource.billing_info?.last_payment?.amount?.value ||
               (updatedSubs[0].plan_code === "SELLER_LIVE_PRO" ? 49 : 19)
           );
-          const refKey =
-            eventType === "PAYMENT.SALE.COMPLETED" && resource.id
-              ? `sale_${resource.id}`
-              : `sub_${subId}_${new Date().toISOString().slice(0, 7)}`;
+          const billingMonth = new Date().toISOString().slice(0, 7);
+          const refKey = `sub_${subId}_${billingMonth}`;
           await creditAffiliateCommission(pool, {
             referredUserId: updatedSubs[0].user_id,
             sourceType: "SUBSCRIPTION_PAYMENT",
@@ -3505,6 +3514,7 @@ app.use(
       process.env.FRONTEND_URL || "https://subastalatam.onrender.com",
   })
 );
+
 // Pagos Locales (Transferencia Bancaria GTQ con Gemini IA, Billetera Poder de Puja Live, Validación DPI + Tarjeta y Conector Visa/Mastercard Recurrente) — PayPal LIVE intacto
 app.use(
   createLocalPaymentsRouter({
@@ -3519,6 +3529,7 @@ app.use(
     geminiModel: GEMINI_MODEL,
   })
 );
+
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
 
