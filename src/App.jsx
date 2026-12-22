@@ -55,6 +55,9 @@ import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import SecurityAccountPanel from "./components/SecurityAccountPanel";
 import AffiliateCreatorStudio from "./components/AffiliateCreatorStudio";
+import WalletPowerPanel from "./components/WalletPowerPanel";
+import AdminLocalPaymentsConsole from "./components/AdminLocalPaymentsConsole";
+import LocalPaymentsCheckoutBox from "./components/LocalPaymentsCheckoutBox";
 import CookieConsentBanner from "./components/CookieConsentBanner";
 import {
   getCookieConsent,
@@ -358,7 +361,7 @@ export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
   const [view, setView] = useState("marketplace");
 
-  // Atribución de Creadores (?ref=CODIGO) + UTM persistida por 30 días + Opt-in ARCO + Cookies
+  // Atribución de Creadores (?ref=CODIGO) + UTM persistida por 30 días + Opt-in ARCO
   const [attribution, setAttribution] = useState(() => readSavedAttribution());
   const [regPrivacyOptIn, setRegPrivacyOptIn] = useState(true);
   const [regMarketingOptIn, setRegMarketingOptIn] = useState(false);
@@ -503,6 +506,7 @@ export default function App() {
   const [checkoutError, setCheckoutError] = useState("");
   const [paymentSuccess, setPaymentSuccess] = useState(false);
   const [paypalReceipt, setPaypalReceipt] = useState(null);
+  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState("PAYPAL");
 
   // Soporte y bitácoras (limpios en producción)
   const [tickets, setTickets] = useState([]);
@@ -530,7 +534,7 @@ export default function App() {
     setLogs((prev) => [entry, ...prev]);
   }
 
-  // Telemetría First-Party legal (sin PII, respetando opt-out ARCO y banner de cookies)
+  // Telemetría First-Party legal (sin PII, respetando opt-out ARCO del usuario)
   function trackBehaviorEvent(eventType, details = {}) {
     if (!API_URL) return;
     if (currentUser && currentUser.privacy_opt_in === false) return;
@@ -1068,7 +1072,52 @@ export default function App() {
     restoreSessionFromToken().then((sessionData) => {
       const resolvedEmail = sessionData?.user?.email || savedEmail;
 
-      // Retorno desde PayPal Orders v2 (compra real)
+      // Retorno desde Pasarela Local Visa/Mastercard (Recurrente)
+      const cardOrderReturn = params.get("card_order_return");
+      const cardOrderCancel = params.get("card_order_cancel");
+      const cardOrderId = params.get("orderId");
+      const walletCardReturn = params.get("wallet_card_return");
+      if (walletCardReturn === "1") {
+        setView("wallet");
+        window.history.replaceState({}, "", window.location.pathname);
+      } else if (cardOrderCancel === "1") {
+        setCheckoutError("El pago con tarjeta local (Recurrente) fue cancelado.");
+        setView("checkout");
+        window.history.replaceState({}, "", window.location.pathname);
+        return;
+      } else if (cardOrderReturn === "1" && cardOrderId && sessionData?.authenticated) {
+        fetch(`${API_URL}/api/orders/card/recurrente/status/${encodeURIComponent(cardOrderId)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.order) {
+              setPaypalReceipt({
+                paypalOrderId: data.order.external_payment_ref || `ORD-${data.order.id}`,
+                captureId: data.order.payment_method_label || "VISA_MASTERCARD_LOCAL",
+                escrowStatus: data.order.escrow_status || "HELD_UNTIL_DELIVERED",
+                trackingNumber: data.order.tracking_number || "",
+                carrierName: data.order.dl_carrier_name || data.order.carrier_name || "",
+                eta: data.order.dl_eta || data.order.committed_eta_text || "24 a 72 horas",
+                totalAmount: data.order.total_amount,
+                currencyCode: data.order.currency_code,
+              });
+              trackMarketingEvent("Purchase", {
+                contentId: data.order.listing_id || data.order.id,
+                contentName: `Orden Tarjeta Local #${data.order.id}`,
+                contentCategory: "local_card_purchase",
+                value: Number(data.order.total_amount || 0),
+                currency: data.order.currency_code || "GTQ",
+              });
+              setView("checkout");
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            window.history.replaceState({}, "", window.location.pathname);
+          });
+        return;
+      }
+
+            // Retorno desde PayPal Orders v2 (compra real)
       if (paypalReturn === "1" && paypalToken) {
         if (sessionData?.authenticated) {
           captureReturnedPayPalOrder(paypalToken);
@@ -1205,14 +1254,12 @@ export default function App() {
         return;
       }
 
-      const targetPlan =
-        SELLER_PLANS.find((p) => p.code === planCode) || SELLER_PLANS[0];
       trackMarketingEvent("InitiateCheckout", {
         eventId: `sub_${data.subscriptionId || Date.now()}`,
-        value: targetPlan.priceUsd,
+        value: selectedSubPlan.priceUsd,
         currency: "USD",
         contentId: planCode,
-        contentName: targetPlan.name,
+        contentName: selectedSubPlan.name,
         contentCategory: "seller_subscription",
       });
 
@@ -2344,6 +2391,7 @@ export default function App() {
     { id: "analytics", label: "Analítica IA", icon: BarChart3 },
     { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
     { id: "purchases", label: "Mis compras", icon: PackageCheck },
+    { id: "wallet", label: "Billetera Live", icon: Wallet },
     { id: "rentals", label: "Alquiler y Casas", icon: Building2 },
     { id: "publish", label: "Publicar", icon: PlusCircle },
     { id: "carriers", label: "Transporte", icon: Truck },
@@ -2494,7 +2542,27 @@ export default function App() {
             />
           )}
 
-          {view === "subscriptions" && (
+          {view === "wallet" && (
+            <WalletPowerPanel
+              apiUrl={API_URL}
+              currentUser={currentUser}
+              country={country}
+              onGoToAuth={() => {
+                setAuthMessage("");
+                setAuthError("");
+                setView("auth");
+              }}
+              onNotify={(msg) =>
+                addLog({
+                  type: "BILLETERA_LIVE",
+                  actor: activeActorEmail,
+                  detail: msg,
+                })
+              }
+            />
+          )}
+
+                    {view === "subscriptions" && (
             <div className="sl-stack">
               <div className="sl-panel sl-stack" style={{ gap: 14 }}>
                 <div>
@@ -4478,6 +4546,8 @@ export default function App() {
                 }}
               />
 
+              <AdminLocalPaymentsConsole apiUrl={API_URL} isAdmin={isAdminSession} />
+
               <AdminTrackingConsole currentUser={currentUser} />
 
               {adminFeedback && (
@@ -4769,7 +4839,7 @@ export default function App() {
                           color: "#065f46",
                         }}
                       >
-                        ¡Pago real confirmado con PayPal!
+                        ¡Pago real confirmado en custodia!
                       </h1>
                       <p style={{ margin: 0, fontSize: 13, color: "#047857" }}>
                         Tu dinero quedó protegido en custodia ({paypalReceipt.escrowStatus})
@@ -4857,24 +4927,92 @@ export default function App() {
                 >
                   <div className="sl-panel sl-stack" style={{ gap: 14 }}>
                     <h1 style={{ margin: 0, fontSize: 20, fontWeight: 900 }}>
-                      Pago seguro con PayPal · {country.flag} {country.name} (
+                      Pago protegido en Escrow · {country.flag} {country.name} (
                       {country.currency})
                     </h1>
 
-                    <div
-                      className="sl-panel"
-                      style={{ background: "#eff6ff", borderColor: "#93c5fd" }}
-                    >
-                      <strong style={{ fontSize: 13 }}>
-                        PayPal Orders v2 (
-                        {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
-                      </strong>
-                      <p className="sl-card-meta" style={{ marginTop: 4 }}>
-                        Serás redirigido a la página oficial de PayPal para aprobar el pago
-                        con saldo PayPal, Visa o Mastercard. Al regresar, se confirma la
-                        orden y se genera tu guía de tracking automáticamente.
-                      </p>
-                    </div>
+                    <LocalPaymentsCheckoutBox
+                      apiUrl={API_URL}
+                      country={country}
+                      currentUser={currentUser}
+                      selectedItem={selectedItem}
+                      saleChannel={resolveSaleChannel(selectedItem)}
+                      shippingAddress={
+                        checkoutShippingAddress ||
+                        currentUser?.address ||
+                        country.shippingAddress ||
+                        ""
+                      }
+                      carrierName={activeCarrier.companyName}
+                      committedEtaText={activeCarrier.eta || "24 a 72 horas"}
+                      commissionRatePercent={
+                        checkoutLegalPreview.financialBreakdownUsd
+                          .platformCommissionPercent
+                      }
+                      legalConsentHash={lastLegalConsent?.consentHash || ""}
+                      itemAmountLocal={Number(
+                        (effectiveSubtotalUsd * country.rate).toFixed(2)
+                      )}
+                      shippingAmountLocal={Number(
+                        (shippingUsd * country.rate).toFixed(2)
+                      )}
+                      totalAmountLocal={Number(
+                        (computedTotalUsd * country.rate).toFixed(2)
+                      )}
+                      acceptedPolicies={acceptedPolicies}
+                      paymentMethod={checkoutPaymentMethod}
+                      onSelectPaymentMethod={(m) => {
+                        setCheckoutError("");
+                        setCheckoutPaymentMethod(m);
+                      }}
+                      onOpenWallet={() => setView("wallet")}
+                      onError={(msg) => setCheckoutError(msg)}
+                      onLocalPaymentSuccess={(info) => {
+                        setPaymentSuccess(true);
+                        setPaypalReceipt({
+                          paypalOrderId: info.reference || `ORD-${info.order?.id}`,
+                          captureId: info.provider || "WALLET_ESCROW",
+                          escrowStatus:
+                            info.order?.escrow_status || "HELD_UNTIL_DELIVERED",
+                          trackingNumber: info.dispatchLabel?.tracking_number || "",
+                          carrierName:
+                            info.dispatchLabel?.carrier_name ||
+                            activeCarrier.companyName,
+                          eta:
+                            info.dispatchLabel?.committed_eta_text ||
+                            activeCarrier.eta ||
+                            "24 a 72 horas",
+                          totalAmount: info.order?.total_amount,
+                          currencyCode: info.order?.currency_code || country.currency,
+                        });
+                        trackMarketingEvent("Purchase", {
+                          contentId: selectedItem.dbId || selectedItem.id,
+                          contentName: selectedItem.title,
+                          contentCategory: selectedItem.category,
+                          value: Number(
+                            (computedTotalUsd * country.rate).toFixed(2)
+                          ),
+                          currency: country.currency,
+                        });
+                      }}
+                    />
+
+                    {checkoutPaymentMethod === "PAYPAL" && (
+                      <div
+                        className="sl-panel"
+                        style={{ background: "#eff6ff", borderColor: "#93c5fd" }}
+                      >
+                        <strong style={{ fontSize: 13 }}>
+                          PayPal Orders v2 (
+                          {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
+                        </strong>
+                        <p className="sl-card-meta" style={{ marginTop: 4 }}>
+                          Serás redirigido a la página oficial de PayPal para aprobar el pago
+                          con saldo PayPal, Visa o Mastercard. Al regresar, se confirma la
+                          orden y se genera tu guía de tracking automáticamente.
+                        </p>
+                      </div>
+                    )}
 
                     <div>
                       <label
@@ -5088,7 +5226,7 @@ export default function App() {
                         <CheckCircle2 size={15} /> Pago capturado con PayPal en{" "}
                         {country.currency}.
                       </div>
-                    ) : (
+                    ) : checkoutPaymentMethod === "PAYPAL" ? (
                       <button
                         type="submit"
                         disabled={isProcessingPayPal}
@@ -5099,6 +5237,19 @@ export default function App() {
                           ? "Conectando con PayPal..."
                           : "Pagar ahora con PayPal"}
                       </button>
+                    ) : (
+                      <div
+                        className="sl-panel"
+                        style={{
+                          padding: 10,
+                          background: "#f8fafc",
+                          fontSize: 12,
+                          color: "#475569",
+                        }}
+                      >
+                        Completa el pago con el método local seleccionado arriba, o cambia
+                        a <strong>PayPal LIVE</strong> si prefieres pagar en USD con PayPal.
+                      </div>
                     )}
                   </div>
                 </form>
