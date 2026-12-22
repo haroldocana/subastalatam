@@ -54,6 +54,7 @@ const GESTURE_ICONS = [
 ];
 
 const TIMER_PRESETS = [15, 20, 30, 45, 60];
+const RESET_TIMER_PRESETS = [5, 10, 15, 20, 30];
 const BID_INCREMENT_PRESETS = [1, 5, 10, 25];
 
 function escapeHtml(str) {
@@ -220,13 +221,17 @@ export default function SubastaLatamLiveStage({
     remoteHostAvailable: remoteHostVideoLive,
   });
 
-  // Estado sincronizado del lote y cronómetro
+  // Estado sincronizado del lote y cronómetro calibrado en servidor
   const [activeStageItem, setActiveStageItem] = useState(null);
   const [defaultDuration, setDefaultDuration] = useState(20);
+  const [resetSeconds, setResetSeconds] = useState(10);
+  const [customResetInput, setCustomResetInput] = useState("10");
   const [secondsLeft, setSecondsLeft] = useState(20);
+  const [endsAtMs, setEndsAtMs] = useState(null);
+  const serverOffsetMsRef = useRef(0);
   const [timerRunning, setTimerRunning] = useState(false);
   const [auctionOverlayVisible, setAuctionOverlayVisible] = useState(false);
-  const [antiSniping, setAntiSniping] = useState(true);
+  const [antiSniping, setAntiSniping] = useState(false);
   const [lotState, setLotState] = useState("STANDBY");
 
   // Precio mínimo de la subasta + incremento (+1 por defecto: 10 -> 11 -> 12...)
@@ -372,11 +377,27 @@ export default function SubastaLatamLiveStage({
     if (Number.isFinite(Number(state.shippingLocal))) {
       setShippingLocalInput(String(state.shippingLocal));
     }
+    if (Number.isFinite(Number(state.serverTime))) {
+      serverOffsetMsRef.current = Number(state.serverTime) - Date.now();
+    }
     if (Number.isFinite(Number(state.defaultDuration))) {
       setDefaultDuration(Number(state.defaultDuration));
     }
-    if (Number.isFinite(Number(state.secondsLeft))) {
-      setSecondsLeft(Number(state.secondsLeft));
+    if (Number.isFinite(Number(state.resetSeconds))) {
+      const rs = Number(state.resetSeconds);
+      setResetSeconds(rs);
+      setCustomResetInput(String(rs));
+    }
+    if (state.timerRunning && Number.isFinite(Number(state.endsAtMs))) {
+      const targetMs = Number(state.endsAtMs);
+      setEndsAtMs(targetMs);
+      const calibratedNow = Date.now() + serverOffsetMsRef.current;
+      setSecondsLeft(Math.max(0, Math.ceil((targetMs - calibratedNow) / 1000)));
+    } else {
+      setEndsAtMs(null);
+      if (Number.isFinite(Number(state.secondsLeft))) {
+        setSecondsLeft(Number(state.secondsLeft));
+      }
     }
     setTimerRunning(Boolean(state.timerRunning));
     if (typeof state.antiSniping === "boolean") {
@@ -459,7 +480,17 @@ export default function SubastaLatamLiveStage({
 
     socket.on("live:tick", (tick) => {
       if (tick.roomId !== activeRoomId) return;
-      setSecondsLeft(Number(tick.secondsLeft || 0));
+      if (Number.isFinite(Number(tick.serverTime))) {
+        serverOffsetMsRef.current = Number(tick.serverTime) - Date.now();
+      }
+      if (Number.isFinite(Number(tick.endsAtMs))) {
+        const targetMs = Number(tick.endsAtMs);
+        setEndsAtMs(targetMs);
+        const calibratedNow = Date.now() + serverOffsetMsRef.current;
+        setSecondsLeft(Math.max(0, Math.ceil((targetMs - calibratedNow) / 1000)));
+      } else {
+        setSecondsLeft(Number(tick.secondsLeft || 0));
+      }
       setTimerRunning(Boolean(tick.timerRunning));
       if (tick.lotState) setLotState(tick.lotState);
     });
@@ -933,6 +964,19 @@ export default function SubastaLatamLiveStage({
     checkBuyerLiveAccess(activeSellerId);
   }, [apiUrl, activeSellerId, currentUser?.id]);
 
+  // Reloj local calibrado con endsAtMs del servidor (compensación de desfase)
+  useEffect(() => {
+    if (!wsConnected || !timerRunning || lotState !== "LIVE" || !endsAtMs) {
+      return undefined;
+    }
+    const interval = setInterval(() => {
+      const calibratedNow = Date.now() + serverOffsetMsRef.current;
+      const nextSec = Math.max(0, Math.ceil((endsAtMs - calibratedNow) / 1000));
+      setSecondsLeft(nextSec);
+    }, 200);
+    return () => clearInterval(interval);
+  }, [wsConnected, timerRunning, lotState, endsAtMs]);
+
   // Reloj de respaldo SOLO si no hay conexión WebSocket
   useEffect(() => {
     if (wsConnected || !timerRunning || lotState !== "LIVE") return undefined;
@@ -1087,6 +1131,7 @@ export default function SubastaLatamLiveStage({
       currencyCode: country?.currency || "GTQ",
       streamBannerText: quickMarqueeInput.trim() || streamBannerText,
       durationSeconds: defaultDuration,
+      resetSeconds,
       antiSniping,
       autoStartClock,
     };
@@ -1160,6 +1205,38 @@ export default function SubastaLatamLiveStage({
       nextItem = sellerListings[(currentIdx + 1) % sellerListings.length];
     }
     launchProductAuction(nextItem, false);
+  }
+
+  function handleSellerResetTimer(secondsInput) {
+    const parsed = Math.round(Number(secondsInput));
+    const sec = Number.isFinite(parsed)
+      ? Math.min(300, Math.max(3, parsed))
+      : resetSeconds || 10;
+
+    setResetSeconds(sec);
+    setCustomResetInput(String(sec));
+
+    if (socketRef.current?.connected) {
+      socketRef.current.emit(
+        "live:seller_reset_timer",
+        { roomId: activeRoomId, seconds: sec },
+        (ack) => {
+          if (ack && !ack.ok) {
+            setBannerNotice(ack.error || "No se pudo reiniciar el contador.");
+          } else {
+            setBannerNotice(`⏱️ Contador reiniciado a ${sec}s (calibrado en servidor).`);
+          }
+        }
+      );
+      return;
+    }
+
+    setAuctionOverlayVisible(true);
+    setSecondsLeft(sec);
+    setEndsAtMs(Date.now() + sec * 1000);
+    setLotState("LIVE");
+    setTimerRunning(true);
+    setBannerNotice(`⏱️ Contador reiniciado a ${sec}s.`);
   }
 
   function emitTimerControl(action, extra = {}) {
@@ -3597,7 +3674,7 @@ export default function SubastaLatamLiveStage({
                 </div>
               </div>
 
-              {/* 3. Control del contador sincronizado en servidor */}
+              {/* 3. Control del contador calibrado y reinicio directo del vendedor */}
               <div
                 style={{
                   background: "rgba(255,255,255,0.04)",
@@ -3619,7 +3696,7 @@ export default function SubastaLatamLiveStage({
                   }}
                 >
                   <span style={{ fontSize: 12.5, fontWeight: 800, color: "#e2e8f0" }}>
-                    3. Contador ({formatClock(secondsLeft)})
+                    3. Contador calibrado ({formatClock(secondsLeft)})
                   </span>
                   <label
                     style={{
@@ -3630,6 +3707,7 @@ export default function SubastaLatamLiveStage({
                       color: "#cbd5e1",
                       cursor: "pointer",
                     }}
+                    title="Desactivado por defecto: tú decides cuándo reiniciar el reloj"
                   >
                     <input
                       type="checkbox"
@@ -3637,13 +3715,17 @@ export default function SubastaLatamLiveStage({
                       onChange={(e) =>
                         emitTimerControl("ANTI_SNIPING", {
                           enabled: e.target.checked,
+                          resetSeconds,
                         })
                       }
                     />
-                    Anti-sniping (+10s)
+                    Auto-reinicio ({resetSeconds}s)
                   </label>
                 </div>
 
+                <div style={{ fontSize: 11, color: "#94a3b8" }}>
+                  Duración inicial del lote:
+                </div>
                 <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
                   {TIMER_PRESETS.map((sec) => (
                     <button
@@ -3669,6 +3751,71 @@ export default function SubastaLatamLiveStage({
                       {sec}s
                     </button>
                   ))}
+                </div>
+
+                <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>
+                  Reinicio rápido en vivo (sin borrar pujas):
+                </div>
+                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                  {RESET_TIMER_PRESETS.map((sec) => (
+                    <button
+                      key={`reset-${sec}`}
+                      type="button"
+                      onClick={() => handleSellerResetTimer(sec)}
+                      style={{
+                        padding: "5px 9px",
+                        borderRadius: 999,
+                        border: "1px solid rgba(74,222,128,0.45)",
+                        fontSize: 11.5,
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        background:
+                          resetSeconds === sec
+                            ? "rgba(74,222,128,0.22)"
+                            : "rgba(255,255,255,0.06)",
+                        color: "#86efac",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 3,
+                      }}
+                    >
+                      <RotateCcw size={11} /> {sec}s
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input
+                    type="number"
+                    min="3"
+                    max="300"
+                    step="1"
+                    value={customResetInput}
+                    onChange={(e) => setCustomResetInput(e.target.value)}
+                    placeholder="Segundos (3–300)"
+                    style={{ ...darkInputStyle, width: 115, padding: "6px 8px" }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleSellerResetTimer(customResetInput)}
+                    style={{
+                      flex: 1,
+                      padding: "7px 10px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(74,222,128,0.5)",
+                      background: "rgba(74,222,128,0.16)",
+                      color: "#86efac",
+                      fontWeight: 800,
+                      fontSize: 11.5,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <RotateCcw size={12} /> Reiniciar a {customResetInput || resetSeconds}s
+                  </button>
                 </div>
 
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -3727,28 +3874,6 @@ export default function SubastaLatamLiveStage({
                     }}
                   >
                     +30s
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      emitTimerControl("RESTART", { seconds: defaultDuration })
-                    }
-                    title="Reiniciar contador para incentivar pujas"
-                    style={{
-                      padding: "8px 9px",
-                      borderRadius: 10,
-                      border: "1px solid rgba(255,255,255,0.22)",
-                      background: "rgba(255,255,255,0.08)",
-                      color: "#fff",
-                      fontWeight: 700,
-                      fontSize: 11.5,
-                      cursor: "pointer",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                    }}
-                  >
-                    <RotateCcw size={13} /> Reiniciar
                   </button>
                 </div>
 
