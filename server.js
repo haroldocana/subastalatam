@@ -22,6 +22,7 @@ import createAffiliatesRouter, {
 } from "./routes/affiliates.js";
 import { createFeedbackRouter } from "./routes/feedback.js";
 import { createUsMiamiShippingRouter } from "./routes/usMiamiShipping.js";
+import { createSupportRouter } from "./routes/support.js";
 
 const { Pool } = pg;
 const app = express();
@@ -1403,6 +1404,7 @@ app.get("/health", async (_req, res) => {
       affiliatesEnabled: true,
       feedbackEnabled: true,
       usMiamiShippingEnabled: true,
+      supportTicketsEnabled: true,
       authMode: ALLOW_LEGACY_HEADER_AUTH ? "jwt+legacy" : "jwt-strict",
       aiConfigured: Boolean(GEMINI_API_KEY),
       timestamp: new Date().toISOString(),
@@ -1769,9 +1771,9 @@ app.post("/api/onboarding/apply", async (req, res) => {
         user.id,
         safeRole,
         declaredCountry,
-        cleanName,
+        String(fullNameOrBusiness).trim(),
         cleanEmail,
-        cleanTaxId,
+        String(taxOrNationalId).trim(),
         phoneNumber || null,
         addressLine || null,
         declaredCountry,
@@ -3544,13 +3546,24 @@ app.use(
 // Logística US -> Miami Hub (UPS, FedEx, USPS + Registro API CPX/QuickBox/TráeloYa)
 app.use(createUsMiamiShippingRouter({ pool, writeLog }));
 
+// Tickets de soporte persistentes (colas por rol + escalamiento ACCOUNT_RECOVERY)
+app.use(
+  createSupportRouter({
+    pool,
+    loadUserContext,
+    requireAdmin,
+    isAdminUser,
+    writeLog,
+  })
+);
+
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
 
 // Servidor HTTP + WebSockets Socket.IO en tiempo real para SubastaLatam Live
 const httpServer = http.createServer(app);
 
-attachLiveRealtimeSocket({
+const ioInstance = attachLiveRealtimeSocket({
   httpServer,
   pool,
   verifyAuthJwt,
@@ -3558,6 +3571,9 @@ attachLiveRealtimeSocket({
   allowedOrigins,
   writeLog,
 });
+if (ioInstance) {
+  app.set("io", ioInstance);
+}
 
 ensureAuthSchemaAndAdminBootstrap().finally(() => {
   httpServer.listen(PORT, () => {
