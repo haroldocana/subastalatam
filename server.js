@@ -740,11 +740,11 @@ app.post("/api/auth/register", async (req, res) => {
          password_hash, password_updated_at, last_login_at, updated_at
        )
        VALUES (
-         $1, $2, $3, $4, $4,
-         'PENDING_ADMIN_REVIEW', $3, $5,
-         false, $6,
+         $1::text, $2::text, $3::text, $4::text, $4::text,
+         'PENDING_ADMIN_REVIEW', $3::text, $5::text,
+         false, $6::boolean,
          false, false, false, false, false, false,
-         $7, now(), now(), now()
+         $7::text, now(), now(), now()
        )
        RETURNING *`,
       [
@@ -752,8 +752,8 @@ app.post("/api/auth/register", async (req, res) => {
         cleanName,
         declaredCountry,
         safeRole,
-        detectedCountry,
-        hasMismatch,
+        detectedCountry ?? null,
+        Boolean(hasMismatch),
         passwordHash,
       ]
     );
