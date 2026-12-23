@@ -14,7 +14,13 @@ import {
   FileJson,
   ExternalLink,
   AlertCircle,
+  KeyRound,
+  ShieldAlert,
+  User,
+  Store,
+  Truck,
 } from "lucide-react";
+import { getAuthToken } from "../utils/authSession";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
@@ -25,6 +31,13 @@ const QUICK_PROMPTS = [
   "Tengo un problema con mi pago PayPal",
   "Quiero consultar el estado de mi envío courier",
   "Mi cuenta sigue pendiente de validación antifraude",
+];
+
+const ROLE_QUEUES = [
+  { id: "ALL", label: "Todas las colas", icon: Filter },
+  { id: "BUYER", label: "Compradores", icon: User },
+  { id: "SELLER", label: "Vendedores", icon: Store },
+  { id: "LOGISTICS_PROVIDER", label: "Transportistas", icon: Truck },
 ];
 
 function getEventBadgeStyle(type = "") {
@@ -38,7 +51,7 @@ function getEventBadgeStyle(type = "") {
   if (t.includes("FALLIDO") || t.includes("RECHAZ") || t.includes("FRAUDE")) {
     return { background: "#fff1f2", color: "#9f1239", border: "1px solid #fecdd3" };
   }
-  if (t.includes("SOPORTE")) {
+  if (t.includes("SOPORTE") || t.includes("ACCOUNT_RECOVERY")) {
     return { background: "#fffbeb", color: "#92400e", border: "1px solid #fcd34d" };
   }
   return { background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1" };
@@ -55,6 +68,19 @@ function getPriorityStyle(priority = "") {
   return { background: "#ecfdf5", color: "#065f46", border: "1px solid #a7f3d0" };
 }
 
+function buildAuthHeaders(currentUser) {
+  const token =
+    getAuthToken?.() ||
+    localStorage.getItem("sl_token") ||
+    localStorage.getItem("token") ||
+    "";
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
+  if (currentUser?.email) headers["x-user-email"] = String(currentUser.email);
+  return headers;
+}
+
 export default function SupportAndLogs({
   country = { code: "GT", name: "Guatemala", currency: "GTQ", flag: "🇬🇹" },
   logs = [],
@@ -63,7 +89,13 @@ export default function SupportAndLogs({
   onCreateTicket,
   currentUser = null,
 }) {
+  const userRole = String(
+    currentUser?.role_type || currentUser?.role || "BUYER"
+  ).toUpperCase();
+  const isAdmin = userRole === "ADMIN" || Boolean(currentUser?.isAdmin);
+
   const [activeTab, setActiveTab] = useState("chat"); // "chat" | "email" | "logs"
+  const [activeQueue, setActiveQueue] = useState(isAdmin ? "ALL" : userRole);
   const [chatText, setChatText] = useState("");
   const [chatMessages, setChatMessages] = useState([
     {
@@ -107,6 +139,16 @@ export default function SupportAndLogs({
   const safeLogs = Array.isArray(logs) ? logs : [];
   const safeTickets = Array.isArray(tickets) ? tickets : [];
 
+  const filteredTickets = useMemo(() => {
+    return safeTickets.filter((t) => {
+      if (isAdmin && activeQueue !== "ALL") {
+        const r = String(t.role_type || t.role || "BUYER").toUpperCase();
+        return r === activeQueue;
+      }
+      return true;
+    });
+  }, [safeTickets, activeQueue, isAdmin]);
+
   const logCountries = useMemo(() => {
     const set = new Set(safeLogs.map((l) => l.countryCode).filter(Boolean));
     if (country?.code) set.add(country.code);
@@ -142,18 +184,15 @@ export default function SupportAndLogs({
     if (!API_URL) return null;
     setAiLoading(true);
     try {
-      const headers = { "Content-Type": "application/json" };
-      if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
-      if (currentUser?.email) headers["x-user-email"] = currentUser.email;
-
       const res = await fetch(`${API_URL}/api/ai/assist`, {
         method: "POST",
-        headers,
+        headers: buildAuthHeaders(currentUser),
         body: JSON.stringify({
           task: "SUPPORT_TRIAGE",
           payload: {
             countryCode: country.code,
             currencyCode: country.currency,
+            roleType: userRole,
             subject: ticketSubject || subject || "Consulta de soporte",
             message: promptText,
             referenceCode: refCode || referenceCode,
@@ -178,7 +217,8 @@ export default function SupportAndLogs({
       hour: "2-digit",
       minute: "2-digit",
     });
-    const actorLabel = currentUser?.email || `usuario_${country.code.toLowerCase()}`;
+    const actorLabel =
+      currentUser?.email || `usuario_${country.code.toLowerCase()}`;
 
     setChatMessages((prev) => [
       ...prev,
@@ -223,8 +263,10 @@ export default function SupportAndLogs({
       type: "SOPORTE_CHAT",
       countryCode: country.code,
       actor: actorLabel,
-      detail: `Mensaje en chat de soporte${
-        aiResult?.category ? ` [${aiResult.category}/${aiResult.priority || "MEDIA"}]` : ""
+      detail: `Mensaje en chat de soporte [${userRole}]${
+        aiResult?.category
+          ? ` [${aiResult.category}/${aiResult.priority || "MEDIA"}]`
+          : ""
       }: "${userMsg}"`,
     });
   }
@@ -237,7 +279,9 @@ export default function SupportAndLogs({
   async function handleAiTriageTicket() {
     setTicketAiNote("");
     if (!subject.trim() && !messageBody.trim()) {
-      setTicketAiNote("Escribe el asunto o detalle del caso para clasificarlo con IA.");
+      setTicketAiNote(
+        "Escribe el asunto o detalle del caso para clasificarlo con IA."
+      );
       return;
     }
     const res = await requestSupportAi({
@@ -260,7 +304,7 @@ export default function SupportAndLogs({
     );
   }
 
-  function handleSendEmailTicket(e) {
+  async function handleSendEmailTicket(e) {
     e.preventDefault();
     setEmailSentNotice("");
     setEmailError("");
@@ -275,27 +319,37 @@ export default function SupportAndLogs({
       return;
     }
 
+    const isAccountRecovery = ticketCategory === "ACCOUNT_RECOVERY";
     const newTicket = {
       id: `TCK-${Math.floor(100000 + Math.random() * 900000)}`,
       email: cleanEmail,
+      role_type: isAdmin ? "BUYER" : userRole,
       countryCode: country.code,
       countryName: country.name,
       subject: subject.trim(),
       referenceCode: referenceCode.trim() || "Sin referencia",
       category: ticketCategory,
-      priority: ticketPriority,
+      priority: isAccountRecovery ? "ALTA" : ticketPriority,
       message: messageBody.trim(),
-      status: "Abierto",
+      status: isAccountRecovery ? "ESCALATED_ADMIN" : "Abierto",
       createdAt: new Date().toLocaleString("es-419"),
     };
 
     onCreateTicket?.(newTicket);
 
+    if (API_URL) {
+      fetch(`${API_URL}/api/support/tickets`, {
+        method: "POST",
+        headers: buildAuthHeaders(currentUser),
+        body: JSON.stringify(newTicket),
+      }).catch(() => {});
+    }
+
     onLogEvent?.({
       type: "SOPORTE_CORREO",
       countryCode: country.code,
       actor: cleanEmail,
-      detail: `Ticket ${newTicket.id} [${ticketCategory}/${ticketPriority}] enviado ("${newTicket.subject}") para ${country.name}.`,
+      detail: `Ticket ${newTicket.id} [cola=${newTicket.role_type}/${ticketCategory}/${newTicket.priority}] enviado ("${newTicket.subject}") para ${country.name}.`,
     });
 
     setSubject("");
@@ -303,7 +357,9 @@ export default function SupportAndLogs({
     setMessageBody("");
     setTicketAiNote("");
     setEmailSentNotice(
-      `Ticket ${newTicket.id} registrado y enviado a ${SUPPORT_EMAIL}.`
+      isAccountRecovery
+        ? `Ticket ${newTicket.id} escalado a Admin (${DEFAULT_ADMIN_EMAIL}) para recuperación de cuenta/contraseña.`
+        : `Ticket ${newTicket.id} registrado y enviado a ${SUPPORT_EMAIL}.`
     );
   }
 
@@ -327,7 +383,6 @@ export default function SupportAndLogs({
         .map(escapeCsv)
         .join(",")
     );
-    // BOM UTF-8 para compatibilidad con acentos en Excel
     const csv = "\uFEFF" + [header, ...rows].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -366,9 +421,11 @@ export default function SupportAndLogs({
   }
 
   const mailtoHref = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
-    subject ? `[SubastaLatam ${country.code}] ${subject}` : `[SubastaLatam ${country.code}] Soporte`
+    subject
+      ? `[SubastaLatam ${country.code}] ${subject}`
+      : `[SubastaLatam ${country.code}] Soporte`
   )}&body=${encodeURIComponent(
-    `${messageBody || ""}\n\nReferencia: ${referenceCode || "N/D"}\nPaís: ${country.name} (${country.code})`
+    `${messageBody || ""}\n\nRol: ${userRole}\nReferencia: ${referenceCode || "N/D"}\nPaís: ${country.name} (${country.code})`
   )}`;
 
   return (
@@ -385,14 +442,14 @@ export default function SupportAndLogs({
       >
         <div>
           <p className="sl-card-cat">
-            Centro de Ayuda y Auditoría · {country.flag} {country.name} ({country.currency})
+            Centro de Ayuda y Auditoría · {country.flag} {country.name} ({country.currency}) · Cola: {userRole}
           </p>
           <h1 className="sl-section-title" style={{ fontSize: 20 }}>
             Soporte (Chat y Correo Electrónico) y Revisión de Bitácoras
           </h1>
           <p className="sl-section-sub">
-            Chatea con soporte asistido por IA, registra tickets por correo o audita el
-            historial completo de eventos de SubastaLatam.
+            Chatea con soporte asistido por IA, registra tickets por rol o
+            contraseñas y audita el historial completo de SubastaLatam.
           </p>
         </div>
 
@@ -602,6 +659,15 @@ export default function SupportAndLogs({
               </button>
             </div>
 
+            <div className="sl-alert sl-alert-info" style={{ fontSize: 12 }}>
+              <KeyRound size={15} />
+              <span>
+                <strong>Contraseña o bloqueo de cuenta:</strong> elige{" "}
+                <strong>Contraseña / Acceso / Cuenta</strong> para escalar el
+                ticket directamente a Administración.
+              </span>
+            </div>
+
             {emailSentNotice && (
               <div className="sl-alert sl-alert-ok">
                 <CheckCircle2 size={16} />
@@ -624,10 +690,7 @@ export default function SupportAndLogs({
             )}
 
             <div>
-              <label
-                className="sl-card-meta"
-                style={{ fontWeight: 700, marginBottom: 5 }}
-              >
+              <label className="sl-card-meta" style={{ fontWeight: 700, marginBottom: 5 }}>
                 Tu correo electrónico *
               </label>
               <input
@@ -642,10 +705,7 @@ export default function SupportAndLogs({
 
             <div className="sl-grid-2" style={{ gap: 10 }}>
               <div>
-                <label
-                  className="sl-card-meta"
-                  style={{ fontWeight: 700, marginBottom: 5 }}
-                >
+                <label className="sl-card-meta" style={{ fontWeight: 700, marginBottom: 5 }}>
                   Asunto *
                 </label>
                 <input
@@ -659,10 +719,7 @@ export default function SupportAndLogs({
               </div>
 
               <div>
-                <label
-                  className="sl-card-meta"
-                  style={{ fontWeight: 700, marginBottom: 5 }}
-                >
+                <label className="sl-card-meta" style={{ fontWeight: 700, marginBottom: 5 }}>
                   Código de lote / orden / captura
                 </label>
                 <input
@@ -677,10 +734,7 @@ export default function SupportAndLogs({
 
             <div className="sl-grid-2" style={{ gap: 10 }}>
               <div>
-                <label
-                  className="sl-card-meta"
-                  style={{ fontWeight: 700, marginBottom: 5 }}
-                >
+                <label className="sl-card-meta" style={{ fontWeight: 700, marginBottom: 5 }}>
                   Categoría
                 </label>
                 <select
@@ -689,6 +743,7 @@ export default function SupportAndLogs({
                   className="sl-select"
                 >
                   <option value="GENERAL">General</option>
+                  <option value="ACCOUNT_RECOVERY">Contraseña / Acceso / Cuenta</option>
                   <option value="PAGOS_PAYPAL">Pagos PayPal / Cobros</option>
                   <option value="LOGISTICA_DESPACHO">Logística / Courier</option>
                   <option value="VALIDACION_ACCESO">Validación antifraude / Cuenta</option>
@@ -697,10 +752,7 @@ export default function SupportAndLogs({
               </div>
 
               <div>
-                <label
-                  className="sl-card-meta"
-                  style={{ fontWeight: 700, marginBottom: 5 }}
-                >
+                <label className="sl-card-meta" style={{ fontWeight: 700, marginBottom: 5 }}>
                   Prioridad
                 </label>
                 <select
@@ -716,10 +768,7 @@ export default function SupportAndLogs({
             </div>
 
             <div>
-              <label
-                className="sl-card-meta"
-                style={{ fontWeight: 700, marginBottom: 5 }}
-              >
+              <label className="sl-card-meta" style={{ fontWeight: 700, marginBottom: 5 }}>
                 Detalle del caso *
               </label>
               <textarea
@@ -749,17 +798,37 @@ export default function SupportAndLogs({
           </form>
 
           <div className="sl-panel sl-stack" style={{ gap: 12, height: "fit-content" }}>
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
-              Tickets registrados ({safeTickets.length})
-            </h2>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                Tickets registrados ({filteredTickets.length})
+              </h2>
+              {isAdmin && (
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                  {ROLE_QUEUES.map((q) => {
+                    const Icon = q.icon;
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => setActiveQueue(q.id)}
+                        className={`sl-btn ${activeQueue === q.id ? "sl-btn-primary" : "sl-btn-light"}`}
+                        style={{ minHeight: 28, padding: "3px 8px", fontSize: 11 }}
+                      >
+                        <Icon size={12} /> {q.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-            {safeTickets.length === 0 ? (
+            {filteredTickets.length === 0 ? (
               <p className="sl-card-desc" style={{ textAlign: "center", padding: "20px 0" }}>
-                No hay tickets de correo registrados todavía.
+                No hay tickets de correo registrados en esta cola.
               </p>
             ) : (
               <div className="sl-stack" style={{ gap: 10 }}>
-                {safeTickets.map((t) => (
+                {filteredTickets.map((t) => (
                   <div
                     key={t.id}
                     style={{
@@ -785,7 +854,27 @@ export default function SupportAndLogs({
                       <strong style={{ color: "var(--ink)" }}>
                         {t.id} · {t.subject}
                       </strong>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {t.role_type && (
+                          <span className="sl-badge">{t.role_type}</span>
+                        )}
+                        {t.status === "ESCALATED_ADMIN" && (
+                          <span
+                            style={{
+                              background: "#fef2f2",
+                              color: "#b91c1c",
+                              padding: "2px 8px",
+                              borderRadius: 999,
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 4,
+                            }}
+                          >
+                            <ShieldAlert size={11} /> Escalado a Admin
+                          </span>
+                        )}
                         {t.priority && (
                           <span
                             style={{
@@ -920,11 +1009,7 @@ export default function SupportAndLogs({
             >
               {logCountries.map((code) => (
                 <option key={code} value={code}>
-                  {code === "ALL"
-                    ? "Todos los países"
-                    : code === country?.code
-                    ? `${country.name} (${code})`
-                    : `País: ${code}`}
+                  {code === "ALL" ? "Todos los países" : code}
                 </option>
               ))}
             </select>
@@ -932,70 +1017,63 @@ export default function SupportAndLogs({
             <select
               value={logTypeFilter}
               onChange={(e) => setLogTypeFilter(e.target.value)}
-              aria-label="Filtrar bitácora por tipo de evento"
+              aria-label="Filtrar bitácora por tipo"
               className="sl-select"
             >
-              {logTypes.map((tp) => (
-                <option key={tp} value={tp}>
-                  {tp === "ALL" ? "Todos los eventos" : tp}
+              {logTypes.map((type) => (
+                <option key={type} value={type}>
+                  {type === "ALL" ? "Todos los eventos" : type}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="sl-table-wrap">
-            <table className="sl-table">
-              <thead>
-                <tr>
-                  <th>Fecha / Hora</th>
-                  <th>País</th>
-                  <th>Evento</th>
-                  <th>Actor</th>
-                  <th>Detalle</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredLogs.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={5}
-                      style={{ textAlign: "center", padding: 24, color: "var(--muted)" }}
+          {filteredLogs.length === 0 ? (
+            <p className="sl-card-desc" style={{ textAlign: "center", padding: "20px 0" }}>
+              No hay eventos en la bitácora que coincidan con el filtro.
+            </p>
+          ) : (
+            <div className="sl-stack" style={{ gap: 8 }}>
+              {filteredLogs.map((entry, idx) => (
+                <div
+                  key={entry.id || `log-${idx}`}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: "var(--surface-soft)",
+                    border: "1px solid var(--line)",
+                    fontSize: 12,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <span
+                      style={{
+                        ...getEventBadgeStyle(entry.type),
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                      }}
                     >
-                      No hay eventos que coincidan con los filtros actuales.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredLogs.map((entry) => (
-                    <tr key={entry.id}>
-                      <td style={{ whiteSpace: "nowrap", color: "var(--muted)" }}>
-                        {entry.timestamp}
-                      </td>
-                      <td>
-                        <strong>{entry.countryCode}</strong>
-                      </td>
-                      <td>
-                        <span
-                          style={{
-                            ...getEventBadgeStyle(entry.type),
-                            display: "inline-block",
-                            padding: "2px 8px",
-                            borderRadius: 999,
-                            fontSize: 11,
-                            fontWeight: 700,
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {entry.type}
-                        </span>
-                      </td>
-                      <td style={{ fontWeight: 600 }}>{entry.actor}</td>
-                      <td style={{ color: "#475569" }}>{entry.detail}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                      {entry.type || "EVENTO"}
+                    </span>
+                    <span style={{ color: "var(--muted)", fontSize: 11 }}>
+                      {entry.countryCode || country?.code} · {entry.timestamp || ""}
+                    </span>
+                  </div>
+                  <div style={{ color: "#334155" }}>{entry.detail}</div>
+                  {entry.actor && (
+                    <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                      Actor: <strong>{entry.actor}</strong>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </section>
