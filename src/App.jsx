@@ -51,6 +51,7 @@ import LiveWonModal from "./components/LiveWonModal";
 import AdminTrackingConsole from "./components/AdminTrackingConsole";
 import BuyerPurchasesTracking from "./components/BuyerPurchasesTracking";
 import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
+import HighValueLiveStage from "./components/HighValueLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import SecurityAccountPanel from "./components/SecurityAccountPanel";
@@ -2492,6 +2493,7 @@ export default function App() {
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "creators", label: "Creadores", icon: Share2 },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
+    { id: "high_value", label: "Live Casas y Vehículos", icon: Building2, isLive: true },
     { id: "analytics", label: "Analítica IA", icon: BarChart3 },
     { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
     { id: "purchases", label: "Mis compras", icon: PackageCheck },
@@ -3697,6 +3699,20 @@ export default function App() {
                 if (itemId) setSelectedItemId(itemId);
                 setView("item");
               }}
+            />
+          )}
+
+          {view === "high_value" && (
+            <HighValueLiveStage
+              country={country}
+              listings={listings.filter((item) =>
+                /veh[ií]culo|auto|moto|casa|inmueble|propiedad|playa/i.test(
+                  `${item.category || ""} ${item.title || ""}`
+                )
+              )}
+              currentUser={currentUser}
+              apiUrl={API_URL}
+              onLogEvent={addLog}
             />
           )}
 
@@ -5511,6 +5527,9 @@ export default function App() {
             </button>
             <button type="button" onClick={() => setView("creators")}>
               Creadores / Afiliados
+            </button>
+            <button type="button" onClick={() => setView("high_value")}>
+              Live Casas y Vehículos
             </button>
             <button type="button" onClick={() => setView("analytics")}>
               Analítica IA
