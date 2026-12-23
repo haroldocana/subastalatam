@@ -2085,6 +2085,254 @@ app.patch(
   }
 );
 
+
+// ==========================================
+// VINCULACIÓN AUTOMÁTICA DE PAYPAL (SIN TOKEN MANUAL)
+// ==========================================
+app.post(
+  "/api/payment-methods/paypal/setup",
+  loadUserContext,
+  requireCanBuy,
+  async (req, res) => {
+    try {
+      const accessToken = await getPayPalAccessToken();
+      const frontendUrl =
+        allowedOrigins[0] && allowedOrigins[0] !== "*"
+          ? allowedOrigins[0]
+          : "https://subastalatam.onrender.com";
+
+      const returnUrl = `${frontendUrl}?paypal_vault_return=1`;
+      const cancelUrl = `${frontendUrl}?paypal_vault_cancel=1`;
+
+      // PayPal Payment Method Tokens API v3 (Setup Token)
+      const ppRes = await fetch(`${PAYPAL_API_BASE}/v3/vault/setup-tokens`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          payment_source: {
+            paypal: {
+              description: "Autorización de cobros automáticos en SubastaLatam Live",
+              usage_type: "MERCHANT",
+              customer_type: "CONSUMER",
+              experience_context: {
+                brand_name: "SubastaLatam",
+                locale: "es-GT",
+                return_url: returnUrl,
+                cancel_url: cancelUrl,
+                shipping_preference: "NO_SHIPPING",
+              },
+            },
+          },
+        }),
+      });
+
+      if (!ppRes.ok) {
+        const errText = await ppRes.text();
+        return res.status(502).json({
+          error: `PayPal no permitió iniciar la vinculación (${ppRes.status}). Verifica que tu app tenga habilitado Vault/Save PayPal.`,
+          details: errText,
+        });
+      }
+
+      const setupData = await ppRes.json();
+      const approveLink = (setupData.links || []).find(
+        (l) => l.rel === "approve" || l.rel === "payer-action"
+      )?.href;
+
+      if (!approveLink) {
+        return res.status(502).json({
+          error: "PayPal no devolvió el enlace de aprobación.",
+        });
+      }
+
+      return res.json({
+        ok: true,
+        setupTokenId: setupData.id,
+        approveUrl: approveLink,
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+);
+
+app.post(
+  "/api/payment-methods/paypal/confirm",
+  loadUserContext,
+  requireCanBuy,
+  async (req, res) => {
+    try {
+      const setupTokenId = String(req.body?.setupTokenId || "").trim();
+      if (!setupTokenId) {
+        return res.status(400).json({ error: "Falta setupTokenId de PayPal." });
+      }
+
+      const accessToken = await getPayPalAccessToken();
+      const ppRes = await fetch(`${PAYPAL_API_BASE}/v3/vault/payment-tokens`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          payment_source: {
+            token: {
+              id: setupTokenId,
+              type: "SETUP_TOKEN",
+            },
+          },
+        }),
+      });
+
+      if (!ppRes.ok) {
+        const errText = await ppRes.text();
+        return res.status(502).json({
+          error: `PayPal no confirmó la autorización (${ppRes.status}).`,
+          details: errText,
+        });
+      }
+
+      const tokenData = await ppRes.json();
+      const paymentTokenId = tokenData.id;
+      const payerEmail =
+        tokenData.payment_source?.paypal?.email_address ||
+        req.currentUser.email ||
+        "PayPal";
+      const countryRef = (
+        req.currentUser.declared_country_code ||
+        req.currentUser.country_code ||
+        "GT"
+      ).toUpperCase();
+
+      await pool.query(
+        "UPDATE public.buyer_payment_methods SET is_default = false WHERE user_id = $1",
+        [req.currentUser.id]
+      );
+
+      const { rows } = await pool.query(
+        `INSERT INTO public.buyer_payment_methods (
+           user_id, provider, provider_reference, billing_country_code, label, is_default, status
+         )
+         VALUES ($1, 'PAYPAL', $2, $3, $4, true, 'ACTIVE')
+         RETURNING id, user_id, provider, billing_country_code, label, is_default, status, created_at`,
+        [
+          req.currentUser.id,
+          paymentTokenId,
+          countryRef,
+          `PayPal (${payerEmail})`,
+        ]
+      );
+
+      await writeLog({
+        eventType: "PAYPAL_VAULT_VINCULADO",
+        actor: req.currentUser.email,
+        countryCode: countryRef,
+        detail: `PayPal conectado automáticamente (${payerEmail}) para cobros en Live.`,
+      });
+
+      return res.status(201).json({
+        ok: true,
+        paymentMethod: rows[0],
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+);
+
+
+// ==========================================
+// VINCULACIÓN DE TARJETA TOKENIZADA (SIN PAN NI CVV EN SERVIDOR)
+// ==========================================
+app.post(
+  "/api/payment-methods/card/tokenize",
+  loadUserContext,
+  requireCanBuy,
+  async (req, res) => {
+    try {
+      const {
+        provider = "CARD",
+        gateway = "RECURRENTE_VAULT",
+        tokenReference = "",
+        paymentTokenId = "",
+        cardBrand = "CARD",
+        last4 = "",
+        expMonth = "",
+        expYear = "",
+        billingCountryCode = "",
+      } = req.body || {};
+
+      const rawToken = String(tokenReference || paymentTokenId || "").trim();
+      const cleanLast4 = String(last4 || "").replace(/\D/g, "").slice(-4);
+
+      if (rawToken.length < 6) {
+        return res.status(400).json({
+          error:
+            "Token de pasarela inválido o faltante. La tarjeta debe tokenizarse en la pasarela antes de guardarse.",
+        });
+      }
+      if (cleanLast4.length !== 4) {
+        return res.status(400).json({
+          error: "Indica los últimos 4 dígitos de la tarjeta tokenizada.",
+        });
+      }
+
+      const brandClean = String(cardBrand || "CARD")
+        .trim()
+        .toUpperCase()
+        .slice(0, 20);
+      const gatewayClean = String(gateway || "RECURRENTE_VAULT")
+        .trim()
+        .toUpperCase()
+        .slice(0, 32);
+      const countryRef = (
+        billingCountryCode ||
+        req.currentUser.declared_country_code ||
+        req.currentUser.country_code ||
+        "GT"
+      )
+        .trim()
+        .toUpperCase();
+
+      const expiryLabel =
+        expMonth && expYear ? ` · vence ${expMonth}/${expYear}` : "";
+      const label = `${brandClean} •••• ${cleanLast4}${expiryLabel} (${gatewayClean})`;
+      const safeRef = `tok_${gatewayClean.toLowerCase()}_${sha256Hex(rawToken).slice(0, 24)}`;
+
+      await pool.query(
+        "UPDATE public.buyer_payment_methods SET is_default = false WHERE user_id = $1",
+        [req.currentUser.id]
+      );
+
+      const { rows } = await pool.query(
+        `INSERT INTO public.buyer_payment_methods (
+           user_id, provider, provider_reference, billing_country_code, label, is_default, status
+         )
+         VALUES ($1, 'CARD', $2, $3, $4, true, 'ACTIVE')
+         RETURNING id, user_id, provider, billing_country_code, label, is_default, status, created_at`,
+        [req.currentUser.id, safeRef, countryRef, label]
+      );
+
+      await writeLog({
+        eventType: "TARJETA_TOKENIZADA_VINCULADA",
+        actor: req.currentUser.email,
+        countryCode: countryRef,
+        detail: `Tarjeta tokenizada (${brandClean} •••• ${cleanLast4}) guardada vía ${gatewayClean} para cobros en Live.`,
+      });
+
+      return res.status(201).json({
+        ok: true,
+        paymentMethod: rows[0],
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+);
+
 // Registrar método de pago autorizado/guardado (tarjeta o PayPal) para cobro automático en el Live
 app.post(
   "/api/payment-methods",
