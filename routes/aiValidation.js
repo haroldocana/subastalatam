@@ -156,10 +156,10 @@ export async function evaluateOnboardingOptionB({
       const { rows } = await pool.query(
         `SELECT COUNT(*)::int AS cnt
          FROM public.onboarding_applications
-         WHERE ip_address = $1
+         WHERE ip_address = $1::text
            AND admin_review_status = 'REJECTED'
-           AND id <> $2`,
-        [ipAddress, application?.id || 0]
+           AND id <> $2::bigint`,
+        [String(ipAddress), Number(application?.id || 0)]
       );
       priorRejectedSameIp = rows[0]?.cnt || 0;
     } catch {
@@ -278,23 +278,28 @@ export async function evaluateOnboardingOptionB({
              can_interact = true,
              can_buy = true,
              updated_at = now()
-         WHERE id = $1 AND role_type <> 'ADMIN'
+         WHERE id = $1::bigint AND role_type <> 'ADMIN'
          RETURNING *`,
-        [user.id]
+        [Number(user.id)]
       );
       if (uRows[0]) updatedUser = uRows[0];
 
       if (application?.id) {
         const { rows: aRows } = await pool.query(
           `UPDATE public.onboarding_applications
-           SET fraud_risk_score = $1,
+           SET fraud_risk_score = $1::integer,
                fraud_flags = $2::jsonb,
                admin_review_status = 'APPROVED',
-               admin_review_notes = $3,
+               admin_review_notes = $3::text,
                reviewed_at = now()
-           WHERE id = $4
+           WHERE id = $4::bigint
            RETURNING *`,
-          [riskScore, JSON.stringify(reasons), aiSummary, application.id]
+          [
+            Number(riskScore),
+            JSON.stringify(reasons),
+            String(aiSummary),
+            Number(application.id),
+          ]
         );
         if (aRows[0]) updatedApplication = aRows[0];
       }
@@ -307,35 +312,45 @@ export async function evaluateOnboardingOptionB({
              can_interact = false,
              can_buy = false,
              updated_at = now()
-         WHERE id = $1 AND role_type <> 'ADMIN'
+         WHERE id = $1::bigint AND role_type <> 'ADMIN'
          RETURNING *`,
-        [user.id]
+        [Number(user.id)]
       );
       if (uRows[0]) updatedUser = uRows[0];
 
       if (application?.id) {
         const { rows: aRows } = await pool.query(
           `UPDATE public.onboarding_applications
-           SET fraud_risk_score = $1,
+           SET fraud_risk_score = $1::integer,
                fraud_flags = $2::jsonb,
                admin_review_status = 'REJECTED',
-               admin_review_notes = $3,
+               admin_review_notes = $3::text,
                reviewed_at = now()
-           WHERE id = $4
+           WHERE id = $4::bigint
            RETURNING *`,
-          [riskScore, JSON.stringify(reasons), aiSummary, application.id]
+          [
+            Number(riskScore),
+            JSON.stringify(reasons),
+            String(aiSummary),
+            Number(application.id),
+          ]
         );
         if (aRows[0]) updatedApplication = aRows[0];
       }
     } else if (application?.id) {
       const { rows: aRows } = await pool.query(
         `UPDATE public.onboarding_applications
-         SET fraud_risk_score = $1,
+         SET fraud_risk_score = $1::integer,
              fraud_flags = $2::jsonb,
-             admin_review_notes = $3
-         WHERE id = $4
+             admin_review_notes = $3::text
+         WHERE id = $4::bigint
          RETURNING *`,
-        [riskScore, JSON.stringify(reasons), aiSummary, application.id]
+        [
+          Number(riskScore),
+          JSON.stringify(reasons),
+          String(aiSummary),
+          Number(application.id),
+        ]
       );
       if (aRows[0]) updatedApplication = aRows[0];
     }
@@ -351,16 +366,20 @@ export async function evaluateOnboardingOptionB({
          requested_role, country_code, risk_score, decision,
          decision_source, reasons, ai_summary, raw_signals
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12::jsonb)
+       VALUES (
+         $1::bigint, $2::bigint, $3::text, $4::text,
+         $5::text, $6::text, $7::integer, $8::text,
+         $9::text, $10::jsonb, $11::text, $12::jsonb
+       )
        RETURNING *`,
       [
-        application?.id || null,
-        user?.id || null,
+        application?.id ? Number(application.id) : null,
+        user?.id ? Number(user.id) : null,
         email,
         fullName || null,
         roleType,
         declaredCountry,
-        riskScore,
+        Number(riskScore),
         decision,
         decisionSource,
         JSON.stringify(reasons),
