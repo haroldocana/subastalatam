@@ -44,6 +44,7 @@ import { uploadProofClipWithRetry } from "../utils/uploadProofClip";
 import { getAuthToken } from "../utils/authSession";
 import { useLiveWebRtc } from "../utils/useLiveWebRtc";
 import SocialInviteHub from "./SocialInviteHub";
+import { SellerReputationBadge } from "./FeedbackModal";
 
 const GESTURE_ICONS = [
   { id: "heart", emoji: "❤️", label: "Corazón" },
@@ -284,8 +285,10 @@ export default function SubastaLatamLiveStage({
     }
   }, [showSellerConsole]);
 
-  // Feedback del vendedor
+  // Feedback del vendedor (conectado a public.live_feedback vía /api/feedback)
   const [sellerFeedback, setSellerFeedback] = useState({
+    positivePercent: 100,
+    totalCount: 0,
     summary: {
       positive: 0,
       neutral: 0,
@@ -293,6 +296,9 @@ export default function SubastaLatamLiveStage({
       total: 0,
       positiveRate: 100,
       avgRating: 5.0,
+      avgShipping: 5.0,
+      avgCommunication: 5.0,
+      avgPackaging: 5.0,
     },
     feedback: [],
   });
@@ -602,16 +608,13 @@ export default function SubastaLatamLiveStage({
     }
 
     if (cameraActive) {
-      // El vendedor siempre escucha su propio preview en silencio para evitar eco
       el.muted = true;
       el.play().catch(() => {});
     } else {
-      // Comprador viendo stream WebRTC del vendedor
       el.muted = !soundEnabled || viewerAutoplayMuted;
       const playPromise = el.play();
       if (playPromise && typeof playPromise.catch === "function") {
         playPromise.catch(() => {
-          // Si el navegador bloquea autoplay con audio, arranca muteado y muestra botón 1-toque
           el.muted = true;
           setViewerAutoplayMuted(true);
           el.play().catch(() => {});
@@ -919,13 +922,33 @@ export default function SubastaLatamLiveStage({
     }
   }
 
+  // Cargar reputación verificada desde /api/feedback/seller/:sellerId (tabla public.live_feedback)
   async function loadSellerFeedback(sellerId) {
     if (!apiUrl || !sellerId) return;
     try {
-      const res = await fetch(`${apiUrl}/api/sellers/${sellerId}/feedback`);
+      const res = await fetch(
+        `${apiUrl}/api/feedback/seller/${encodeURIComponent(sellerId)}`
+      );
       if (!res.ok) return;
       const data = await res.json();
-      if (data.summary) setSellerFeedback(data);
+      const s = data.summary || {};
+      const total = Number(data.totalCount ?? s.total_count ?? 0);
+      setSellerFeedback({
+        positivePercent: Number(data.positivePercent ?? 100),
+        totalCount: total,
+        summary: {
+          positive: Number(s.positive_count || 0),
+          neutral: Number(s.neutral_count || 0),
+          negative: Number(s.negative_count || 0),
+          total,
+          positiveRate: Number(data.positivePercent ?? 100),
+          avgRating: Number(s.avg_accuracy || 5.0),
+          avgCommunication: Number(s.avg_communication || 5.0),
+          avgShipping: Number(s.avg_shipping_speed || 5.0),
+          avgPackaging: Number(s.avg_packaging || 5.0),
+        },
+        feedback: Array.isArray(data.reviews) ? data.reviews : [],
+      });
     } catch {
       // ignore
     }
@@ -1547,6 +1570,7 @@ export default function SubastaLatamLiveStage({
     }
   }
 
+  // Publicar feedback en /api/feedback (tabla public.live_feedback)
   async function handleSubmitFeedback(e) {
     e.preventDefault();
     setFbNotice("");
@@ -1554,33 +1578,36 @@ export default function SubastaLatamLiveStage({
       setFbNotice("Configura VITE_API_URL para guardar feedback.");
       return;
     }
+    const token = getAuthToken() || "";
     try {
-      const res = await fetch(
-        `${apiUrl}/api/sellers/${activeSellerId}/feedback`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sentiment: fbSentiment,
-            rating:
-              fbSentiment === "POSITIVE"
-                ? 5
-                : fbSentiment === "NEUTRAL"
-                ? 3
-                : 1,
-            comment: fbComment.trim(),
-            listingId: stageItem?.dbId || null,
-            countryCode: country?.code || "GT",
-          }),
-        }
-      );
+      const res = await fetch(`${apiUrl}/api/feedback`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          orderId: Number(stageItem?.orderId || stageItem?.dbId || Date.now()),
+          listingId: stageItem?.dbId || null,
+          liveSessionId: currentSession?.id ? String(currentSession.id) : null,
+          sellerUserId: Number(activeSellerId),
+          countryCode: country?.code || "GT",
+          rating: fbSentiment,
+          accuracyStars:
+            fbSentiment === "POSITIVE" ? 5 : fbSentiment === "NEUTRAL" ? 3 : 1,
+          communicationStars: 5,
+          shippingSpeedStars: 5,
+          packagingStars: 5,
+          comment: fbComment.trim(),
+        }),
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFbNotice(data.error || "No se pudo registrar el feedback.");
         return;
       }
       setFbComment("");
-      setFbNotice("¡Feedback publicado en la reputación del vendedor!");
+      setFbNotice("¡Feedback publicado en la reputación verificada del vendedor!");
       await loadSellerFeedback(activeSellerId);
     } catch (err) {
       setFbNotice(err.message);
@@ -2175,6 +2202,12 @@ export default function SubastaLatamLiveStage({
             </button>
           </div>
 
+          <SellerReputationBadge
+            positivePercent={sellerFeedback.positivePercent}
+            totalCount={sellerFeedback.totalCount}
+            onClick={() => setRightTab("feedback")}
+          />
+
           <div
             style={{
               display: "grid",
@@ -2263,10 +2296,16 @@ export default function SubastaLatamLiveStage({
               { label: "Descripción exacta", val: ratingValue },
               {
                 label: "Costo de envío justo",
-                val: Math.max(4.6, Number((ratingValue - 0.1).toFixed(1))),
+                val: Number(sellerFeedback.summary?.avgPackaging || 5.0),
               },
-              { label: "Rapidez de envío", val: 5.0 },
-              { label: "Comunicación", val: ratingValue },
+              {
+                label: "Rapidez de envío",
+                val: Number(sellerFeedback.summary?.avgShipping || 5.0),
+              },
+              {
+                label: "Comunicación",
+                val: Number(sellerFeedback.summary?.avgCommunication || 5.0),
+              },
             ].map((row) => (
               <div
                 key={row.label}
@@ -2617,7 +2656,6 @@ export default function SubastaLatamLiveStage({
                 alignItems: "center",
               }}
             >
-              {/* Botón 1-toque para activar audio en móviles/Chrome si el navegador silenció el autoplay */}
               {!cameraActive && remoteStream && viewerAutoplayMuted && (
                 <button
                   type="button"
@@ -3335,7 +3373,7 @@ export default function SubastaLatamLiveStage({
                 gap: 5,
               }}
             >
-              <ThumbsUp size={13} /> Feedback
+              <ThumbsUp size={13} /> Feedback ({sellerFeedback.totalCount})
             </button>
             {showSellerConsole && (
               <button
@@ -4042,7 +4080,7 @@ export default function SubastaLatamLiveStage({
             </div>
           )}
 
-          {/* TAB FEEDBACK */}
+          {/* TAB FEEDBACK (conectado a /api/feedback) */}
           {rightTab === "feedback" && (
             <div style={{ display: "grid", gap: 10 }}>
               <form
@@ -4159,19 +4197,33 @@ export default function SubastaLatamLiveStage({
                         fontSize: 12,
                       }}
                     >
-                      <strong>{fb.buyer_name || "Comprador"}</strong> ·{" "}
                       <span
                         style={{
                           color:
-                            fb.sentiment === "NEGATIVE" ? "#f87171" : "#4ade80",
+                            fb.rating === "NEGATIVE"
+                              ? "#f87171"
+                              : fb.rating === "NEUTRAL"
+                              ? "#fcd34d"
+                              : "#4ade80",
                           fontWeight: 800,
                         }}
                       >
-                        {fb.sentiment}
+                        {fb.rating}
                       </span>
                       {fb.comment && (
                         <div style={{ color: "#cbd5e1", marginTop: 2 }}>
                           {fb.comment}
+                        </div>
+                      )}
+                      {fb.seller_reply && (
+                        <div
+                          style={{
+                            color: "#94a3b8",
+                            marginTop: 4,
+                            fontStyle: "italic",
+                          }}
+                        >
+                          Respuesta del vendedor: {fb.seller_reply}
                         </div>
                       )}
                     </div>
