@@ -20,6 +20,7 @@ import createAffiliatesRouter, {
   attachReferralOnRegistration,
   creditAffiliateCommission,
 } from "./routes/affiliates.js";
+import { createFeedbackRouter } from "./routes/feedback.js";
 
 const { Pool } = pg;
 const app = express();
@@ -3528,6 +3529,12 @@ app.use(
     geminiApiKey: GEMINI_API_KEY,
     geminiModel: GEMINI_MODEL,
   })
+);
+
+// Feedback verificado tipo eBay para subastas en vivo (tabla live_feedback en Supabase)
+app.use(
+  "/api/feedback",
+  createFeedbackRouter({ pool, requireAuth: loadUserContext })
 );
 
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
