@@ -789,7 +789,7 @@ export default function AffiliateCreatorStudio({
                   color: "#b45309",
                 }}
               >
-                <AlertTriangle size={14} /> Alerta Churn: Vendedores inactivos (>7 días)
+                <AlertTriangle size={14} /> Alerta Churn: Vendedores inactivos (&gt;7 días)
               </strong>
               {(!adminData.sellerChurnAlerts ||
                 adminData.sellerChurnAlerts.length === 0) ? (
