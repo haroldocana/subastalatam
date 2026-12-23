@@ -10,8 +10,6 @@ import {
   Video,
   VideoOff,
   Send,
-  Calendar,
-  AlertTriangle,
   Wifi,
   WifiOff,
   Lock,
@@ -19,6 +17,7 @@ import {
 import { getAuthToken } from "../utils/authSession";
 import { getLegalConfig } from "../data/legalClausesByCountry";
 import SocialInviteHub from "./SocialInviteHub";
+import { SellerReputationBadge } from "./FeedbackModal";
 
 const TOUR_STAGES = [
   "Fachada y accesos",
@@ -76,9 +75,22 @@ export default function HighValueLiveStage({
   const legalCfg = useMemo(() => getLegalConfig(country?.code || "GT"), [country?.code]);
 
   const isHostCapable = useMemo(() => {
-    const role = String(currentUser?.role_type || "").toUpperCase();
-    return Boolean(role === "ADMIN" || currentUser?.can_broadcast_live || currentUser?.can_sell);
+    const role = String(currentUser?.role_type || currentUser?.role || "").toUpperCase();
+    return Boolean(
+      role === "ADMIN" ||
+        currentUser?.isAdmin ||
+        currentUser?.can_broadcast_live ||
+        currentUser?.can_sell
+    );
   }, [currentUser]);
+
+  // Los compradores puros siempre quedan en BUYER. Vendedores/Admin pueden alternar.
+  const [viewRole, setViewRole] = useState(isHostCapable ? "SELLER" : "BUYER");
+  const isSellerMode = isHostCapable && viewRole === "SELLER";
+
+  useEffect(() => {
+    if (!isHostCapable) setViewRole("BUYER");
+  }, [isHostCapable]);
 
   const eligibleAssets = useMemo(() => {
     return (listings || []).filter((item) => {
@@ -97,6 +109,28 @@ export default function HighValueLiveStage({
     () => eligibleAssets.find((x) => x.id === selectedAssetId) || eligibleAssets[0] || null,
     [eligibleAssets, selectedAssetId]
   );
+
+  // Reputación verificada del vendedor (live_feedback)
+  const [sellerRep, setSellerRep] = useState({
+    positivePercent: 100,
+    totalCount: 0,
+    reviews: [],
+  });
+  const [showReviews, setShowReviews] = useState(false);
+
+  useEffect(() => {
+    const sellerId = activeAsset?.seller_user_id;
+    if (!sellerId || !apiUrl) {
+      setSellerRep({ positivePercent: 100, totalCount: 0, reviews: [] });
+      return;
+    }
+    fetch(`${apiUrl}/api/feedback/seller/${encodeURIComponent(sellerId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setSellerRep(data);
+      })
+      .catch(() => {});
+  }, [activeAsset?.seller_user_id, apiUrl]);
 
   // Configuración del vendedor en vivo
   const [depositMode, setDepositMode] = useState("PERCENT"); // PERCENT | FIXED
@@ -134,6 +168,7 @@ export default function HighValueLiveStage({
   useEffect(() => {
     setCurrentOfferLocal(baseLocal);
     setAwardRecord(null);
+    setShowReviews(false);
   }, [activeAsset?.id, baseLocal]);
 
   useEffect(() => {
@@ -170,6 +205,7 @@ export default function HighValueLiveStage({
   const remainingBalanceLocal = Math.max(0, currentOfferLocal - depositLocal);
 
   async function toggleCamera() {
+    if (!isSellerMode) return;
     if (cameraOn) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -211,6 +247,7 @@ export default function HighValueLiveStage({
   }
 
   function handleAwardAsset() {
+    if (!isSellerMode) return;
     if (!kyc.ok) {
       setStatusNotice(`Completa primero: ${kyc.missing.join(", ")}.`);
       return;
@@ -218,7 +255,7 @@ export default function HighValueLiveStage({
     const now = Date.now();
     const isVehicle = /veh[ií]culo|auto|moto/.test(String(activeAsset?.category || "").toLowerCase());
     const depositDeadlineHours = 48;
-    const fullDeadlineHours = isVehicle ? 72 : 72;
+    const fullDeadlineHours = 72;
 
     const record = {
       winnerName: currentUser.full_name || currentUser.name || currentUser.email,
@@ -279,6 +316,45 @@ export default function HighValueLiveStage({
 
   return (
     <section className="sl-stack" style={{ gap: 16 }}>
+      {/* Selector de vista exclusivo para Vendedores y Administradores */}
+      {isHostCapable && (
+        <div
+          className="sl-panel"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 10,
+            padding: "10px 14px",
+            background: "#f8fafc",
+          }}
+        >
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: "#334155" }}>
+            Modo de pantalla:{" "}
+            {isSellerMode ? "Consola Vendedor / Host" : "Vista Comprador (preview)"}
+          </span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => setViewRole("BUYER")}
+              className={`sl-btn ${!isSellerMode ? "sl-btn-primary" : "sl-btn-light"}`}
+              style={{ minHeight: 30, padding: "4px 12px", fontSize: 12 }}
+            >
+              Vista Comprador
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewRole("SELLER")}
+              className={`sl-btn ${isSellerMode ? "sl-btn-dark" : "sl-btn-light"}`}
+              style={{ minHeight: 30, padding: "4px 12px", fontSize: 12 }}
+            >
+              Consola Vendedor
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Encabezado del modo dedicado */}
       <div className="sl-panel sl-stack" style={{ gap: 10 }}>
         <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
@@ -288,17 +364,83 @@ export default function HighValueLiveStage({
             </p>
             <h1 className="sl-section-title">Open House &amp; Subasta de Alto Valor (48h / 72h)</h1>
             <p className="sl-section-sub">
-              Medio transaccional seguro en vivo. <strong>Traspaso vehicular, escrituración, impuestos del bien y trámites registrales son cuenta exclusiva del vendedor.</strong>
+              Medio transaccional seguro en vivo.{" "}
+              <strong>
+                Traspaso vehicular, escrituración, impuestos del bien y trámites registrales son cuenta exclusiva del vendedor.
+              </strong>
             </p>
           </div>
-          <span className="sl-currency-pill">
-            {wsConnected ? <Wifi size={13} /> : <WifiOff size={13} />}
-            {wsConnected ? "Sala sincronizada" : "Modo local"}
-          </span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <SellerReputationBadge
+              positivePercent={sellerRep.positivePercent}
+              totalCount={sellerRep.totalCount}
+              onClick={() => setShowReviews((prev) => !prev)}
+            />
+            <span className="sl-currency-pill">
+              {wsConnected ? <Wifi size={13} /> : <WifiOff size={13} />}
+              {wsConnected ? "Sala sincronizada" : "Modo local"}
+            </span>
+          </div>
         </div>
 
+        {/* Desplegable de reseñas verificadas del vendedor */}
+        {showReviews && (
+          <div
+            className="sl-stack"
+            style={{
+              gap: 8,
+              padding: 12,
+              borderRadius: 12,
+              background: "#f8fafc",
+              border: "1px solid var(--line)",
+              maxHeight: 220,
+              overflowY: "auto",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 12.5 }}>
+                Últimas valoraciones del vendedor ({sellerRep.totalCount})
+              </strong>
+              <button
+                type="button"
+                className="sl-btn sl-btn-light"
+                style={{ minHeight: 26, padding: "2px 8px", fontSize: 11 }}
+                onClick={() => setShowReviews(false)}
+              >
+                Cerrar
+              </button>
+            </div>
+            {sellerRep.reviews?.length > 0 ? (
+              sellerRep.reviews.slice(0, 5).map((rev) => (
+                <div
+                  key={rev.id}
+                  style={{ fontSize: 12, paddingBottom: 6, borderBottom: "1px solid var(--line)" }}
+                >
+                  <strong>
+                    {rev.rating === "POSITIVE"
+                      ? "Positivo"
+                      : rev.rating === "NEUTRAL"
+                      ? "Neutral"
+                      : "Negativo"}
+                  </strong>
+                  {rev.comment && <p style={{ margin: "2px 0" }}>{rev.comment}</p>}
+                  {rev.seller_reply && (
+                    <p style={{ margin: "2px 0", color: "var(--muted)", fontStyle: "italic" }}>
+                      Respuesta del vendedor: {rev.seller_reply}
+                    </p>
+                  )}
+                </div>
+              ))
+            ) : (
+              <p style={{ fontSize: 12, color: "var(--muted)", margin: 0 }}>
+                Aún no hay reseñas registradas para este vendedor.
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Candado KYC obligatorio */}
-        {!kyc.ok && (
+        {!kyc.ok && !isSellerMode && (
           <div className="sl-alert sl-alert-warn" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <ShieldAlert size={18} />
@@ -314,16 +456,18 @@ export default function HighValueLiveStage({
           </div>
         )}
 
-        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            checked={termsAccepted}
-            onChange={(e) => setTermsAccepted(e.target.checked)}
-          />
-          <span>
-            Acepto Términos de intermediación ({legalCfg.taxLabel} {legalCfg.taxRatePercent}% sobre comisión): si gano un vehículo o lote, cuento con <strong>48 horas</strong> para depositar el enganche por transferencia y <strong>72 horas</strong> para completar la totalidad.
-          </span>
-        </label>
+        {!isSellerMode && (
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={termsAccepted}
+              onChange={(e) => setTermsAccepted(e.target.checked)}
+            />
+            <span>
+              Acepto Términos de intermediación ({legalCfg.taxLabel} {legalCfg.taxRatePercent}% sobre comisión): si gano un vehículo o lote, cuento con <strong>48 horas</strong> para depositar el enganche por transferencia y <strong>72 horas</strong> para completar la totalidad.
+            </span>
+          </label>
+        )}
 
         {statusNotice && (
           <div className="sl-alert sl-alert-info" style={{ fontSize: 12.5 }}>
@@ -339,10 +483,12 @@ export default function HighValueLiveStage({
         <div className="sl-panel sl-stack" style={{ gap: 12, background: "#0b1120", color: "#f8fafc" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span className="sl-badge sl-badge-live">Ambiente: {tourStage}</span>
-            <button type="button" onClick={toggleCamera} className="sl-btn sl-btn-primary">
-              {cameraOn ? <VideoOff size={14} /> : <Video size={14} />}
-              {cameraOn ? "Apagar cámara" : "Transmitir recorrido"}
-            </button>
+            {isSellerMode && (
+              <button type="button" onClick={toggleCamera} className="sl-btn sl-btn-primary">
+                {cameraOn ? <VideoOff size={14} /> : <Video size={14} />}
+                {cameraOn ? "Apagar cámara" : "Transmitir recorrido"}
+              </button>
+            )}
           </div>
 
           <div style={{ position: "relative", borderRadius: 14, overflow: "hidden", aspectRatio: "9 / 12", background: "#020617" }}>
@@ -361,14 +507,16 @@ export default function HighValueLiveStage({
                     {activeAsset?.title || "Selecciona una casa, vehículo o lote"}
                   </div>
                   <div style={{ fontSize: 12, marginTop: 4 }}>
-                    Enciende la cámara para mostrar fachada, interiores, motor o documentos en vivo.
+                    {isSellerMode
+                      ? "Enciende la cámara para mostrar fachada, interiores, motor o documentos en vivo."
+                      : "Esperando señal de video del vendedor..."}
                   </div>
                 </div>
               </div>
             )}
           </div>
 
-          {isHostCapable && (
+          {isSellerMode && (
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               {TOUR_STAGES.map((st) => (
                 <button
@@ -440,7 +588,7 @@ export default function HighValueLiveStage({
               </div>
             </div>
 
-            {isHostCapable && (
+            {isSellerMode && (
               <div className="sl-grid-2" style={{ gap: 8 }}>
                 <label style={{ fontSize: 12 }}>
                   Modo de enganche
@@ -500,32 +648,40 @@ export default function HighValueLiveStage({
             )}
 
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                disabled={!kyc.ok}
-                onClick={handlePlaceHighValueBid}
-                className="sl-btn sl-btn-dark"
-                style={{ flex: 1 }}
-              >
-                Ofertar +{formatMoney(bidStepLocal, country)}
-              </button>
-              <button
-                type="button"
-                disabled={!kyc.ok || !activeAsset}
-                onClick={() => onReserveDeposit?.(activeAsset, depositLocal / rate)}
-                className="sl-btn sl-btn-primary"
-                style={{ flex: 1 }}
-              >
-                <FileCheck2 size={14} /> Apartar enganche (PayPal/Escrow)
-              </button>
-              <button
-                type="button"
-                disabled={!kyc.ok || !activeAsset}
-                onClick={handleAwardAsset}
-                className="sl-btn sl-btn-light"
-              >
-                <Clock size={14} /> Adjudicar (48h / 72h)
-              </button>
+              {!isSellerMode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!kyc.ok}
+                    onClick={handlePlaceHighValueBid}
+                    className="sl-btn sl-btn-dark"
+                    style={{ flex: 1 }}
+                  >
+                    Ofertar +{formatMoney(bidStepLocal, country)}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!kyc.ok || !activeAsset}
+                    onClick={() => onReserveDeposit?.(activeAsset, depositLocal / rate)}
+                    className="sl-btn sl-btn-primary"
+                    style={{ flex: 1 }}
+                  >
+                    <FileCheck2 size={14} /> Apartar enganche (PayPal/Escrow)
+                  </button>
+                </>
+              )}
+
+              {isSellerMode && (
+                <button
+                  type="button"
+                  disabled={!kyc.ok || !activeAsset}
+                  onClick={handleAwardAsset}
+                  className="sl-btn sl-btn-primary"
+                  style={{ flex: 1 }}
+                >
+                  <Clock size={14} /> Adjudicar unidad (48h / 72h)
+                </button>
+              )}
             </div>
           </div>
 
