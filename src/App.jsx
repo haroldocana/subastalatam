@@ -464,6 +464,15 @@ export default function App() {
 
   const [paymentRefInput, setPaymentRefInput] = useState("");
   const [paymentProviderInput, setPaymentProviderInput] = useState("PAYPAL");
+  const [isConnectingPayPal, setIsConnectingPayPal] = useState(false);
+  const [showCardVaultForm, setShowCardVaultForm] = useState(false);
+  const [cardGatewayInput, setCardGatewayInput] = useState("RECURRENTE_VAULT");
+  const [cardBrandInput, setCardBrandInput] = useState("VISA");
+  const [cardLast4Input, setCardLast4Input] = useState("");
+  const [cardExpMonthInput, setCardExpMonthInput] = useState("");
+  const [cardExpYearInput, setCardExpYearInput] = useState("");
+  const [cardVaultTokenInput, setCardVaultTokenInput] = useState("");
+  const [isSavingCardVault, setIsSavingCardVault] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authError, setAuthError] = useState("");
 
@@ -1181,6 +1190,57 @@ export default function App() {
         return;
       }
 
+      // Retorno desde vinculación automática de PayPal (Vault Setup Token)
+      const vaultReturn = params.get("paypal_vault_return");
+      const vaultCancel = params.get("paypal_vault_cancel");
+      const approvalTokenId =
+        params.get("approval_token_id") ||
+        sessionStorage.getItem("subastalatam_paypal_setup_token") ||
+        "";
+
+      if (vaultCancel === "1") {
+        sessionStorage.removeItem("subastalatam_paypal_setup_token");
+        setAuthError("Cancelaste la autorización de PayPal.");
+        setView("auth");
+        window.history.replaceState({}, "", window.location.pathname);
+        return;
+      }
+
+      if (vaultReturn === "1" && approvalTokenId) {
+        if (sessionData?.authenticated) {
+          setIsConnectingPayPal(true);
+          setView("auth");
+          fetch(`${API_URL}/api/payment-methods/paypal/confirm`, {
+            method: "POST",
+            headers: buildJwtHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ setupTokenId: approvalTokenId }),
+          })
+            .then(async (r) => {
+              const d = await r.json().catch(() => ({}));
+              if (!r.ok) throw new Error(d.error || "No se pudo confirmar PayPal.");
+              sessionStorage.removeItem("subastalatam_paypal_setup_token");
+              if (d.paymentMethod) {
+                setPaymentMethods((prev) => [
+                  d.paymentMethod,
+                  ...prev.filter((m) => m.id !== d.paymentMethod.id),
+                ]);
+              }
+              setAuthMessage(
+                `¡PayPal vinculado automáticamente! Ya tienes el pago listo para pujar en Subastas Live.`
+              );
+            })
+            .catch((err) => setAuthError(err.message))
+            .finally(() => {
+              setIsConnectingPayPal(false);
+              window.history.replaceState({}, "", window.location.pathname);
+            });
+        } else {
+          setAuthError("Inicia sesión nuevamente para terminar de vincular tu PayPal.");
+          setView("auth");
+        }
+        return;
+      }
+
       // Retorno desde suscripción de vendedor PayPal
       if (subParam === "success") {
         setSubStatusMessage(
@@ -1864,6 +1924,110 @@ export default function App() {
       setAuthError(`Error actualizando contraseña: ${err.message}`);
     } finally {
       setIsChangingPassword(false);
+    }
+  }
+
+  async function handleConnectPayPalAutomatic() {
+    setAuthError("");
+    setAuthMessage("");
+    if (!API_URL) {
+      setAuthError("Configura VITE_API_URL para conectar con PayPal.");
+      return;
+    }
+    if (!currentUser?.id) {
+      setAuthError("Inicia sesión primero para vincular tu cuenta de PayPal.");
+      return;
+    }
+    setIsConnectingPayPal(true);
+    try {
+      const res = await fetch(`${API_URL}/api/payment-methods/paypal/setup`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.approveUrl) {
+        throw new Error(
+          data.error || "No se pudo iniciar la autorización con PayPal."
+        );
+      }
+      if (data.setupTokenId) {
+        sessionStorage.setItem(
+          "subastalatam_paypal_setup_token",
+          data.setupTokenId
+        );
+      }
+      window.location.href = data.approveUrl;
+    } catch (err) {
+      setAuthError(err.message);
+      setIsConnectingPayPal(false);
+    }
+  }
+
+  async function handleSaveTokenizedCard(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+
+    if (!API_URL) {
+      setAuthError("Configura VITE_API_URL para vincular tu tarjeta tokenizada.");
+      return;
+    }
+    if (!currentUser?.id) {
+      setAuthError("Inicia sesión primero para vincular tu tarjeta.");
+      return;
+    }
+
+    const cleanLast4 = String(cardLast4Input || "").replace(/\D/g, "").slice(-4);
+    if (cleanLast4.length !== 4) {
+      setAuthError("Ingresa los últimos 4 dígitos de la tarjeta.");
+      return;
+    }
+    if (String(cardVaultTokenInput || "").trim().length < 6) {
+      setAuthError(
+        "Ingresa el token de bóveda / pasarela (nunca el número completo de tarjeta ni CVV)."
+      );
+      return;
+    }
+
+    setIsSavingCardVault(true);
+    try {
+      const res = await fetch(`${API_URL}/api/payment-methods/card/tokenize`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          provider: "CARD",
+          gateway: cardGatewayInput,
+          cardBrand: cardBrandInput,
+          last4: cleanLast4,
+          expMonth: cardExpMonthInput.trim(),
+          expYear: cardExpYearInput.trim(),
+          tokenReference: cardVaultTokenInput.trim(),
+          billingCountryCode: country.code,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo guardar la tarjeta tokenizada.");
+      }
+
+      if (data.paymentMethod) {
+        setPaymentMethods((prev) => [
+          data.paymentMethod,
+          ...prev.filter((m) => m.id !== data.paymentMethod.id),
+        ]);
+      }
+      setCardLast4Input("");
+      setCardExpMonthInput("");
+      setCardExpYearInput("");
+      setCardVaultTokenInput("");
+      setShowCardVaultForm(false);
+      setAuthMessage(
+        `Tarjeta tokenizada vinculada (${data.paymentMethod?.label || "CARD"}). ¡Pago listo para Live!`
+      );
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setIsSavingCardVault(false);
     }
   }
 
@@ -4509,11 +4673,10 @@ export default function App() {
                     </div>
                   )}
 
-                  <form
-                    onSubmit={handleSavePaymentMethod}
+                  <div
                     className="sl-stack"
                     style={{
-                      gap: 8,
+                      gap: 10,
                       paddingTop: 10,
                       borderTop: "1px solid var(--line)",
                     }}
@@ -4521,25 +4684,143 @@ export default function App() {
                     <strong style={{ fontSize: 13 }}>
                       Método de pago guardado para cobro automático en Live
                     </strong>
-                    <select
-                      value={paymentProviderInput}
-                      onChange={(e) => setPaymentProviderInput(e.target.value)}
-                      className="sl-select"
+                    {hasPaymentMethod && paymentMethods.length > 0 && (
+                      <div
+                        className="sl-panel"
+                        style={{
+                          padding: 10,
+                          background: "#ecfdf5",
+                          borderColor: "#86efac",
+                          color: "#065f46",
+                          fontSize: 12,
+                        }}
+                      >
+                        <CheckCircle2
+                          size={14}
+                          style={{ display: "inline", marginRight: 6 }}
+                        />
+                        Activo:{" "}
+                        <strong>
+                          {paymentMethods[0].label || paymentMethods[0].provider}
+                        </strong>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isConnectingPayPal || !currentUser}
+                      onClick={handleConnectPayPalAutomatic}
+                      className="sl-btn sl-btn-primary"
                     >
-                      <option value="PAYPAL">PayPal autorizado</option>
-                      <option value="CARD">Tarjeta crédito/débito tokenizada</option>
-                    </select>
-                    <input
-                      type="text"
-                      value={paymentRefInput}
-                      onChange={(e) => setPaymentRefInput(e.target.value)}
-                      placeholder="Token / referencia de autorización de pasarela"
-                      className="sl-input"
-                    />
-                    <button type="submit" className="sl-btn sl-btn-light">
-                      Guardar método de pago para Live
+                      <Wallet size={15} />
+                      {isConnectingPayPal
+                        ? "Conectando con PayPal..."
+                        : hasPaymentMethod
+                        ? "Cambiar / Reconectar PayPal"
+                        : "Conectar con PayPal"}
                     </button>
-                  </form>
+                    <span className="sl-card-meta" style={{ fontSize: 11.5 }}>
+                      Te redirigirá a la ventana oficial de PayPal para iniciar sesión y
+                      autorizar pagos sin copiar ningún código.
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={!currentUser}
+                      onClick={() => setShowCardVaultForm((v) => !v)}
+                      className="sl-btn sl-btn-light"
+                    >
+                      <Wallet size={15} />
+                      {showCardVaultForm
+                        ? "Ocultar vinculación de tarjeta tokenizada"
+                        : "Vincular tarjeta débito/crédito (tokenizada)"}
+                    </button>
+
+                    {showCardVaultForm && (
+                      <form
+                        onSubmit={handleSaveTokenizedCard}
+                        className="sl-panel sl-stack"
+                        style={{ gap: 8, padding: 12, background: "var(--surface-soft)" }}
+                      >
+                        <strong style={{ fontSize: 12.5 }}>
+                          Tokenización de tarjeta (sin guardar PAN ni CVV)
+                        </strong>
+                        <div className="sl-grid-2" style={{ gap: 8 }}>
+                          <select
+                            value={cardBrandInput}
+                            onChange={(e) => setCardBrandInput(e.target.value)}
+                            className="sl-select"
+                          >
+                            <option value="VISA">Visa</option>
+                            <option value="MASTERCARD">Mastercard</option>
+                            <option value="AMEX">Amex</option>
+                            <option value="CARD">Otra tarjeta</option>
+                          </select>
+                          <select
+                            value={cardGatewayInput}
+                            onChange={(e) => setCardGatewayInput(e.target.value)}
+                            className="sl-select"
+                          >
+                            <option value="RECURRENTE_VAULT">Recurrente Vault</option>
+                            <option value="STRIPE_PM">Stripe PaymentMethod</option>
+                            <option value="PAYPAL_CARD_VAULT">PayPal Card Vault</option>
+                          </select>
+                        </div>
+                        <div className="sl-grid-3" style={{ gap: 8 }}>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={cardLast4Input}
+                            onChange={(e) =>
+                              setCardLast4Input(e.target.value.replace(/\D/g, "").slice(0, 4))
+                            }
+                            placeholder="Últimos 4 dígitos *"
+                            className="sl-input"
+                            required
+                          />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={2}
+                            value={cardExpMonthInput}
+                            onChange={(e) =>
+                              setCardExpMonthInput(e.target.value.replace(/\D/g, "").slice(0, 2))
+                            }
+                            placeholder="MM"
+                            className="sl-input"
+                          />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={cardExpYearInput}
+                            onChange={(e) =>
+                              setCardExpYearInput(e.target.value.replace(/\D/g, "").slice(0, 4))
+                            }
+                            placeholder="AAAA"
+                            className="sl-input"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={cardVaultTokenInput}
+                          onChange={(e) => setCardVaultTokenInput(e.target.value)}
+                          placeholder="Token de bóveda / pasarela (tok_... / pm_...) *"
+                          className="sl-input"
+                          required
+                        />
+                        <button
+                          type="submit"
+                          disabled={isSavingCardVault}
+                          className="sl-btn sl-btn-dark"
+                        >
+                          {isSavingCardVault
+                            ? "Guardando token..."
+                            : "Guardar tarjeta tokenizada para Live"}
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 </div>
 
                 <form
