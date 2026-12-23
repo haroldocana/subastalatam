@@ -121,6 +121,8 @@ export default function SubastaLatamLiveStage({
   apiUrl = "",
   onOpenAnalytics,
   onInspectItemInMarketplace,
+  hasPaymentMethod = true,
+  onRequirePaymentMethod,
 }) {
   const isHostCapable = useMemo(() => {
     const role = String(currentUser?.role_type || "").toUpperCase();
@@ -1340,6 +1342,13 @@ export default function SubastaLatamLiveStage({
       );
       return;
     }
+    if (!showSellerConsole && !hasPaymentMethod) {
+      setBannerNotice(
+        "Debes agregar una forma de pago activa antes de pujar en el Live."
+      );
+      onRequirePaymentMethod?.();
+      return;
+    }
 
     if (socketRef.current?.connected) {
       socketRef.current.emit(
@@ -1866,6 +1875,33 @@ export default function SubastaLatamLiveStage({
             flexWrap: "wrap",
           }}
         >
+          {!showSellerConsole && onRequirePaymentMethod && (
+            <button
+              type="button"
+              onClick={() => onRequirePaymentMethod()}
+              style={{
+                background: hasPaymentMethod
+                  ? "rgba(16,185,129,0.22)"
+                  : "rgba(245,158,11,0.25)",
+                color: hasPaymentMethod ? "#6ee7b7" : "#fde68a",
+                border: hasPaymentMethod
+                  ? "1px solid rgba(16,185,129,0.5)"
+                  : "1px solid rgba(245,158,11,0.6)",
+                borderRadius: 999,
+                padding: "6px 12px",
+                fontSize: 11.5,
+                fontWeight: 800,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+              }}
+            >
+              <Wallet size={13} />
+              {hasPaymentMethod ? "Pago listo" : "Agregar forma de pago"}
+            </button>
+          )}
+
           {isHostCapable && (
             <button
               type="button"
