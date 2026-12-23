@@ -188,21 +188,38 @@ code {
 }
 
 .sl-nav-wrap {
-  background: rgba(248, 250, 252, 0.92);
+  background: rgba(248, 250, 252, 0.96);
   border-top: 1px solid var(--line);
 }
 
+/* BARRA DE NAVEGACIÓN CON SCROLL VISIBLE */
 .sl-nav {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 0;
+  padding: 8px 0 10px;
   overflow-x: auto;
-  scrollbar-width: none;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 #e2e8f0;
 }
 
 .sl-nav::-webkit-scrollbar {
-  display: none;
+  height: 7px;
+}
+
+.sl-nav::-webkit-scrollbar-track {
+  background: #e2e8f0;
+  border-radius: 999px;
+}
+
+.sl-nav::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 999px;
+}
+
+.sl-nav::-webkit-scrollbar-thumb:hover {
+  background: var(--brand);
 }
 
 .sl-nav-btn {
@@ -217,6 +234,7 @@ code {
   font-size: 12.5px;
   font-weight: 700;
   white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -502,16 +520,33 @@ code {
   background: #ffffff;
 }
 
+/* CATEGORÍAS CON SCROLL VISIBLE */
 .sl-cats {
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: none;
+  padding-bottom: 8px;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
 }
 
 .sl-cats::-webkit-scrollbar {
-  display: none;
+  height: 6px;
+}
+
+.sl-cats::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 999px;
+}
+
+.sl-cats::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+.sl-cats::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
 }
 
 .sl-cat-btn {
@@ -523,6 +558,7 @@ code {
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.15s ease;
 }
