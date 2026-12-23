@@ -215,6 +215,9 @@ export default function SubastaLatamLiveStage({
   const [recordingProof, setRecordingProof] = useState(false);
   const [localProofMsg, setLocalProofMsg] = useState("");
 
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0);
+  const [sfuSession, setSfuSession] = useState(null);
+
   // Hook WebRTC multiusuario: transmite video + audio del Vendedor a todos los Compradores
   const { remoteStream, connectedPeersCount, rtcState } = useLiveWebRtc({
     socketRef,
@@ -223,6 +226,7 @@ export default function SubastaLatamLiveStage({
     isBroadcastingHost: Boolean(cameraActive && localStreamState),
     localStream: localStreamState,
     remoteHostAvailable: remoteHostVideoLive,
+    retryNonce: videoRetryNonce,
   });
 
   // Estado sincronizado del lote y cronómetro calibrado en servidor
@@ -476,7 +480,22 @@ export default function SubastaLatamLiveStage({
 
     socket.on("connect", () => {
       setWsConnected(true);
-      socket.emit("live:join", { roomId: activeRoomId });
+      socket.emit("live:join", { roomId: activeRoomId }, (ack) => {
+        if (ack?.state?.sfuEnabled && !showSellerConsole) {
+          socket.emit(
+            "live:request_sfu_token",
+            { roomId: activeRoomId, role: "viewer" },
+            (sfuRes) => {
+              if (sfuRes?.ok && sfuRes.token) {
+                setSfuSession(sfuRes);
+              }
+            }
+          );
+        }
+        if (!showSellerConsole) {
+          socket.emit("live:webrtc_viewer_ready", { roomId: activeRoomId });
+        }
+      });
     });
 
     socket.on("disconnect", () => {
@@ -485,6 +504,23 @@ export default function SubastaLatamLiveStage({
 
     socket.on("live:state", (snapshot) => {
       applyServerRoomSnapshot(snapshot);
+      if (snapshot?.videoBroadcasting && !showSellerConsole) {
+        socket.emit("live:webrtc_viewer_ready", { roomId: activeRoomId });
+      }
+    });
+
+    socket.on("live:webrtc_host_online", (payload) => {
+      if (payload?.roomId !== activeRoomId) return;
+      setRemoteHostVideoLive(true);
+      if (!showSellerConsole) {
+        socket.emit("live:webrtc_viewer_ready", { roomId: activeRoomId });
+      }
+    });
+
+    socket.on("live:webrtc_host_offline", (payload) => {
+      if (payload?.roomId !== activeRoomId) return;
+      setRemoteHostVideoLive(false);
+      setSfuSession(null);
     });
 
     socket.on("live:tick", (tick) => {
@@ -2518,26 +2554,65 @@ export default function SubastaLatamLiveStage({
                   width: 68,
                   height: 68,
                   borderRadius: "50%",
-                  background: "rgba(34,197,94,0.16)",
-                  border: "1.5px solid rgba(34,197,94,0.45)",
+                  background: showSellerConsole
+                    ? "rgba(34,197,94,0.16)"
+                    : "rgba(59,130,246,0.16)",
+                  border: showSellerConsole
+                    ? "1.5px solid rgba(34,197,94,0.45)"
+                    : "1.5px solid rgba(96,165,250,0.45)",
                   display: "grid",
                   placeItems: "center",
                 }}
               >
-                <Camera size={30} color="#4ade80" />
+                {showSellerConsole ? (
+                  <Camera size={30} color="#4ade80" />
+                ) : (
+                  <Radio size={30} color="#93c5fd" />
+                )}
               </div>
               <div style={{ fontSize: 16, fontWeight: 800 }}>
                 {showSellerConsole
                   ? "Enciende tu cámara para transmitir a todos"
-                  : rtcState === "CONNECTING"
-                  ? "Conectando video en directo..."
-                  : "Esperando señal de video del vendedor"}
+                  : remoteHostVideoLive
+                  ? "Sincronizando señal de video..."
+                  : "Transmisión en pausa · Esperando al vendedor"}
               </div>
-              <div style={{ fontSize: 12.5, color: "#94a3b8", maxWidth: 270 }}>
+              <div style={{ fontSize: 12.5, color: "#94a3b8", maxWidth: 280 }}>
                 {showSellerConsole
                   ? "Al encender tu cámara + audio, todos los compradores en la sala te verán y escucharán en vivo."
-                  : "En cuanto el vendedor encienda su cámara, el video y audio aparecerán automáticamente aquí."}
+                  : sfuSession?.sfuEnabled
+                  ? "Sala configurada para SFU LiveKit. Si el video tarda, reintenta la conexión."
+                  : "En cuanto el vendedor transmita, verás el video y audio aquí sin activar tu cámara."}
               </div>
+              {!showSellerConsole && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVideoRetryNonce((n) => n + 1);
+                    if (socketRef.current?.connected) {
+                      socketRef.current.emit("live:join", { roomId: activeRoomId });
+                      socketRef.current.emit("live:webrtc_viewer_ready", {
+                        roomId: activeRoomId,
+                      });
+                    }
+                  }}
+                  style={{
+                    background: "rgba(255,255,255,0.14)",
+                    color: "#fff",
+                    border: "1px solid rgba(255,255,255,0.28)",
+                    borderRadius: 999,
+                    padding: "8px 16px",
+                    fontWeight: 800,
+                    fontSize: 12,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <RotateCcw size={13} /> Reconectar video
+                </button>
+              )}
               {showSellerConsole && (
                 <button
                   type="button"
