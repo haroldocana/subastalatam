@@ -1509,10 +1509,27 @@ export default function App() {
     });
   }
 
-  async function handleSettleLiveWinnerFromStage(item, bidUsd, proofMeta = null) {
+  async function handleSettleLiveWinnerFromStage(itemOrPayload, bidUsdArg, proofMetaArg = null) {
+    const isPayloadObj =
+      itemOrPayload &&
+      typeof itemOrPayload === "object" &&
+      "item" in itemOrPayload &&
+      "winningBidUsd" in itemOrPayload;
+    const item = isPayloadObj ? itemOrPayload.item : itemOrPayload;
+    const bidUsd = isPayloadObj
+      ? Number(itemOrPayload.winningBidUsd || 0)
+      : Number(bidUsdArg || 0);
+    const proofMeta = isPayloadObj
+      ? {
+          sha256: itemOrPayload.proofHash || "",
+          proofHash: itemOrPayload.proofHash || "",
+        }
+      : proofMetaArg;
+
     if (!item) return false;
     const winnerIdNum = Number(currentUser?.id) || 0;
     const winnerLabel =
+      (isPayloadObj && itemOrPayload.winnerLabel) ||
       getUserDisplayName(currentUser) ||
       (winnerIdNum ? `Usuario #${winnerIdNum}` : "Ganador");
     const settledAt = new Date().toLocaleString("es-419", {
