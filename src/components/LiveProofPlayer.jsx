@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { getAuthToken } from "../utils/authSession";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -24,6 +25,10 @@ function normalizeHeaders(headers = {}) {
     if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
       clean[key] = String(raw).trim();
     }
+  }
+  const token = getAuthToken();
+  if (token) {
+    clean.Authorization = `Bearer ${token}`;
   }
   return clean;
 }
