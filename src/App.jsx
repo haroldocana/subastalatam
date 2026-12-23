@@ -1946,6 +1946,9 @@ export default function App() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.approveUrl) {
+        if (res.status === 403 || res.status === 502 || data?.code === "PAYPAL_VAULT_NOT_ENABLED") {
+          setShowCardVaultForm(true);
+        }
         throw new Error(
           data.error || "No se pudo iniciar la autorización con PayPal."
         );
