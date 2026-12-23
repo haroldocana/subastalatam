@@ -2521,16 +2521,17 @@ export default function App() {
             className="sl-brand"
             style={{ gap: 10 }}
           >
-            <img
-              src="/logo-subastalatam.png"
-              alt="SubastaLatam"
-              style={{
-                height: 36,
-                width: "auto",
-                objectFit: "contain",
-                display: "block",
-              }}
-            />
+         <img
+  src="/logo-subastalatam.gif?v=1"
+  alt="SubastaLatam"
+  style={{
+    height: 36,
+    width: "auto",
+    objectFit: "contain",
+    display: "block",
+  }}
+/>
+
             <span className="sl-currency-pill">
               <Globe size={13} />
               {country.currency}
