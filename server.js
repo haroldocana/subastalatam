@@ -21,6 +21,7 @@ import createAffiliatesRouter, {
   creditAffiliateCommission,
 } from "./routes/affiliates.js";
 import { createFeedbackRouter } from "./routes/feedback.js";
+import { createUsMiamiShippingRouter } from "./routes/usMiamiShipping.js";
 
 const { Pool } = pg;
 const app = express();
@@ -1400,6 +1401,8 @@ app.get("/health", async (_req, res) => {
       realtime: "socket.io",
       securityHardening: true,
       affiliatesEnabled: true,
+      feedbackEnabled: true,
+      usMiamiShippingEnabled: true,
       authMode: ALLOW_LEGACY_HEADER_AUTH ? "jwt+legacy" : "jwt-strict",
       aiConfigured: Boolean(GEMINI_API_KEY),
       timestamp: new Date().toISOString(),
@@ -1766,9 +1769,9 @@ app.post("/api/onboarding/apply", async (req, res) => {
         user.id,
         safeRole,
         declaredCountry,
-        String(fullNameOrBusiness).trim(),
+        cleanName,
         cleanEmail,
-        String(taxOrNationalId).trim(),
+        cleanTaxId,
         phoneNumber || null,
         addressLine || null,
         declaredCountry,
@@ -1964,6 +1967,7 @@ app.get(
     try {
       const { rows } = await pool.query(
         `SELECT id, carrier_name, country_code, provider_user_id, key_prefix,
+                service_leg, miami_hub_address, supported_destinations, rate_per_lb_usd, website_url,
                 (webhook_secret IS NOT NULL) AS has_webhook_secret,
                 status, created_at, last_used_at
          FROM public.carrier_api_keys
@@ -3531,11 +3535,14 @@ app.use(
   })
 );
 
-// Feedback verificado tipo eBay para subastas en vivo (tabla live_feedback en Supabase)
+// Feedback verificado tipo eBay para subastas en vivo (tabla public.live_feedback en Supabase)
 app.use(
   "/api/feedback",
   createFeedbackRouter({ pool, requireAuth: loadUserContext })
 );
+
+// Logística US -> Miami Hub (UPS, FedEx, USPS + Registro API CPX/QuickBox/TráeloYa)
+app.use(createUsMiamiShippingRouter({ pool, writeLog }));
 
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
