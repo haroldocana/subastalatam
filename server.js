@@ -1,3832 +1,6066 @@
-import crypto from "crypto";
-import http from "http";
-import "dotenv/config";
-import express from "express";
-import cors from "cors";
-import pg from "pg";
-import liveProofsRouter from "./routes/liveProofs.js";
-import trackingRouter from "./routes/tracking.js";
-import createLocalPaymentsRouter from "./routes/localPayments.js";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  evaluateOnboardingOptionB,
-  createAiExtensionsRouter,
-} from "./routes/aiValidation.js";
-import createCounterOffersRouter from "./routes/counterOffers.js";
-import createMarketplaceAuctionsRouter from "./routes/marketplaceAuctions.js";
-import createMarketplaceOrdersRouter from "./routes/marketplaceOrders.js";
-import attachLiveRealtimeSocket from "./routes/liveRealtimeSocket.js";
-import createProductionSecurityRouter from "./routes/productionSecurity.js";
-import createAffiliatesRouter, {
-  attachReferralOnRegistration,
-  creditAffiliateCommission,
-} from "./routes/affiliates.js";
-import { createFeedbackRouter } from "./routes/feedback.js";
-import { createUsMiamiShippingRouter } from "./routes/usMiamiShipping.js";
-import { createSupportRouter } from "./routes/support.js";
+  Search,
+  Radio,
+  Heart,
+  ArrowLeft,
+  Wallet,
+  PlusCircle,
+  UserPlus,
+  Truck,
+  Headphones,
+  LayoutDashboard,
+  Globe,
+  ShieldCheck,
+  CheckCircle2,
+  Building2,
+  Sparkles,
+  Crown,
+  MessageSquare,
+  History,
+  Lock,
+  PackageCheck,
+  BarChart3,
+  LogIn,
+  LogOut,
+  KeyRound,
+  RefreshCw,
+  Upload,
+  Image as ImageIcon,
+  X,
+  Share2,
+} from "lucide-react";
+import {
+  COUNTRIES,
+  CATEGORIES,
+  INITIAL_LISTINGS,
+  INITIAL_CARRIERS,
+  PLATFORM_POLICIES,
+  formatCountryMoney,
+  getCategoryImage,
+} from "./data/catalogData";
+import {
+  SUBSCRIPTION_PLANS,
+  buildTransactionClauses,
+} from "./data/legalClausesByCountry";
+import LegalTermsGate from "./components/LegalTermsGate";
+import RentalAndRealEstate from "./components/RentalAndRealEstate";
+import CarrierRegistration from "./components/CarrierRegistration";
+import SupportAndLogs from "./components/SupportAndLogs";
+import LiveWonModal from "./components/LiveWonModal";
+import AdminTrackingConsole from "./components/AdminTrackingConsole";
+import BuyerPurchasesTracking from "./components/BuyerPurchasesTracking";
+import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
+import HighValueLiveStage from "./components/HighValueLiveStage";
+import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
+import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
+import SecurityAccountPanel from "./components/SecurityAccountPanel";
+import AffiliateCreatorStudio from "./components/AffiliateCreatorStudio";
+import WalletPowerPanel from "./components/WalletPowerPanel";
+import AdminLocalPaymentsConsole from "./components/AdminLocalPaymentsConsole";
+import LocalPaymentsCheckoutBox from "./components/LocalPaymentsCheckoutBox";
+import CookieConsentBanner from "./components/CookieConsentBanner";
+import UsToMiamiShippingSelector from "./components/UsToMiamiShippingSelector";
+import DualLegOrderPanorama from "./components/DualLegOrderPanorama";
+import FeedbackModal from "./components/FeedbackModal";
+import {
+  getCookieConsent,
+  trackMarketingEvent,
+} from "./utils/marketingPixels";
+import { flushProofQueue, listPendingProofs } from "./utils/proofQueue";
+import {
+  getAuthToken,
+  setAuthToken,
+  clearAuthToken,
+  onAuthExpired,
+  installAuthFetchInterceptor,
+  buildAuthHeaders as buildJwtHeaders,
+} from "./utils/authSession";
 
-const { Pool } = pg;
-const app = express();
+const API_URL = import.meta.env.VITE_API_URL || "";
+const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
+const ADMIN_EMAILS = [
+  "haroldocana@comptech.lat",
+  "harold.ocana@gmail.com",
+];
+const PENDING_PAYPAL_ORDER_KEY = "subastalatam_pending_paypal_order";
+const ATTRIBUTION_STORAGE_KEY = "subastalatam_attribution_v1";
+const ATTRIBUTION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 días de atribución de creador
+const SESSION_KEY_STORAGE = "subastalatam_session_key_v1";
 
-app.set("trust proxy", 1);
+// Instala el interceptor JWT una sola vez para toda la app y subcomponentes
+installAuthFetchInterceptor(API_URL);
 
-const PORT = process.env.PORT || 4000;
-const PAYPAL_API_BASE =
-  process.env.PAYPAL_ENV === "live"
-    ? "https://api-m.paypal.com"
-    : "https://api-m.sandbox.paypal.com";
-
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-
-const JWT_TTL_SECONDS = Math.max(
-  3600,
-  Number(process.env.AUTH_JWT_TTL_SECONDS) || 60 * 60 * 24 * 7
-);
-const ALLOW_LEGACY_HEADER_AUTH =
-  String(process.env.ALLOW_LEGACY_HEADER_AUTH || "").toLowerCase() === "true";
-
-function getJwtSecret() {
-  const explicit = (process.env.AUTH_JWT_SECRET || "").trim();
-  if (explicit.length >= 16) return explicit;
-  const fallbackSeed =
-    process.env.PROOF_CERT_SECRET ||
-    process.env.DATABASE_URL ||
-    "subastalatam-dev-insecure-fallback";
-  return crypto
-    .createHash("sha256")
-    .update(`sl_jwt_v1:${fallbackSeed}`)
-    .digest("hex");
-}
-
-const JWT_SECRET = getJwtSecret();
-if (!process.env.AUTH_JWT_SECRET) {
-  console.warn(
-    "[AUTH] Advertencia: configura AUTH_JWT_SECRET (>=32 chars) en Render para producción."
-  );
-}
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl:
-    process.env.DATABASE_URL?.includes("render.com") ||
-    process.env.DATABASE_URL?.includes("supabase")
-      ? { rejectUnauthorized: false }
-      : false,
-});
-
-const allowedOrigins = (process.env.FRONTEND_URL || "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (
-        !origin ||
-        allowedOrigins.length === 0 ||
-        allowedOrigins.includes("*")
-      ) {
-        return callback(null, true);
-      }
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error("Origen no permitido por CORS."));
-    },
-  })
-);
-
-app.use(
-  express.json({
-    limit: "2mb",
-    verify: (req, _res, buf) => {
-      req.rawBody = buf.toString("utf8");
-    },
-  })
-);
-
-// Seguridad de producción, cabeceras HTTP, rate limiting, recuperación de contraseña, verificación de correo y worker 60s de subastas
-app.use(
-  createProductionSecurityRouter({
-    pool,
-    loadUserContext,
-    requireAdmin,
-    writeLog,
-  })
-);
-
-function sha256Hex(value) {
-  return crypto.createHash("sha256").update(value).digest("hex");
-}
-
-function generateSecretToken(prefix, bytes = 24) {
-  return `${prefix}${crypto.randomBytes(bytes).toString("hex")}`;
-}
-
-function getAdminEmails() {
-  return (
-    process.env.ADMIN_EMAILS ||
-    "haroldocana@comptech.lat,harold.ocana@gmail.com"
-  )
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function isAdminUser(user) {
-  if (!user) return false;
-  if (String(user.role_type || "").toUpperCase() === "ADMIN") return true;
-  const email = String(user.email || "").trim().toLowerCase();
-  return Boolean(email && getAdminEmails().includes(email));
-}
-
-function parsePositiveInt(value) {
-  const num = Number(value);
-  return Number.isInteger(num) && num > 0 ? num : null;
-}
-
-function sanitizeUser(user) {
-  if (!user) return null;
-  const { password_hash: _ph, ...safe } = user;
-  return {
-    ...safe,
-    has_password: Boolean(user.password_hash),
-  };
-}
-
-// ==========================================
-// CONTRASEÑAS (scrypt) Y JWT (HS256 NATIVO)
-// ==========================================
-function hashPassword(password) {
-  return new Promise((resolve, reject) => {
-    const salt = crypto.randomBytes(16).toString("hex");
-    crypto.scrypt(
-      String(password),
-      salt,
-      64,
-      { N: 16384, r: 8, p: 1 },
-      (err, derived) => {
-        if (err) return reject(err);
-        resolve(`scrypt$${salt}$${derived.toString("hex")}`);
-      }
-    );
-  });
-}
-
-function verifyPassword(password, storedHash) {
-  return new Promise((resolve) => {
-    if (!storedHash || typeof storedHash !== "string") return resolve(false);
-    const parts = storedHash.split("$");
-    if (parts.length !== 3 || parts[0] !== "scrypt") return resolve(false);
-    const [, salt, keyHex] = parts;
-    const expectedBuf = Buffer.from(keyHex, "hex");
-    crypto.scrypt(
-      String(password),
-      salt,
-      expectedBuf.length,
-      { N: 16384, r: 8, p: 1 },
-      (err, derived) => {
-        if (err || derived.length !== expectedBuf.length) return resolve(false);
-        resolve(crypto.timingSafeEqual(derived, expectedBuf));
-      }
-    );
-  });
-}
-
-function base64UrlEncode(input) {
-  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), "utf8");
-  return buf
-    .toString("base64")
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-}
-
-function base64UrlDecodeToString(str) {
-  const normalized = str.replace(/-/g, "+").replace(/_/g, "/");
-  const padLen = (4 - (normalized.length % 4)) % 4;
-  return Buffer.from(normalized + "=".repeat(padLen), "base64").toString("utf8");
-}
-
-function signAuthJwt(user) {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const payload = base64UrlEncode(
-    JSON.stringify({
-      sub: Number(user.id),
-      email: String(user.email || "").toLowerCase(),
-      role: String(user.role_type || "BUYER").toUpperCase(),
-      iat: nowSec,
-      exp: nowSec + JWT_TTL_SECONDS,
-    })
-  );
-  const signingInput = `${header}.${payload}`;
-  const sig = crypto
-    .createHmac("sha256", JWT_SECRET)
-    .update(signingInput)
-    .digest();
-  return `${signingInput}.${base64UrlEncode(sig)}`;
-}
-
-function verifyAuthJwt(token) {
-  if (!token || typeof token !== "string") {
-    return { valid: false, code: "MISSING_TOKEN" };
-  }
-  const parts = token.trim().split(".");
-  if (parts.length !== 3) {
-    return { valid: false, code: "INVALID_TOKEN" };
-  }
-  const [headerB64, payloadB64, sigB64] = parts;
-  const signingInput = `${headerB64}.${payloadB64}`;
-  const expectedSig = base64UrlEncode(
-    crypto.createHmac("sha256", JWT_SECRET).update(signingInput).digest()
-  );
-
-  const a = Buffer.from(expectedSig, "utf8");
-  const b = Buffer.from(sigB64, "utf8");
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return { valid: false, code: "INVALID_TOKEN" };
-  }
-
+function getOrCreateSessionKey() {
   try {
-    const payload = JSON.parse(base64UrlDecodeToString(payloadB64));
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!payload?.sub || !payload?.exp) {
-      return { valid: false, code: "INVALID_TOKEN" };
-    }
-    if (nowSec >= Number(payload.exp)) {
-      return { valid: false, code: "TOKEN_EXPIRED" };
-    }
-    return { valid: true, payload };
+    const existing = sessionStorage.getItem(SESSION_KEY_STORAGE);
+    if (existing) return existing;
+    const created = `sl_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 10)}`;
+    sessionStorage.setItem(SESSION_KEY_STORAGE, created);
+    return created;
   } catch {
-    return { valid: false, code: "INVALID_TOKEN" };
+    return "";
   }
 }
 
-function extractBearerToken(req) {
-  const auth = req.headers?.authorization || "";
-  if (typeof auth !== "string") return "";
-  const match = auth.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : "";
-}
-
-// Límite anti fuerza bruta en login (memoria)
-const loginAttempts = new Map();
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_ATTEMPTS = 12;
-
-function checkLoginRateLimit(key) {
-  const now = Date.now();
-  const entry = loginAttempts.get(key);
-  if (!entry || now > entry.resetAt) {
-    loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
-    return { allowed: true };
-  }
-  if (entry.count >= LOGIN_MAX_ATTEMPTS) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.ceil((entry.resetAt - now) / 1000),
-    };
-  }
-  entry.count += 1;
-  return { allowed: true };
-}
-
-function clearLoginRateLimit(key) {
-  loginAttempts.delete(key);
-}
-
-async function ensureAuthSchemaAndAdminBootstrap() {
-  try {
-    await pool.query(`
-      ALTER TABLE public.users
-        ADD COLUMN IF NOT EXISTS password_hash TEXT,
-        ADD COLUMN IF NOT EXISTS password_updated_at TIMESTAMPTZ,
-        ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ
-    `);
-  } catch (err) {
-    console.warn(
-      "[AUTH] No se pudieron crear columnas auth automáticamente (ejecuta el SQL en Supabase):",
-      err.message
-    );
-  }
-
-  const bootstrapPassword = (process.env.ADMIN_INITIAL_PASSWORD || "").trim();
-  const adminEmails = getAdminEmails();
-
-  if (bootstrapPassword && bootstrapPassword.length >= 8 && adminEmails.length > 0) {
-    for (const adminEmail of adminEmails) {
-      try {
-        const { rows } = await pool.query(
-          "SELECT id, password_hash FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
-          [adminEmail]
-        );
-        if (rows.length === 0) {
-          const pwHash = await hashPassword(bootstrapPassword);
-          await pool.query(
-            `INSERT INTO public.users (
-               email, full_name, country_code, role, role_type,
-               account_status, declared_country_code, country_verified, security_hold,
-               can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
-               password_hash, password_updated_at, updated_at
-             )
-             VALUES (
-               $1, 'Administrador SubastaLatam', 'GT', 'ADMIN', 'ADMIN',
-               'APPROVED', 'GT', true, false,
-               true, true, true, true, true, true,
-               $2, now(), now()
-             )`,
-            [adminEmail, pwHash]
-          );
-          console.log(`[AUTH] Cuenta admin inicializada para ${adminEmail}.`);
-        } else {
-          const pwHash = rows[0].password_hash
-            ? rows[0].password_hash
-            : await hashPassword(bootstrapPassword);
-          await pool.query(
-            `UPDATE public.users
-             SET password_hash = $1,
-                 password_updated_at = COALESCE(password_updated_at, now()),
-                 role = 'ADMIN',
-                 role_type = 'ADMIN',
-                 account_status = 'APPROVED',
-                 country_verified = true,
-                 security_hold = false,
-                 can_enter_platform = true,
-                 can_interact = true,
-                 can_buy = true,
-                 can_sell = true,
-                 can_broadcast_live = true,
-                 can_transport = true,
-                 updated_at = now()
-             WHERE id = $2`,
-            [pwHash, rows[0].id]
-          );
-          console.log(`[AUTH] Permisos admin asegurados para ${adminEmail}.`);
-        }
-      } catch (err) {
-        console.error(`[AUTH] Error en bootstrap de admin (${adminEmail}):`, err.message);
-      }
-    }
-  }
-}
-
-async function writeLog({ eventType, actor, countryCode = "GT", detail }) {
-  try {
-    await pool.query(
-      `INSERT INTO audit_logs (event_type, actor, country_code, detail)
-       VALUES ($1, $2, $3, $4)`,
-      [eventType, actor, countryCode, detail]
-    );
-  } catch (err) {
-    console.error("Error guardando bitácora:", err.message);
-  }
-}
-
-async function getPayPalAccessToken() {
-  const clientId = process.env.PAYPAL_CLIENT_ID;
-  const clientSecret = process.env.PAYPAL_CLIENT_SECRET;
-
-  if (!clientId || !clientSecret) {
-    throw new Error("Faltan PAYPAL_CLIENT_ID o PAYPAL_CLIENT_SECRET.");
-  }
-
-  const auth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const res = await fetch(`${PAYPAL_API_BASE}/v1/oauth2/token`, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${auth}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: "grant_type=client_credentials",
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Error de autenticación PayPal: ${errText}`);
-  }
-
-  const data = await res.json();
-  return data.access_token;
-}
-
-async function verifyPayPalWebhookSignature(req) {
-  const webhookId = (process.env.PAYPAL_WEBHOOK_ID || "").trim();
-  if (!webhookId) return true;
-
-  const transmissionId = req.headers["paypal-transmission-id"];
-  const transmissionTime = req.headers["paypal-transmission-time"];
-  const certUrl = req.headers["paypal-cert-url"];
-  const authAlgo = req.headers["paypal-auth-algo"];
-  const transmissionSig = req.headers["paypal-transmission-sig"];
-
-  if (
-    !transmissionId ||
-    !transmissionTime ||
-    !certUrl ||
-    !authAlgo ||
-    !transmissionSig
-  ) {
-    return false;
-  }
-
-  const accessToken = await getPayPalAccessToken();
-  const res = await fetch(
-    `${PAYPAL_API_BASE}/v1/notifications/verify-webhook-signature`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        transmission_id: transmissionId,
-        transmission_time: transmissionTime,
-        cert_url: certUrl,
-        auth_algo: authAlgo,
-        transmission_sig: transmissionSig,
-        webhook_id: webhookId,
-        webhook_event: req.body,
-      }),
-    }
-  );
-
-  if (!res.ok) return false;
-  const data = await res.json();
-  return data.verification_status === "SUCCESS";
-}
-
-function detectCountryFromRequest(req) {
-  const headerCountry =
-    req.headers["cf-ipcountry"] ||
-    req.headers["x-vercel-ip-country"] ||
-    req.headers["x-country-code"] ||
-    req.headers["x-geo-country"];
-
-  if (!headerCountry || typeof headerCountry !== "string") return null;
-  const normalized = headerCountry.trim().toUpperCase();
-  if (normalized === "XX" || normalized === "T1" || normalized.length !== 2) {
-    return null;
-  }
-  return normalized;
-}
-
-function getClientIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.length > 0) {
-    return forwarded.split(",")[0].trim();
-  }
-  return req.ip || null;
-}
-
-async function resolveUser(req) {
-  const bearer = extractBearerToken(req);
-  if (bearer) {
-    const verification = verifyAuthJwt(bearer);
-    if (!verification.valid) {
-      req.authErrorCode = verification.code;
-      return null;
-    }
-    const uid = parsePositiveInt(verification.payload.sub);
-    if (!uid) {
-      req.authErrorCode = "INVALID_TOKEN";
-      return null;
-    }
-    const { rows } = await pool.query("SELECT * FROM public.users WHERE id = $1", [
-      uid,
-    ]);
-    if (rows.length > 0) {
-      req.authMethod = "jwt";
-      return rows[0];
-    }
-    req.authErrorCode = "INVALID_TOKEN";
-    return null;
-  }
-
-  // Modo heredado solo si se habilita explícitamente por variable de entorno
-  if (!ALLOW_LEGACY_HEADER_AUTH) {
-    return null;
-  }
-
-  const email = (
-    req.headers["x-user-email"] ||
-    req.query.email ||
-    req.body?.email ||
-    ""
-  )
-    .toString()
+function normalizeReferralCodeClient(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  return raw
     .trim()
-    .toLowerCase();
-  const rawUserId =
-    req.headers["x-user-id"] || req.query.userId || req.body?.userId;
-  const userId = parsePositiveInt(rawUserId);
-
-  if (userId) {
-    const { rows } = await pool.query("SELECT * FROM public.users WHERE id = $1", [
-      userId,
-    ]);
-    if (rows.length > 0) {
-      req.authMethod = "legacy_header";
-      return rows[0];
-    }
-  }
-  if (email) {
-    const { rows } = await pool.query(
-      "SELECT * FROM public.users WHERE LOWER(email) = $1",
-      [email]
-    );
-    if (rows.length > 0) {
-      req.authMethod = "legacy_header";
-      return rows[0];
-    }
-  }
-  return null;
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 24);
 }
 
-async function loadUserContext(req, res, next) {
+function readSavedAttribution() {
   try {
-    const user = await resolveUser(req);
-    if (!user) {
-      const expired = req.authErrorCode === "TOKEN_EXPIRED";
-      return res.status(401).json({
-        code: req.authErrorCode || "AUTH_REQUIRED",
-        error: expired
-          ? "Tu sesión expiró. Inicia sesión nuevamente."
-          : "Debes iniciar sesión con tu cuenta para realizar esta acción.",
-      });
+    const raw = localStorage.getItem(ATTRIBUTION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (parsed.expiresAt && Date.now() > Number(parsed.expiresAt))) {
+      localStorage.removeItem(ATTRIBUTION_STORAGE_KEY);
+      return null;
     }
-    req.currentUser = user;
-    next();
-  } catch (err) {
-    res.status(500).json({ error: `Error verificando usuario: ${err.message}` });
-  }
-}
-
-function requireApprovedAccess(req, res, next) {
-  const u = req.currentUser;
-  if (isAdminUser(u)) return next();
-  if (
-    !u.can_enter_platform ||
-    u.account_status !== "APPROVED" ||
-    u.security_hold
-  ) {
-    return res.status(403).json({
-      error:
-        "Acceso bloqueado: tu registro por país, control antifraude o aprobación del administrador aún está pendiente.",
-      account_status: u.account_status,
-      security_hold: u.security_hold,
-    });
-  }
-  next();
-}
-
-function requireCanBuy(req, res, next) {
-  const u = req.currentUser;
-  if (isAdminUser(u)) return next();
-  if (
-    !u.can_enter_platform ||
-    !u.can_buy ||
-    u.account_status !== "APPROVED" ||
-    u.security_hold
-  ) {
-    return res.status(403).json({
-      error:
-        "No puedes comprar, pujar ni enviar ofertas hasta que tu información sea validada y aprobada por el administrador.",
-      can_buy: u.can_buy,
-      account_status: u.account_status,
-    });
-  }
-  next();
-}
-
-function requireAdmin(req, res, next) {
-  if (!isAdminUser(req.currentUser)) {
-    return res.status(403).json({
-      error: "Acceso restringido al administrador del sistema SubastaLatam.",
-    });
-  }
-  next();
-}
-
-async function hasActiveSubscriptionForRole(userId, roleType) {
-  if (roleType === "BUYER" || roleType === "ADMIN") return true;
-
-  if (roleType === "LOGISTICS_PROVIDER") {
-    const { rows } = await pool.query(
-      `SELECT 1 FROM public.logistics_subscriptions
-       WHERE user_id = $1 AND status = 'ACTIVE'
-       LIMIT 1`,
-      [userId]
-    );
-    return rows.length > 0;
-  }
-
-  const planFilter = roleType === "SELLER_LIVE_PRO" ? "SELLER_LIVE_PRO" : null;
-  const { rows } = await pool.query(
-    `SELECT 1 FROM public.subscriptions
-     WHERE user_id = $1 AND status = 'ACTIVE'
-       AND ($2::text IS NULL OR plan_code = $2)
-     LIMIT 1`,
-    [userId, planFilter]
-  );
-  return rows.length > 0;
-}
-
-// ==========================================
-// AUTENTICACIÓN REAL (REGISTRO, LOGIN, JWT)
-// ==========================================
-app.post("/api/auth/register", async (req, res) => {
-  try {
-    const {
-      email,
-      password,
-      fullNameOrBusiness,
-      roleType = "BUYER",
-      countryCode = "GT",
-      taxOrNationalId,
-      phoneNumber,
-      addressLine,
-      evidenceUrl,
-      legalConsent = null,
-      referralCode = "",
-      utmSource = "",
-      utmMedium = "",
-      utmCampaign = "",
-      privacyOptIn = true,
-      marketingOptIn = false,
-    } = req.body || {};
-
-    const cleanEmail = String(email || "").trim().toLowerCase();
-    const cleanPassword = String(password || "");
-    const cleanName = String(fullNameOrBusiness || "").trim();
-    const cleanTaxId = String(taxOrNationalId || "").trim();
-
-    if (!cleanEmail || !cleanEmail.includes("@")) {
-      return res
-        .status(400)
-        .json({ error: "Ingresa un correo electrónico válido." });
-    }
-    if (cleanPassword.length < 8) {
-      return res
-        .status(400)
-        .json({ error: "La contraseña debe tener al menos 8 caracteres." });
-    }
-    if (!cleanName || !cleanTaxId) {
-      return res.status(400).json({
-        error:
-          "Completa nombre/negocio e identificación fiscal o nacional (NIT/DPI/RUC/RFC).",
-      });
-    }
-
-    const allowedRoles = [
-      "BUYER",
-      "SELLER_BASIC",
-      "SELLER_LIVE_PRO",
-      "LOGISTICS_PROVIDER",
-    ];
-    const safeRole = allowedRoles.includes(String(roleType).toUpperCase())
-      ? String(roleType).toUpperCase()
-      : "BUYER";
-
-    const { rows: existing } = await pool.query(
-      "SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
-      [cleanEmail]
-    );
-    if (existing.length > 0) {
-      return res.status(409).json({
-        error: "Este correo ya está registrado. Inicia sesión con tu contraseña.",
-      });
-    }
-
-    const declaredCountry = String(countryCode || "GT").trim().toUpperCase();
-    const detectedCountry = detectCountryFromRequest(req);
-    const ipAddress = getClientIp(req);
-
-    const fraudFlags = [];
-    let fraudRiskScore = 0;
-
-    if (detectedCountry && detectedCountry !== declaredCountry) {
-      fraudFlags.push(
-        `COUNTRY_MISMATCH: declarado=${declaredCountry}, detectado=${detectedCountry}`
-      );
-      fraudRiskScore += 60;
-    }
-    if (!phoneNumber || String(phoneNumber).trim().length < 7) {
-      fraudFlags.push("WEAK_OR_MISSING_PHONE");
-      fraudRiskScore += 15;
-    }
-    if (!addressLine || String(addressLine).trim().length < 6) {
-      fraudFlags.push("WEAK_OR_MISSING_ADDRESS");
-      fraudRiskScore += 15;
-    }
-
-    const subscriptionRequired = [
-      "SELLER_BASIC",
-      "SELLER_LIVE_PRO",
-      "LOGISTICS_PROVIDER",
-    ].includes(safeRole);
-    const hasMismatch = Boolean(
-      detectedCountry && detectedCountry !== declaredCountry
-    );
-    const passwordHash = await hashPassword(cleanPassword);
-
-    const { rows: userRows } = await pool.query(
-      `INSERT INTO public.users (
-         email, full_name, country_code, role, role_type,
-         account_status, declared_country_code, detected_country_code,
-         country_verified, security_hold,
-         can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
-         password_hash, password_updated_at, last_login_at, updated_at
-       )
-       VALUES (
-         $1::text, $2::text, $3::text, $4::text, $4::text,
-         'PENDING_ADMIN_REVIEW', $3::text, $5::text,
-         false, $6::boolean,
-         false, false, false, false, false, false,
-         $7::text, now(), now(), now()
-       )
-       RETURNING *`,
-      [
-        cleanEmail,
-        cleanName,
-        declaredCountry,
-        safeRole,
-        detectedCountry ?? null,
-        Boolean(hasMismatch),
-        passwordHash,
-      ]
-    );
-
-    const user = userRows[0];
-
-    await attachReferralOnRegistration(pool, {
-      userId: user.id,
-      referralCode,
-      utmSource,
-      utmMedium,
-      utmCampaign,
-      privacyOptIn: privacyOptIn !== false,
-      marketingOptIn: Boolean(marketingOptIn),
-      userEmail: cleanEmail,
-      countryCode: declaredCountry,
-    });
-
-    const { rows: appRows } = await pool.query(
-      `INSERT INTO public.onboarding_applications (
-         user_id, role_type, country_code, full_name_or_business, email,
-         tax_or_national_id, phone_number, address_line,
-         declared_country_code, detected_country_code, ip_address,
-         fraud_risk_score, fraud_flags, evidence_url,
-         subscription_required, subscription_status, admin_review_status
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, 'PENDING_ADMIN_REVIEW')
-       RETURNING *`,
-      [
-        user.id,
-        safeRole,
-        declaredCountry,
-        cleanName,
-        cleanEmail,
-        cleanTaxId,
-        phoneNumber || null,
-        addressLine || null,
-        declaredCountry,
-        detectedCountry,
-        ipAddress,
-        fraudRiskScore,
-        JSON.stringify(fraudFlags),
-        evidenceUrl || null,
-        subscriptionRequired,
-        subscriptionRequired ? "APPROVAL_PENDING" : "NOT_REQUIRED",
-      ]
-    );
-
-    const aiEval = await evaluateOnboardingOptionB({
-      pool,
-      user,
-      application: appRows[0],
-      callGeminiJson,
-      writeLog,
-      legalConsent,
-    });
-    const finalUser = aiEval.user || user;
-    const finalApplication = aiEval.application || appRows[0];
-    const token = signAuthJwt(finalUser);
-
-    await writeLog({
-      eventType: "REGISTRO_AUTH_JWT",
-      actor: cleanEmail,
-      countryCode: declaredCountry,
-      detail: `Cuenta creada (rol ${safeRole}, riesgo=${aiEval.riskScore}, decisión IA=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}, ref=${referralCode || "directo"}).`,
-    });
-
-    const registerMsg =
-      aiEval.decision === "AUTO_APPROVED"
-        ? "Cuenta de comprador verificada y aprobada automáticamente por IA. ¡Ya puedes comprar y participar!"
-        : aiEval.decision === "REJECTED"
-        ? "Tu solicitud fue retenida/rechazada automáticamente por seguridad antifraude. El administrador recibió el reporte."
-        : "Cuenta registrada y pre-auditada por IA. Pendiente de suscripción/aprobación final del administrador.";
-
-    res.status(201).json({
-      message: registerMsg,
-      token,
-      expiresInSeconds: JWT_TTL_SECONDS,
-      isAdmin: isAdminUser(finalUser),
-      user: sanitizeUser(finalUser),
-      application: finalApplication,
-      aiValidation: aiEval.report,
-    });
-  } catch (err) {
-    res
-      .status(500)
-      .json({ error: `Error al registrar cuenta: ${err.message}` });
-  }
-});
-
-app.post("/api/auth/login", async (req, res) => {
-  try {
-    const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
-    const password = String(req.body?.password || "");
-
-    if (!cleanEmail || !password) {
-      return res
-        .status(400)
-        .json({ error: "Ingresa tu correo electrónico y contraseña." });
-    }
-
-    const rateKey = `${getClientIp(req) || "ip"}:${cleanEmail}`;
-    const rate = checkLoginRateLimit(rateKey);
-    if (!rate.allowed) {
-      return res.status(429).json({
-        error: `Demasiados intentos de inicio de sesión. Intenta nuevamente en ${rate.retryAfterSeconds}s.`,
-      });
-    }
-
-    const { rows } = await pool.query(
-      "SELECT * FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
-      [cleanEmail]
-    );
-
-    if (rows.length === 0) {
-      return res.status(401).json({ error: "Correo o contraseña incorrectos." });
-    }
-
-    const user = rows[0];
-    if (!user.password_hash) {
-      return res.status(401).json({
-        error:
-          "Esta cuenta aún no tiene contraseña configurada. Contacta al administrador o configura ADMIN_INITIAL_PASSWORD si es la cuenta administradora.",
-      });
-    }
-
-    const ok = await verifyPassword(password, user.password_hash);
-    if (!ok) {
-      return res.status(401).json({ error: "Correo o contraseña incorrectos." });
-    }
-
-    clearLoginRateLimit(rateKey);
-
-    await pool.query(
-      "UPDATE public.users SET last_login_at = now() WHERE id = $1",
-      [user.id]
-    );
-
-    const token = signAuthJwt(user);
-
-    await writeLog({
-      eventType: "LOGIN_JWT",
-      actor: user.email,
-      countryCode: user.country_code || "GT",
-      detail: `Inicio de sesión verificado desde IP ${getClientIp(req) || "N/D"}.`,
-    });
-
-    res.json({
-      token,
-      expiresInSeconds: JWT_TTL_SECONDS,
-      isAdmin: isAdminUser(user),
-      user: sanitizeUser(user),
-    });
-  } catch (err) {
-    res.status(500).json({ error: `Error al iniciar sesión: ${err.message}` });
-  }
-});
-
-app.get("/api/auth/me", loadUserContext, async (req, res) => {
-  try {
-    const user = req.currentUser;
-    const { rows: apps } = await pool.query(
-      `SELECT * FROM public.onboarding_applications
-       WHERE user_id = $1
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      [user.id]
-    );
-
-    const { rows: methods } = await pool.query(
-      `SELECT id, provider, billing_country_code, label, is_default, status
-       FROM public.buyer_payment_methods
-       WHERE user_id = $1 AND status = 'ACTIVE'
-       ORDER BY is_default DESC, id DESC`,
-      [user.id]
-    );
-
-    res.json({
-      authenticated: true,
-      isAdmin: isAdminUser(user),
-      user: sanitizeUser(user),
-      latestApplication: apps[0] || null,
-      paymentMethods: methods,
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/auth/change-password", loadUserContext, async (req, res) => {
-  try {
-    const currentPassword = String(req.body?.currentPassword || "");
-    const newPassword = String(req.body?.newPassword || "");
-
-    if (newPassword.length < 8) {
-      return res
-        .status(400)
-        .json({ error: "La nueva contraseña debe tener al menos 8 caracteres." });
-    }
-
-    if (req.currentUser.password_hash) {
-      const valid = await verifyPassword(
-        currentPassword,
-        req.currentUser.password_hash
-      );
-      if (!valid) {
-        return res
-          .status(401)
-          .json({ error: "La contraseña actual es incorrecta." });
-      }
-    }
-
-    const newHash = await hashPassword(newPassword);
-    await pool.query(
-      `UPDATE public.users
-       SET password_hash = $1,
-           password_updated_at = now(),
-           updated_at = now()
-       WHERE id = $2`,
-      [newHash, req.currentUser.id]
-    );
-
-    await writeLog({
-      eventType: "PASSWORD_UPDATED",
-      actor: req.currentUser.email,
-      countryCode: req.currentUser.country_code || "GT",
-      detail: "Contraseña actualizada correctamente.",
-    });
-
-    res.json({ ok: true, message: "Contraseña actualizada correctamente." });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ==========================================
-// MÓDULO DE IA (GEMINI + RESPALDO HEURÍSTICO)
-// ==========================================
-function buildHeuristicAiResult(task, payload = {}) {
-  const currency = String(payload.currencyCode || "GTQ").toUpperCase();
-  const countryCode = String(payload.countryCode || "GT").toUpperCase();
-
-  if (task === "LISTING_DRAFT") {
-    const rawTitle = String(payload.title || "Lote SubastaLatam").trim();
-    const spec = String(payload.spec || "").trim();
-    const price = Number(payload.price) || 0;
-    const suggestedMinOffer =
-      price > 0 ? Number((price * 0.85).toFixed(2)) : null;
-
     return {
-      source: "heuristic",
-      suggestedTitle: rawTitle,
-      suggestedCategory: payload.category || "Ropa y Moda",
-      suggestedCondition: payload.condition || "Nuevo con etiquetas",
-      suggestedSpec:
-        spec || `Verificado para ${countryCode} (${currency}) · Pago con PayPal`,
-      suggestedMinOffer,
-      shippingTip:
-        "Incluye costo de shipping claro y código de lote para agilizar el despacho POS.",
+      referralCode: normalizeReferralCodeClient(parsed.referralCode || ""),
+      utmSource: String(parsed.utmSource || "").trim().slice(0, 80),
+      utmMedium: String(parsed.utmMedium || "").trim().slice(0, 80),
+      utmCampaign: String(parsed.utmCampaign || "").trim().slice(0, 120),
+      expiresAt: parsed.expiresAt || Date.now() + ATTRIBUTION_TTL_MS,
     };
+  } catch {
+    return null;
   }
+}
 
-  if (task === "OFFER_COUNTER") {
-    const currentAmount = Number(payload.currentAmount) || 0;
-    const basePrice = Number(payload.basePrice) || currentAmount;
-    const midpoint =
-      currentAmount > 0 && basePrice > 0
-        ? Number(((currentAmount + basePrice) / 2).toFixed(2))
-        : Number((currentAmount * 1.08).toFixed(2));
-
-    return {
-      source: "heuristic",
-      suggestedCounterAmount: midpoint || 0,
-      summary: `Oferta actual: ${currency} ${currentAmount}. Contraoferta sugerida: ${currency} ${midpoint || 0}.`,
-      negotiationTip:
-        "Confirma si el envío courier está incluido antes de aceptar o cerrar la negociación.",
-    };
-  }
-
-  if (task === "FRAUD_REVIEW") {
-    const application = payload.application || {};
-    const flags = Array.isArray(application.fraud_flags)
-      ? application.fraud_flags
-      : [];
-    const mismatch =
-      application.detected_country_code &&
-      application.declared_country_code &&
-      application.detected_country_code !== application.declared_country_code;
-
-    const riskLevel =
-      Number(application.fraud_risk_score || 0) >= 60 || mismatch
-        ? "ALTO"
-        : "MODERADO";
-
-    return {
-      source: "heuristic",
-      advisoryOnly: true,
-      riskLevel,
-      summary: `Expediente ${application.email || "sin correo"} (${application.role_type || "ROL"}) · Riesgo ${application.fraud_risk_score ?? 0} · ${
-        mismatch
-          ? `Diferencia de país (${application.declared_country_code} vs ${application.detected_country_code}).`
-          : "País coherente."
-      }`,
-      flags,
-      recommendation:
-        "La aprobación o rechazo final corresponde exclusivamente al administrador del sistema.",
-    };
-  }
-
-  if (task === "DISPATCH_TRACKING_AUDIT") {
-    const label = payload.dispatchLabel || {};
-    const events = Array.isArray(payload.events) ? payload.events : [];
-    const flags = [];
-
-    if (!label.tracking_number) flags.push("MISSING_TRACKING_NUMBER");
+function saveAttribution(next) {
+  const cleaned = {
+    referralCode: normalizeReferralCodeClient(next?.referralCode || ""),
+    utmSource: String(next?.utmSource || "").trim().slice(0, 80),
+    utmMedium: String(next?.utmMedium || "").trim().slice(0, 80),
+    utmCampaign: String(next?.utmCampaign || "").trim().slice(0, 120),
+    savedAt: Date.now(),
+    expiresAt: Date.now() + ATTRIBUTION_TTL_MS,
+  };
+  try {
     if (
-      !label.shipping_address ||
-      String(label.shipping_address).trim().length < 6
+      cleaned.referralCode ||
+      cleaned.utmSource ||
+      cleaned.utmMedium ||
+      cleaned.utmCampaign
     ) {
-      flags.push("WEAK_SHIPPING_ADDRESS");
+      localStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(cleaned));
     }
-    if (!label.authorization_code) flags.push("MISSING_PAYMENT_AUTH");
-
-    const hasDelivered = events.some((e) => e.event_code === "DELIVERED");
-    const hasPickedUp = events.some((e) => e.event_code === "PICKED_UP");
-    if (hasDelivered && !hasPickedUp) {
-      flags.push("DELIVERED_WITHOUT_PICKUP");
-    }
-    const exceptionCount = events.filter(
-      (e) => e.event_code === "EXCEPTION"
-    ).length;
-    if (exceptionCount > 0) {
-      flags.push(`CARRIER_EXCEPTIONS:${exceptionCount}`);
-    }
-
-    return {
-      source: "heuristic",
-      advisoryOnly: true,
-      riskLevel:
-        flags.length >= 2 || exceptionCount > 0
-          ? "ALTO"
-          : flags.length === 1
-          ? "MODERADO"
-          : "BAJO",
-      flags,
-      summary: `Guía ${label.tracking_number || "sin asignar"} · Estado ${label.tracking_status || label.dispatch_status || "N/A"} · Eventos: ${events.length}.`,
-      recommendation:
-        "Revisión orientativa para soporte/POS; no bloquea entregas automáticamente.",
-    };
+  } catch {
+    // Sin acceso a localStorage
   }
+  return cleaned;
+}
 
-  if (task === "LIVE_SELLER_REPLY") {
-    const question = String(payload.question || payload.prompt || "").trim();
-    const buyerName = String(payload.buyerName || "").trim();
-    const title = String(payload.title || "el lote en vivo").trim();
-    const prefix = buyerName ? `@${buyerName} ` : "";
-    const bidRef = payload.currentBidLocal
-      ? ` Puja actual: ${payload.currentBidLocal}.`
-      : "";
-    const shipRef = payload.shippingLocal
-      ? ` Envío estimado: ${payload.shippingLocal} (combinable en la misma sesión).`
-      : " Envío combinado disponible con courier verificado.";
+const INITIAL_ACCESS_STATE = {
+  can_enter_platform: false,
+  can_interact: false,
+  can_buy: false,
+  can_sell: false,
+  can_broadcast_live: false,
+  can_transport: false,
+  account_status: "PENDING_REGISTRATION",
+  security_hold: false,
+};
 
-    return {
-      source: "heuristic",
-      reply: `${prefix}Sobre ${title}:${bidRef}${shipRef} Pagos protegidos con custodia hasta entrega confirmada (DELIVERED) y prueba en video SHA-256${
-        question ? `. Respecto a "${question}": confirmado en directo.` : "."
-      }`,
-      recommendation:
-        "Confirma medidas, condición real en cámara y costo de envío antes de cerrar el reloj.",
-    };
+const SELLER_PLANS = [
+  {
+    code: SUBSCRIPTION_PLANS.SELLER_BASIC.id,
+    name: SUBSCRIPTION_PLANS.SELLER_BASIC.label,
+    priceUsd: SUBSCRIPTION_PLANS.SELLER_BASIC.monthlyFeeUsd,
+    commissionRatePercent: SUBSCRIPTION_PLANS.SELLER_BASIC.commissionRatePercent,
+    commissionDiscountPercent:
+      SUBSCRIPTION_PLANS.SELLER_BASIC.commissionDiscountPercent,
+    maxActiveAuctions: 10,
+    allowsLive: false,
+    description:
+      "Hasta 10 subastas activas, comisión reducida y cobros con PayPal.",
+  },
+  {
+    code: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.id,
+    name: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.label,
+    priceUsd: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.monthlyFeeUsd,
+    commissionRatePercent: SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.commissionRatePercent,
+    commissionDiscountPercent:
+      SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.commissionDiscountPercent,
+    maxActiveAuctions: 50,
+    allowsLive: true,
+    description:
+      "Hasta 50 subastas activas, transmisión en SubastaLatam Live, menor comisión y soporte.",
+  },
+];
+
+function resolveListingImageUrl(rawUrl, categorySlug = "Ropa y Moda") {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return getCategoryImage(categorySlug);
+  if (clean.startsWith("/api/") && API_URL) {
+    return `${API_URL.replace(/\/+$/, "")}${clean}`;
   }
+  return clean;
+}
 
-  if (task === "SELLER_ANALYTICS") {
-    const totalListings = Number(payload.totalListings || 0);
-    const liveListings = Number(payload.liveListings || 0);
-    const activeBidsCount = Number(
-      payload.activeBidsCount || payload.bidsCount || 0
-    );
-    const offersCount = Number(payload.offersCount || 0);
-    const avgPriceUsd = Number(payload.avgPriceUsd || 0);
-    const topCategory = String(payload.topCategory || "Subasta Live").trim();
-    const goal = String(payload.goal || "").trim();
+function getUserDisplayName(user) {
+  if (!user) return "";
+  const raw = user.name || user.full_name || user.email || "";
+  return String(raw).trim();
+}
 
-    const recommendedTimerSeconds =
-      avgPriceUsd >= 150 ? 60 : avgPriceUsd >= 40 ? 45 : 30;
-    const bidRatio =
-      totalListings > 0
-        ? Math.round((activeBidsCount / totalListings) * 100)
-        : 0;
-
-    return {
-      source: "heuristic",
-      headline: `Diagnóstico de ventas en ${countryCode} (${currency}) · Categoría líder: ${topCategory}`,
-      summary: `Tienes ${totalListings} lote(s) (${liveListings} en vivo), ${activeBidsCount} puja(s) activa(s) (~${bidRatio}% de tracción) y ${offersCount} oferta(s) en negociación.${
-        goal ? ` Objetivo consultado: "${goal}".` : ""
-      }`,
-      recommendedTimerSeconds,
-      recommendedAntiSniping: true,
-      insights: [
-        `Usa reloj de ${recommendedTimerSeconds}s con anti-sniping (+10s) para maximizar la puja final en lotes de ${topCategory}.`,
-        liveListings === 0
-          ? "No tienes lotes marcados para Live: activar al menos 3 lotes encadenados incrementa la retención del chat."
-          : `Mantén lotes gancho de bajo precio al inicio del Live y deja los de mayor ticket después del minuto 5.`,
-        "Destaca la custodia del pago hasta entrega (DELIVERED) y la prueba de video SHA-256 para aumentar la confianza del comprador.",
-      ],
-      recommendedActions: [
-        "Fija un mensaje anclado en el chat Live con tarifa de envío combinado y tiempo de despacho.",
-        "Habilita 'Mejor oferta' con mínimo del 85% en lotes que lleven más de 48h sin pujas.",
-        "Responde las consultas rápidas del chat en menos de 15 segundos usando respuestas asistidas por IA.",
-      ],
-    };
-  }
-
-  if (task === "BUYER_ANALYTICS") {
-    const watchlistCount = Number(payload.watchlistCount || 0);
-    const activeBidsCount = Number(payload.activeBidsCount || 0);
-    const purchasesCount = Number(payload.purchasesCount || 0);
-    const avgBaseUsd = Number(payload.avgBaseUsd || 0);
-    const favoriteCategory = String(payload.favoriteCategory || "Todos").trim();
-    const goal = String(payload.goal || "").trim();
-
-    const suggestedBidCapUsd =
-      avgBaseUsd > 0 ? Number((avgBaseUsd * 1.15).toFixed(2)) : null;
-
-    return {
-      source: "heuristic",
-      headline: `Analítica de compra inteligente en ${countryCode} (${currency})`,
-      summary: `Sigues ${watchlistCount} favorito(s), participas en ${activeBidsCount} puja(s) y acumulas ${purchasesCount} compra(s) en categoría ${favoriteCategory}.${
-        goal ? ` Consulta: "${goal}".` : ""
-      }`,
-      recommendedMaxBidStrategy: suggestedBidCapUsd
-        ? `Define una puja máxima automática cercana a USD ${suggestedBidCapUsd} (convertida a ${currency}) y no superes tu presupuesto + envío.`
-        : `Define tu puja máxima incluyendo el envío combinado en ${currency} antes de los últimos 10 segundos del reloj.`,
-      insights: [
-        "Agrupar varios lotes del mismo vendedor en una sola sesión Live reduce el costo de envío por artículo adicional.",
-        "En publicaciones con 'Mejor oferta', iniciar entre 82% y 88% del precio base suele generar contraofertas rápidas.",
-        "Verifica siempre el certificado SHA-256 de la subasta ganada y el tracking en 'Mis Compras' antes de cerrar tu evaluación.",
-      ],
-      recommendedActions: [
-        "Usa el filtro por condición y precio máximo local para detectar lotes subvaluados antes del Live.",
-        "Pregunta en el chat del Live sobre estado real, accesorios incluidos y fecha exacta de despacho.",
-        "Guarda tus lotes objetivo en Favoritos para recibir seguimiento y comparar precios por categoría.",
-      ],
-    };
-  }
-
-  if (task === "ADMIN_RISK_DIGEST") {
-    const appsCount = Number(payload.applicationsCount || 0);
-    const listingsCount = Number(payload.listingsCount || 0);
-    const carriersCount = Number(payload.carriersCount || 0);
-    return {
-      source: "heuristic",
-      advisoryOnly: true,
-      riskLevel: appsCount > 0 ? "MODERADO" : "BAJO",
-      summary: `Resumen operativo (${countryCode}): ${appsCount} expediente(s) de registro, ${listingsCount} lote(s) y ${carriersCount} courier(s).`,
-      recommendation:
-        "Revisa primero los expedientes con diferencia de país y guías sin eventos de recolección.",
-    };
-  }
-
-  const subject = String(payload.subject || "").toLowerCase();
-  const body = String(payload.message || "").toLowerCase();
-  const combined = `${subject} ${body}`;
-
-  let category = "GENERAL";
-  let priority = "MEDIA";
-  if (
-    combined.includes("paypal") ||
-    combined.includes("cobro") ||
-    combined.includes("pago")
-  ) {
-    category = "PAGOS_PAYPAL";
-    priority = "ALTA";
-  } else if (
-    combined.includes("envío") ||
-    combined.includes("envio") ||
-    combined.includes("courier") ||
-    combined.includes("despacho")
-  ) {
-    category = "LOGISTICA_DESPACHO";
-    priority = "MEDIA";
-  } else if (
-    combined.includes("fraude") ||
-    combined.includes("bloqueado") ||
-    combined.includes("cuenta")
-  ) {
-    category = "VALIDACION_ACCESO";
-    priority = "ALTA";
-  }
-
+function normalizeUserObject(user, fallback = {}) {
+  if (!user && !fallback) return null;
+  const merged = { ...(fallback || {}), ...(user || {}) };
+  const displayName = merged.name || merged.full_name || merged.email || "Usuario";
   return {
-    source: "heuristic",
-    category,
-    priority,
-    draftReply: `Recibimos tu ticket sobre "${payload.subject || "consulta"}" en ${countryCode}. Nuestro equipo está revisando la referencia ${payload.referenceCode || "indicada"} y te responderá a la brevedad.`,
+    ...merged,
+    name: String(displayName).trim(),
   };
 }
 
-function getTaskSchemaHint(task) {
-  switch (task) {
-    case "SELLER_ANALYTICS":
-      return 'Devuelve JSON con: {"headline": string, "summary": string, "recommendedTimerSeconds": number, "recommendedAntiSniping": boolean, "insights": string[], "recommendedActions": string[]}.';
-    case "BUYER_ANALYTICS":
-      return 'Devuelve JSON con: {"headline": string, "summary": string, "recommendedMaxBidStrategy": string, "insights": string[], "recommendedActions": string[]}.';
-    case "LIVE_SELLER_REPLY":
-      return 'Devuelve JSON con: {"reply": string, "recommendation": string}. Respuesta breve, cordial y lista para pegar en el chat en vivo.';
-    case "LISTING_DRAFT":
-      return 'Devuelve JSON con: {"suggestedTitle": string, "suggestedCategory": string, "suggestedCondition": string, "suggestedSpec": string, "suggestedMinOffer": number|null, "shippingTip": string}.';
-    case "OFFER_COUNTER":
-      return 'Devuelve JSON con: {"suggestedCounterAmount": number, "summary": string, "negotiationTip": string}.';
-    case "SUPPORT_TRIAGE":
-      return 'Devuelve JSON con: {"category": string, "priority": "ALTA"|"MEDIA"|"BAJA", "draftReply": string}.';
-    case "FRAUD_REVIEW":
-    case "DISPATCH_TRACKING_AUDIT":
-    case "ADMIN_RISK_DIGEST":
-      return 'Devuelve JSON con: {"advisoryOnly": true, "riskLevel": "BAJO"|"MODERADO"|"ALTO", "summary": string, "flags": string[], "recommendation": string}.';
-    default:
-      return "Devuelve un objeto JSON válido y conciso en español.";
-  }
+function extractAccessFromUser(user) {
+  if (!user) return { ...INITIAL_ACCESS_STATE };
+  const isAdmin =
+    String(user.role_type || "").toUpperCase() === "ADMIN" ||
+    ADMIN_EMAILS.includes(String(user.email || "").toLowerCase());
+  return {
+    can_enter_platform: isAdmin || Boolean(user.can_enter_platform),
+    can_interact: isAdmin || Boolean(user.can_interact),
+    can_buy: isAdmin || Boolean(user.can_buy),
+    can_sell: isAdmin || Boolean(user.can_sell),
+    can_broadcast_live: isAdmin || Boolean(user.can_broadcast_live),
+    can_transport: isAdmin || Boolean(user.can_transport),
+    account_status: isAdmin
+      ? "APPROVED"
+      : user.account_status || "PENDING_ADMIN_REVIEW",
+    security_hold: isAdmin ? false : Boolean(user.security_hold),
+  };
 }
 
-async function callGeminiJson(task, payload) {
-  if (!GEMINI_API_KEY) return null;
+function resolveFeeCategoryId(category = "", mode = "", status = "") {
+  const cat = String(category || "").toLowerCase();
+  const m = String(mode || "").toLowerCase();
+  const s = String(status || "").toUpperCase();
+  const isRental =
+    m.includes("alquiler") || cat.includes("alquiler") || cat.includes("playa");
 
-  const prompt = [
-    "Eres el copiloto operativo de SubastaLatam (plataforma latinoamericana de subastas en vivo, mejor oferta, alquileres, logística y custodia de pagos).",
-    "Responde ÚNICAMENTE con un objeto JSON válido en español, sin markdown ni texto fuera del JSON.",
-    getTaskSchemaHint(task),
-    `Tarea: ${task}`,
-    `Contexto: ${JSON.stringify(payload)}`,
-  ].join("\n");
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 9000);
-
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      GEMINI_MODEL
-    )}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json" },
-      }),
-    });
-
-    if (!res.ok) return null;
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) return null;
-
-    const cleaned = String(rawText)
-      .trim()
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/i, "");
-
-    const parsed = JSON.parse(cleaned);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
-    return { source: "gemini", ...parsed };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
+  if (/veh[ií]culo|auto|moto/.test(cat)) {
+    return isRental ? "VEHICLE_RENTAL" : "VEHICLE_SALE";
   }
+  if (/casa|inmueble|propiedad|bienes ra[ií]ces|terreno/.test(cat)) {
+    return isRental ? "REAL_ESTATE_RENTAL" : "REAL_ESTATE_SALE";
+  }
+  if (s === "LIVE" || m.includes("live") || m.includes("subasta")) {
+    return "LIVE_AUCTION";
+  }
+  return "CATALOG_ITEM";
 }
 
-app.post(
-  "/api/ai/assist",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
+function resolveOperationType(item) {
+  if (!item) return "AUCTION_PURCHASE";
+  const catId = resolveFeeCategoryId(item.category, item.mode, item.status);
+  if (
+    Number(item.depositUsd || 0) > 0 ||
+    String(item.mode || "").toLowerCase().includes("alquiler") ||
+    catId === "REAL_ESTATE_SALE" ||
+    catId === "REAL_ESTATE_RENTAL"
+  ) {
+    return "DEPOSIT_RESERVATION";
+  }
+  return "AUCTION_PURCHASE";
+}
+
+function resolveSaleChannel(item) {
+  if (!item) return "FIXED_PRICE";
+  const mode = String(item.mode || "").toLowerCase();
+  const status = String(item.status || "").toUpperCase();
+  if (status === "LIVE" || item.isLiveAuction || mode.includes("live")) return "LIVE";
+  if (mode.includes("alquiler")) return "RENTAL";
+  if (mode.includes("subasta")) return "AUCTION";
+  if (mode.includes("oferta")) return "OFFER";
+  return "FIXED_PRICE";
+}
+
+function mapRoleTypeToLegalRole(roleType) {
+  const r = String(roleType || "BUYER").toUpperCase();
+  if (r === "SELLER_BASIC" || r === "SELLER_LIVE_PRO" || r === "SELLER") {
+    return "SELLER";
+  }
+  if (r === "LOGISTICS_PROVIDER") return "LOGISTICS_PROVIDER";
+  if (r === "ADMIN") return "ADMIN";
+  return "BUYER";
+}
+
+function mapDbListingToUi(row, fallbackCountry) {
+  const rowCountry =
+    COUNTRIES[String(row.country_code || "").toUpperCase()] ||
+    fallbackCountry ||
+    COUNTRIES.GT;
+  const currency = String(
+    row.currency_code || rowCountry.currency || "USD"
+  ).toUpperCase();
+  const divisor = currency === "USD" ? 1 : Number(rowCountry.rate || 1);
+
+  const rawPrice = Number(row.current_bid_amount ?? row.price ?? row.starting_bid ?? 0);
+  const rawShip = Number(row.shipping_amount ?? 0);
+  const rawDeposit = Number(row.deposit_amount ?? 0);
+  const rawMinOffer =
+    row.min_counter_offer_amount ?? row.min_offer_amount ?? null;
+
+  const modeLabel =
+    row.mode_label ||
+    (row.is_live_auction
+      ? "Subasta / Live"
+      : row.listing_format === "BEST_OFFER"
+      ? "Mejor oferta"
+      : row.listing_format === "BUY_IT_NOW_AND_OFFER"
+      ? "Compra directa y Mejor oferta"
+      : "Venta directa");
+
+  const statusNormalized = row.is_live_auction
+    ? "LIVE"
+    : String(row.status || "ACTIVE").toUpperCase() === "ACTIVE"
+    ? "DISPONIBLE"
+    : String(row.status || "DISPONIBLE").toUpperCase();
+
+  return {
+    id: `db-${row.id}`,
+    dbId: Number(row.id),
+    itemCode: row.item_code || `SL-${row.id}`,
+    sellerUserId: row.seller_user_id ? Number(row.seller_user_id) : null,
+    countryCode: rowCountry.code,
+    title: row.title || `Lote #${row.id}`,
+    category: row.category_slug || "Ropa y Moda",
+    mode: modeLabel,
+    listingFormat: row.listing_format || "BUY_IT_NOW",
+    allowsBestOffer: Boolean(row.allows_best_offer || row.allow_counter_offer),
+    minOfferUsd:
+      rawMinOffer !== null && Number.isFinite(Number(rawMinOffer))
+        ? Number(rawMinOffer) / divisor
+        : null,
+    condition: row.condition_label || "Disponible",
+    brand: row.brand || "Vendedor Verificado",
+    materialOrSpec:
+      row.spec_text ||
+      row.description ||
+      `Publicado en ${rowCountry.name} (${currency})`,
+    locationText: `Cobertura ${rowCountry.name}`,
+    basePriceUsd: Number.isFinite(rawPrice) ? rawPrice / divisor : 0,
+    shippingUsd: Number.isFinite(rawShip) ? rawShip / divisor : 0,
+    depositUsd: Number.isFinite(rawDeposit) ? rawDeposit / divisor : 0,
+    bidsCount: Number(row.bids_count || 0),
+    timeLeft: row.auction_ends_at
+      ? `Cierra ${new Date(row.auction_ends_at).toLocaleDateString("es-419")}`
+      : row.is_live_auction
+      ? "En vivo"
+      : "Disponible",
+    status: statusNormalized,
+    isLiveAuction: Boolean(row.is_live_auction),
+    auctionEndsAt: row.auction_ends_at || null,
+    auctionLocked: Boolean(row.auction_locked),
+    paypalAccount: row.paypal_account || rowCountry.paypalAccount,
+    image: resolveListingImageUrl(
+      row.image_url,
+      row.category_slug || "Ropa y Moda"
+    ),
+  };
+}
+
+export default function App() {
+  const [countryCode, setCountryCode] = useState("GT");
+  const [view, setView] = useState("marketplace");
+
+  // Atribución de Creadores (?ref=CODIGO) + UTM persistida por 30 días + Opt-in ARCO
+  const [attribution, setAttribution] = useState(() => readSavedAttribution());
+  const [regPrivacyOptIn, setRegPrivacyOptIn] = useState(true);
+  const [regMarketingOptIn, setRegMarketingOptIn] = useState(false);
+  const [showCookieSettings, setShowCookieSettings] = useState(false);
+
+  // En producción (cuando VITE_API_URL está configurado) arrancamos limpios sin datos demo mezclados
+  const [runtimeConfig, setRuntimeConfig] = useState({
+    productionCleanMode: Boolean(API_URL),
+    allowDemoFallback: !API_URL,
+    paypalEnv: "sandbox",
+  });
+  const [listingsLoading, setListingsLoading] = useState(Boolean(API_URL));
+  const [listingsError, setListingsError] = useState("");
+  const [showAllCountriesCatalog, setShowAllCountriesCatalog] = useState(false);
+
+  const [listings, setListings] = useState(() =>
+    API_URL ? [] : INITIAL_LISTINGS
+  );
+  const [carriers, setCarriers] = useState(() =>
+    API_URL ? [] : INITIAL_CARRIERS
+  );
+  const [selectedCarrierId, setSelectedCarrierId] = useState(() =>
+    API_URL ? "" : INITIAL_CARRIERS[0]?.id || ""
+  );
+  const [selectedItemId, setSelectedItemId] = useState(() =>
+    API_URL ? "" : INITIAL_LISTINGS[0]?.id || ""
+  );
+
+  // Filtros avanzados del catálogo
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("Todos");
+  const [selectedFormatFilter, setSelectedFormatFilter] = useState("ALL");
+  const [selectedConditionFilter, setSelectedConditionFilter] = useState("ALL");
+  const [maxPriceLocalFilter, setMaxPriceLocalFilter] = useState("");
+  const [watchlist, setWatchlist] = useState([]);
+
+  // Subasta en vivo, chat interactivo y cobro automático al ganador
+  const [activeBidByItem, setActiveBidByItem] = useState({});
+  const [captionsEnabled, setCaptionsEnabled] = useState(true);
+  const [liveChatMessages, setLiveChatMessages] = useState([]);
+  const [wonModalData, setWonModalData] = useState(null);
+  const [proofStatusText, setProofStatusText] = useState("");
+
+  // Mejor oferta, contraoferta y bitácora
+  const [offerAmountInput, setOfferAmountInput] = useState("");
+  const [offerQtyInput, setOfferQtyInput] = useState("1");
+  const [offerMsgInput, setOfferMsgInput] = useState("");
+  const [offerFeedback, setOfferFeedback] = useState("");
+  const [offersList, setOffersList] = useState([]);
+  const [activeOfferTimeline, setActiveOfferTimeline] = useState(null);
+  const [counterAmountInput, setCounterAmountInput] = useState("");
+  const [counterNoteInput, setCounterNoteInput] = useState("");
+
+  // Asistencia con IA (/api/ai/assist)
+  const [aiLoadingTask, setAiLoadingTask] = useState("");
+  const [aiDraftResult, setAiDraftResult] = useState(null);
+  const [aiOfferResult, setAiOfferResult] = useState(null);
+  const [aiFraudByApp, setAiFraudByApp] = useState({});
+
+  // Autenticación real (JWT), recuperación de contraseña y compuertas de acceso
+  const [currentUser, setCurrentUser] = useState(null);
+  const [isAdminSession, setIsAdminSession] = useState(false);
+  const [accessState, setAccessState] = useState(INITIAL_ACCESS_STATE);
+  const [paymentMethods, setPaymentMethods] = useState([]);
+  const hasPaymentMethod = isAdminSession || paymentMethods.length > 0;
+
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+
+  const [regName, setRegName] = useState("");
+  const [regEmail, setRegEmail] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regPasswordConfirm, setRegPasswordConfirm] = useState("");
+  const [regRoleType, setRegRoleType] = useState("BUYER");
+  const [regTaxId, setRegTaxId] = useState("");
+  const [regPhone, setRegPhone] = useState("");
+  const [regPaypal, setRegPaypal] = useState("");
+  const [regAddress, setRegAddress] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
+
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("");
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState("");
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+
+  const [paymentRefInput, setPaymentRefInput] = useState("");
+  const [paymentProviderInput, setPaymentProviderInput] = useState("PAYPAL");
+  const [isConnectingPayPal, setIsConnectingPayPal] = useState(false);
+  const [showCardVaultForm, setShowCardVaultForm] = useState(false);
+  const [cardGatewayInput, setCardGatewayInput] = useState("RECURRENTE_VAULT");
+  const [cardBrandInput, setCardBrandInput] = useState("VISA");
+  const [cardLast4Input, setCardLast4Input] = useState("");
+  const [cardExpMonthInput, setCardExpMonthInput] = useState("");
+  const [cardExpYearInput, setCardExpYearInput] = useState("");
+  const [cardVaultTokenInput, setCardVaultTokenInput] = useState("");
+  const [isSavingCardVault, setIsSavingCardVault] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
+  const [authError, setAuthError] = useState("");
+
+  // Admin: solicitudes de incorporación antifraude
+  const [applications, setApplications] = useState([]);
+  const [adminNotesByApp, setAdminNotesByApp] = useState({});
+  const [forceOverrideByApp, setForceOverrideByApp] = useState({});
+  const [adminFeedback, setAdminFeedback] = useState("");
+
+  // Suscripciones para clientes subastadores
+  const [subEmail, setSubEmail] = useState("");
+  const [subFullName, setSubFullName] = useState("");
+  const [selectedSubPlanCode, setSelectedSubPlanCode] = useState(
+    SUBSCRIPTION_PLANS.SELLER_BASIC.id
+  );
+  const [subStatusMessage, setSubStatusMessage] = useState("");
+  const [isSubscribing, setIsSubscribing] = useState(false);
+  const [subscriptionAccess, setSubscriptionAccess] = useState({
+    canCreateAuction: false,
+    status: "NONE",
+    planCode: null,
+    allowsLive: false,
+  });
+
+  // Alta de publicación con subida real de foto a Wasabi S3
+  const [newTitle, setNewTitle] = useState("");
+  const [newCategory, setNewCategory] = useState("Ropa y Moda");
+  const [newMode, setNewMode] = useState("Subasta / Live");
+  const [newCondition, setNewCondition] = useState("Nuevo con etiquetas");
+  const [newBrand, setNewBrand] = useState("");
+  const [newSpec, setNewSpec] = useState("");
+  const [newPriceLocal, setNewPriceLocal] = useState("");
+  const [newMinOfferLocal, setNewMinOfferLocal] = useState("");
+  const [newShippingLocal, setNewShippingLocal] = useState("0");
+  const [newPaypalAccount, setNewPaypalAccount] = useState("");
+  const [uploadedImageUrl, setUploadedImageUrl] = useState("");
+  const [uploadedImageKey, setUploadedImageKey] = useState("");
+  const [uploadedImageSha, setUploadedImageSha] = useState("");
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState("");
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [publishError, setPublishError] = useState("");
+  const [publishSuccess, setPublishSuccess] = useState("");
+
+  // Checkout PayPal REAL (Orders v2 create + return capture + escrow)
+  const [checkoutAmountUsd, setCheckoutAmountUsd] = useState(null);
+  const [checkoutShippingAddress, setCheckoutShippingAddress] = useState("");
+  const [acceptedPolicies, setAcceptedPolicies] = useState(false);
+  const [acceptedPublishLegal, setAcceptedPublishLegal] = useState(false);
+  const [acceptedSubLegal, setAcceptedSubLegal] = useState(false);
+  const [acceptedRegLegal, setAcceptedRegLegal] = useState(false);
+  const [acceptedOfferLegal, setAcceptedOfferLegal] = useState(false);
+  const [lastLegalConsent, setLastLegalConsent] = useState(null);
+  const [isProcessingPayPal, setIsProcessingPayPal] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
+  const [paymentSuccess, setPaymentSuccess] = useState(false);
+  const [paypalReceipt, setPaypalReceipt] = useState(null);
+  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState("PAYPAL");
+
+  // Soporte y bitácoras (limpios en producción)
+  const [tickets, setTickets] = useState([]);
+  const [logs, setLogs] = useState([]);
+  // Envío US -> Miami Hub (33166) -> País destino & Tracking Dual-Leg
+  const [usMiamiShipping, setUsMiamiShipping] = useState(null);
+  const [ordersDualLeg, setOrdersDualLeg] = useState([]);
+  const [orderRoleView, setOrderRoleView] = useState("BUYER");
+  const [trackingByOrderId, setTrackingByOrderId] = useState({});
+  const [feedbackTargetOrder, setFeedbackTargetOrder] = useState(null);
+
+  const country = COUNTRIES[countryCode] || COUNTRIES.GT;
+
+  const normalizedRole = String(
+    currentUser?.role_type || currentUser?.role || "BUYER"
+  ).toUpperCase();
+  const isBuyerOnly =
+    Boolean(currentUser) &&
+    !isAdminSession &&
+    !["SELLER_BASIC", "SELLER_LIVE_PRO", "SELLER", "LOGISTICS_PROVIDER"].includes(
+      normalizedRole
+    );
+  const isUserRegistered = Boolean(currentUser?.id || currentUser?.email);
+  const [showTermsModal, setShowTermsModal] = useState(false);
+  const activeActorEmail = currentUser?.email || subEmail || DEFAULT_ADMIN_EMAIL;
+
+  function buildAuthHeaders() {
+    const extra = { "Content-Type": "application/json" };
+    if (currentUser?.id) extra["x-user-id"] = String(currentUser.id);
+    if (currentUser?.email) extra["x-user-email"] = currentUser.email;
+    return buildJwtHeaders(extra);
+  }
+
+  function addLog({ type, countryCode: logCountry = country.code, actor, detail }) {
+    const entry = {
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toLocaleString("es-419"),
+      countryCode: logCountry,
+      type,
+      actor: actor || activeActorEmail,
+      detail,
+    };
+    setLogs((prev) => [entry, ...prev]);
+  }
+
+  // Telemetría First-Party legal (sin PII, respetando opt-out ARCO del usuario)
+  function trackBehaviorEvent(eventType, details = {}) {
+    if (!API_URL) return;
+    if (currentUser && currentUser.privacy_opt_in === false) return;
+    const cookieConsent = getCookieConsent();
+    if (cookieConsent && cookieConsent.analytics === false) return;
     try {
-      const { task, payload = {} } = req.body || {};
-      const allowedTasks = [
-        "LISTING_DRAFT",
-        "OFFER_COUNTER",
-        "FRAUD_REVIEW",
-        "DISPATCH_TRACKING_AUDIT",
-        "SUPPORT_TRIAGE",
-        "LIVE_SELLER_REPLY",
-        "ADMIN_RISK_DIGEST",
-        "SELLER_ANALYTICS",
-        "BUYER_ANALYTICS",
-      ];
+      fetch(`${API_URL}/api/affiliates/event`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eventType,
+          userId: currentUser?.id || null,
+          sessionKey: getOrCreateSessionKey(),
+          countryCode: details.countryCode || country.code,
+          categorySlug: details.categorySlug || "",
+          listingId: details.listingId ? String(details.listingId) : "",
+          referralCode: attribution?.referralCode || "",
+          metadata: details.metadata || {},
+        }),
+      }).catch(() => {});
+    } catch {
+      // No bloquear nunca la experiencia del usuario
+    }
+  }
 
-      if (!allowedTasks.includes(task)) {
-        return res.status(400).json({
-          error: `Tarea IA no soportada. Usa una de: ${allowedTasks.join(", ")}.`,
+  // Captura automática de ?ref=CODIGO y parámetros UTM (persistencia 30 días + track-click)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const refParam = normalizeReferralCodeClient(
+      params.get("ref") || params.get("referral") || ""
+    );
+    const utmSource = String(params.get("utm_source") || "").trim().slice(0, 80);
+    const utmMedium = String(params.get("utm_medium") || "").trim().slice(0, 80);
+    const utmCampaign = String(params.get("utm_campaign") || "").trim().slice(0, 120);
+
+    if (!refParam && !utmSource && !utmMedium && !utmCampaign) return;
+
+    const existing = readSavedAttribution();
+    const merged = saveAttribution({
+      referralCode: refParam || existing?.referralCode || "",
+      utmSource: utmSource || existing?.utmSource || "",
+      utmMedium: utmMedium || existing?.utmMedium || "",
+      utmCampaign: utmCampaign || existing?.utmCampaign || "",
+    });
+    setAttribution(merged);
+
+    if (API_URL) {
+      const dedupeKey = `sl_tracked_${merged.referralCode || "utm"}_${merged.utmSource}_${merged.utmCampaign}`;
+      let alreadyTracked = false;
+      try {
+        alreadyTracked = Boolean(sessionStorage.getItem(dedupeKey));
+      } catch {
+        alreadyTracked = false;
+      }
+
+      if (!alreadyTracked) {
+        try {
+          sessionStorage.setItem(dedupeKey, "1");
+        } catch {
+          // ignore
+        }
+        fetch(`${API_URL}/api/affiliates/track-click`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            referralCode: merged.referralCode,
+            utmSource: merged.utmSource,
+            utmMedium: merged.utmMedium,
+            utmCampaign: merged.utmCampaign,
+            countryCode: countryCode,
+            sessionKey: getOrCreateSessionKey(),
+          }),
+        }).catch(() => {});
+      }
+    }
+  }, []);
+
+  // Cargar configuración runtime de producción y catálogo real desde PostgreSQL
+  async function loadCatalogListings(
+    targetCountryCode = countryCode,
+    allCountries = showAllCountriesCatalog
+  ) {
+    if (!API_URL) {
+      setListings(INITIAL_LISTINGS);
+      setListingsLoading(false);
+      return;
+    }
+
+    setListingsLoading(true);
+    setListingsError("");
+    try {
+      const qs = allCountries
+        ? ""
+        : `?country=${encodeURIComponent(
+            String(targetCountryCode || "GT").toUpperCase()
+          )}`;
+      const res = await fetch(`${API_URL}/api/listings${qs}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo cargar el catálogo real.");
+      }
+      const rows = Array.isArray(data.listings) ? data.listings : [];
+      const mapped = rows.map((row) =>
+        mapDbListingToUi(row, COUNTRIES[targetCountryCode] || COUNTRIES.GT)
+      );
+
+      if (mapped.length === 0 && runtimeConfig.allowDemoFallback) {
+        setListings(INITIAL_LISTINGS);
+      } else {
+        setListings(mapped);
+        setSelectedItemId((prev) => {
+          if (prev && mapped.some((m) => m.id === prev)) return prev;
+          return mapped[0]?.id || "";
         });
       }
+    } catch (err) {
+      setListingsError(err.message);
+      if (runtimeConfig.allowDemoFallback) {
+        setListings(INITIAL_LISTINGS);
+      }
+    } finally {
+      setListingsLoading(false);
+    }
+  }
 
-      if (task === "FRAUD_REVIEW" || task === "ADMIN_RISK_DIGEST") {
-        if (!isAdminUser(req.currentUser)) {
-          return res.status(403).json({
-            error:
-              "El resumen antifraude/administrativo con IA está restringido al administrador.",
+  useEffect(() => {
+    if (!API_URL) return;
+    fetch(`${API_URL}/api/config/runtime`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg) => {
+        if (cfg && typeof cfg === "object") {
+          setRuntimeConfig({
+            productionCleanMode: Boolean(cfg.productionCleanMode),
+            allowDemoFallback: Boolean(cfg.allowDemoFallback),
+            paypalEnv: cfg.paypalEnv || "sandbox",
           });
         }
-      }
+      })
+      .catch(() => {});
+  }, []);
 
-      const geminiResult = await callGeminiJson(task, payload);
-      const result = geminiResult || buildHeuristicAiResult(task, payload);
+  useEffect(() => {
+    loadCatalogListings(countryCode, showAllCountriesCatalog);
+  }, [countryCode, showAllCountriesCatalog, runtimeConfig.allowDemoFallback]);
 
-      if (
-        task === "FRAUD_REVIEW" ||
-        task === "DISPATCH_TRACKING_AUDIT" ||
-        task === "ADMIN_RISK_DIGEST"
-      ) {
-        result.advisoryOnly = true;
-      }
+  function applyAuthenticatedSession(user, isAdminFlag = false) {
+    const normalized = normalizeUserObject(user);
+    const derivedAdmin =
+      Boolean(isAdminFlag) ||
+      String(normalized?.role_type || "").toUpperCase() === "ADMIN" ||
+      ADMIN_EMAILS.includes(String(normalized?.email || "").toLowerCase());
 
-      await writeLog({
-        eventType: `IA_${task}`,
-        actor: req.currentUser.email,
-        countryCode: String(
-          payload.countryCode || req.currentUser.country_code || "GT"
-        ).toUpperCase(),
-        detail: `Asistencia IA (${result.source}) ejecutada para ${task}.`,
-      });
+    setCurrentUser(normalized);
+    setIsAdminSession(derivedAdmin);
+    setAccessState(extractAccessFromUser(normalized));
 
-      res.json({ task, result });
-    } catch (err) {
-      res
-        .status(500)
-        .json({ error: `Error en asistencia IA: ${err.message}` });
+    if (normalized?.email) {
+      setSubEmail(normalized.email);
+      setSubFullName(getUserDisplayName(normalized));
+      localStorage.setItem("subastalatam_sub_email", normalized.email);
     }
   }
-);
 
-// Webhook de transportistas (usa x-carrier-api-key) y consulta por guía
-app.use(trackingRouter);
-
-app.get("/health", async (_req, res) => {
-  try {
-    await pool.query("SELECT 1");
-    res.json({
-      ok: true,
-      service: "subastalatam-api",
-      realtime: "socket.io",
-      securityHardening: true,
-      affiliatesEnabled: true,
-      feedbackEnabled: true,
-      usMiamiShippingEnabled: true,
-      supportTicketsEnabled: true,
-      authMode: ALLOW_LEGACY_HEADER_AUTH ? "jwt+legacy" : "jwt-strict",
-      aiConfigured: Boolean(GEMINI_API_KEY),
-      timestamp: new Date().toISOString(),
+  function handleLogout(noticeText = "Sesión cerrada correctamente.") {
+    clearAuthToken();
+    setCurrentUser(null);
+    setIsAdminSession(false);
+    setAccessState(INITIAL_ACCESS_STATE);
+    setPaymentMethods([]);
+    setOffersList([]);
+    setActiveOfferTimeline(null);
+    setApplications([]);
+    setTickets([]);
+    setOrdersDualLeg([]);
+    setTrackingByOrderId({});
+    setAuthError("");
+    setAuthMessage(noticeText);
+    addLog({
+      type: "LOGOUT",
+      actor: activeActorEmail,
+      detail: "Cierre de sesión seguro (JWT eliminado del navegador).",
     });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
   }
-});
 
-// Registro auditable de consentimientos legales (LegalTermsGate)
-app.post("/api/legal/consents", async (req, res) => {
-  try {
-    const {
-      clauseVersion,
-      countryCode = "GT",
-      role = "BUYER",
-      operationType = "AUCTION_PURCHASE",
-      planId = "CATALOG_FREE",
-      categoryId = "LIVE_AUCTION",
-      acceptedAtUtc = new Date().toISOString(),
-      snapshot = {},
-      email = "",
-    } = req.body || {};
+  async function restoreSessionFromToken() {
+    const token = getAuthToken();
+    if (!API_URL || !token) return null;
 
-    if (!clauseVersion || !operationType) {
-      return res.status(400).json({
-        error: "clauseVersion y operationType son obligatorios.",
+    try {
+      const res = await fetch(`${API_URL}/api/auth/me`, {
+        headers: buildJwtHeaders(),
       });
+      if (!res.ok) {
+        if (res.status === 401) {
+          clearAuthToken();
+        }
+        return null;
+      }
+      const data = await res.json();
+      if (data.authenticated && data.user) {
+        applyAuthenticatedSession(data.user, data.isAdmin);
+        if (Array.isArray(data.paymentMethods)) {
+          setPaymentMethods(data.paymentMethods);
+        }
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function handleRecordLegalConsent(consentPayload) {
+    const enriched = {
+      ...consentPayload,
+      email:
+        currentUser?.email ||
+        regEmail.trim().toLowerCase() ||
+        subEmail.trim().toLowerCase() ||
+        DEFAULT_ADMIN_EMAIL,
+    };
+    setLastLegalConsent(enriched);
+
+    addLog({
+      type: "CONSENTIMIENTO_LEGAL",
+      countryCode: enriched.countryCode || country.code,
+      actor: enriched.email,
+      detail: `Cláusulas ${enriched.clauseVersion} aceptadas (${enriched.role} · ${enriched.operationType} · plan ${enriched.planId} · categoría ${enriched.categoryId}).`,
+    });
+
+    if (!API_URL) return enriched;
+
+    try {
+      const res = await fetch(`${API_URL}/api/legal/consents`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify(enriched),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const withHash = {
+          ...enriched,
+          consentHash: data.consentHash || null,
+          consentId: data.consent?.id || null,
+        };
+        setLastLegalConsent(withHash);
+        return withHash;
+      }
+    } catch {
+      // Mantiene registro local en bitácora si el endpoint aún no responde
+    }
+    return enriched;
+  }
+
+  // Escucha expiración de JWT global desde authSession.js
+  useEffect(() => {
+    return onAuthExpired((ev) => {
+      setCurrentUser(null);
+      setIsAdminSession(false);
+      setAccessState(INITIAL_ACCESS_STATE);
+      setAuthMessage("");
+      setAuthError(ev?.detail?.message || "Tu sesión expiró. Inicia sesión nuevamente.");
+      setView("auth");
+    });
+  }, []);
+
+  // Cola offline de pruebas de video (drenado automático al volver internet)
+  useEffect(() => {
+    let active = true;
+    const headers = buildJwtHeaders(
+      currentUser?.id || currentUser?.email
+        ? {
+            ...(currentUser?.id ? { "x-user-id": String(currentUser.id) } : {}),
+            ...(currentUser?.email ? { "x-user-email": currentUser.email } : {}),
+          }
+        : {}
+    );
+
+    async function syncQueue() {
+      const pending = await listPendingProofs().catch(() => []);
+      if (!active) return;
+      if (pending.length > 0 && navigator.onLine) {
+        setProofStatusText(`Subiendo ${pending.length} prueba(s) pendiente(s)...`);
+        const res = await flushProofQueue({ headers });
+        if (!active) return;
+        setProofStatusText(
+          res.remaining > 0
+            ? `Cola offline: ${res.remaining} pendiente(s)`
+            : "Pruebas SHA-256 sincronizadas"
+        );
+      } else if (pending.length > 0) {
+        setProofStatusText(`Offline: ${pending.length} prueba(s) en cola`);
+      }
     }
 
-    const user = await resolveUser(req).catch(() => null);
-    const actorEmail = (user?.email || email || "anonymous@subastalatam")
-      .toString()
+    syncQueue();
+    window.addEventListener("online", syncQueue);
+    return () => {
+      active = false;
+      window.removeEventListener("online", syncQueue);
+    };
+  }, [currentUser?.id, currentUser?.email]);
+
+  async function requestAiAssist(task, payload) {
+    if (!API_URL) {
+      return {
+        source: "local-notice",
+        note: "Configura VITE_API_URL para consultar /api/ai/assist en el backend.",
+      };
+    }
+    setAiLoadingTask(task);
+    try {
+      const res = await fetch(`${API_URL}/api/ai/assist`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          task,
+          payload: {
+            countryCode: country.code,
+            currencyCode: country.currency,
+            ...payload,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { error: data.error || "No se pudo obtener asistencia de IA." };
+      }
+      return data.result || null;
+    } catch (err) {
+      return { error: `Error consultando IA: ${err.message}` };
+    } finally {
+      setAiLoadingTask("");
+    }
+  }
+
+  async function handleAiListingDraft() {
+    const res = await requestAiAssist("LISTING_DRAFT", {
+      title: newTitle,
+      category: newCategory,
+      condition: newCondition,
+      spec: newSpec,
+      price: Number(newPriceLocal) || 0,
+    });
+    if (!res) return;
+    setAiDraftResult(res);
+    if (res.suggestedTitle && !newTitle.trim()) setNewTitle(res.suggestedTitle);
+    if (res.suggestedSpec && !newSpec.trim()) setNewSpec(res.suggestedSpec);
+    if (
+      res.suggestedMinOffer &&
+      Number.isFinite(Number(res.suggestedMinOffer)) &&
+      !newMinOfferLocal
+    ) {
+      setNewMinOfferLocal(String(res.suggestedMinOffer));
+    }
+  }
+
+  async function handleAiOfferCounter() {
+    const offer = activeOfferTimeline?.offer;
+    if (!offer) return;
+    const res = await requestAiAssist("OFFER_COUNTER", {
+      currentAmount: offer.offer_amount,
+      basePrice: selectedItem?.basePriceUsd
+        ? Number((selectedItem.basePriceUsd * country.rate).toFixed(2))
+        : offer.offer_amount,
+    });
+    if (!res) return;
+    setAiOfferResult(res);
+    if (
+      res.suggestedCounterAmount &&
+      Number.isFinite(Number(res.suggestedCounterAmount)) &&
+      !counterAmountInput
+    ) {
+      setCounterAmountInput(String(res.suggestedCounterAmount));
+    }
+  }
+
+  async function handleAiFraudReview(app) {
+    const res = await requestAiAssist("FRAUD_REVIEW", { application: app });
+    if (!res) return;
+    setAiFraudByApp((prev) => ({ ...prev, [app.id]: res }));
+  }
+
+  async function refreshUserAccess() {
+    if (!API_URL || !getAuthToken()) return null;
+
+    try {
+      const res = await fetch(`${API_URL}/api/me/access`, {
+        headers: buildJwtHeaders(),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data.authenticated && data.user) {
+        applyAuthenticatedSession(data.user, data.isAdmin);
+        if (Array.isArray(data.paymentMethods)) {
+          setPaymentMethods(data.paymentMethods);
+        }
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  async function refreshSubscriptionAccess(targetEmail) {
+    const cleanEmail = (targetEmail || currentUser?.email || subEmail || "")
       .trim()
       .toLowerCase();
-    const cleanCountry = String(countryCode || "GT").trim().toUpperCase();
-    const ipAddress = getClientIp(req);
-    const userAgent = String(req.headers["user-agent"] || "").slice(0, 300);
+    if (!API_URL || !cleanEmail) return null;
 
-    const consentHash = sha256Hex(
-      JSON.stringify({
-        actorEmail,
-        clauseVersion,
-        countryCode: cleanCountry,
-        role,
-        operationType,
-        planId,
-        categoryId,
-        acceptedAtUtc,
-        snapshot,
+    try {
+      const res = await fetch(
+        `${API_URL}/api/me/can-auction?email=${encodeURIComponent(cleanEmail)}`,
+        { headers: buildJwtHeaders() }
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      setSubscriptionAccess({
+        canCreateAuction: Boolean(data.canCreateAuction),
+        status: data.status || "NONE",
+        planCode: data.planCode || null,
+        allowsLive: Boolean(data.allowsLive),
+      });
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  async function loadAdminApplications() {
+    if (!API_URL || !getAuthToken()) return;
+
+    try {
+      const res = await fetch(`${API_URL}/api/admin/onboarding`, {
+        headers: buildJwtHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setApplications(data.applications || []);
+    } catch {
+      // Ignorar si no hay sesión admin
+    }
+  }
+
+  async function loadMyOffers() {
+    if (!API_URL || !getAuthToken()) return;
+
+    try {
+      const res = await fetch(`${API_URL}/api/offers`, {
+        headers: buildJwtHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setOffersList(data.offers || []);
+    } catch {
+      // Sin sesión activa
+    }
+  }
+
+  // Captura automática de orden PayPal v2 cuando el usuario regresa de aprobar el pago en PayPal
+  async function captureReturnedPayPalOrder(paypalOrderId) {
+    if (!API_URL || !paypalOrderId) return;
+    setIsProcessingPayPal(true);
+    setCheckoutError("");
+    setPaymentSuccess(false);
+    setView("checkout");
+
+    try {
+      const res = await fetch(`${API_URL}/api/orders/paypal/capture`, {
+        method: "POST",
+        headers: buildJwtHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ paypalOrderId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data.error || "PayPal no confirmó la captura del pago. Intenta nuevamente."
+        );
+      }
+
+      sessionStorage.removeItem(PENDING_PAYPAL_ORDER_KEY);
+      setPaymentSuccess(true);
+      setPaypalReceipt({
+        paypalOrderId,
+        captureId: data.captureId || data.order?.paypal_capture_id || "CONFIRMADO",
+        trackingNumber: data.dispatchLabel?.tracking_number || null,
+        carrierName:
+          data.dispatchLabel?.carrier_name || data.order?.carrier_name || "Courier",
+        eta:
+          data.dispatchLabel?.committed_eta_text ||
+          data.order?.committed_eta_text ||
+          "24 a 72 horas",
+        totalAmount: data.order?.total_amount,
+        currencyCode: data.order?.currency_code || country.currency,
+        escrowStatus: data.order?.escrow_status || "ESCROW_HELD",
+      });
+
+      trackBehaviorEvent("PURCHASE_OK", {
+        listingId: data.order?.listing_id || selectedItem?.dbId || "",
+        categorySlug: selectedItem?.category || "",
+        metadata: {
+          paypalOrderId,
+          totalAmount: data.order?.total_amount || null,
+        },
+      });
+      trackMarketingEvent("Purchase", {
+        eventId: `pp_${paypalOrderId}`,
+        value: Number(data.order?.total_amount || 0),
+        currency: data.order?.currency_code || country.currency,
+        contentId: data.order?.listing_id || selectedItem?.dbId || "",
+        contentName: selectedItem?.title || "Compra SubastaLatam",
+        contentCategory: selectedItem?.category || "marketplace",
+      });
+
+      addLog({
+        type: "PAGO_PAYPAL_CAPTURADO",
+        actor: activeActorEmail,
+        detail: `Pago PayPal capturado (${data.captureId || paypalOrderId}). Guía: ${
+          data.dispatchLabel?.tracking_number || "en proceso"
+        }.`,
+      });
+
+      // Refrescar catálogo real para reflejar el producto vendido
+      loadCatalogListings(countryCode, showAllCountriesCatalog);
+    } catch (err) {
+      setCheckoutError(err.message);
+    } finally {
+      setIsProcessingPayPal(false);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const subParam = params.get("subscription");
+    const paypalReturn = params.get("paypal_order_return");
+    const paypalCancel = params.get("paypal_order_cancel");
+    const paypalToken =
+      params.get("token") || sessionStorage.getItem(PENDING_PAYPAL_ORDER_KEY) || "";
+    const savedEmail = localStorage.getItem("subastalatam_sub_email") || "";
+    if (savedEmail && !subEmail) {
+      setSubEmail(savedEmail);
+    }
+
+    restoreSessionFromToken().then((sessionData) => {
+      const resolvedEmail = sessionData?.user?.email || savedEmail;
+
+      // Retorno desde Pasarela Local Visa/Mastercard (Recurrente)
+      const cardOrderReturn = params.get("card_order_return");
+      const cardOrderCancel = params.get("card_order_cancel");
+      const cardOrderId = params.get("orderId");
+      const walletCardReturn = params.get("wallet_card_return");
+      if (walletCardReturn === "1") {
+        setView("wallet");
+        window.history.replaceState({}, "", window.location.pathname);
+      } else if (cardOrderCancel === "1") {
+        setCheckoutError("El pago con tarjeta local (Recurrente) fue cancelado.");
+        setView("checkout");
+        window.history.replaceState({}, "", window.location.pathname);
+        return;
+      } else if (cardOrderReturn === "1" && cardOrderId && sessionData?.authenticated) {
+        fetch(`${API_URL}/api/orders/card/recurrente/status/${encodeURIComponent(cardOrderId)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.order) {
+              setPaypalReceipt({
+                paypalOrderId: data.order.external_payment_ref || `ORD-${data.order.id}`,
+                captureId: data.order.payment_method_label || "VISA_MASTERCARD_LOCAL",
+                escrowStatus: data.order.escrow_status || "HELD_UNTIL_DELIVERED",
+                trackingNumber: data.order.tracking_number || "",
+                carrierName: data.order.dl_carrier_name || data.order.carrier_name || "",
+                eta: data.order.dl_eta || data.order.committed_eta_text || "24 a 72 horas",
+                totalAmount: data.order.total_amount,
+                currencyCode: data.order.currency_code,
+              });
+              trackMarketingEvent("Purchase", {
+                contentId: data.order.listing_id || data.order.id,
+                contentName: `Orden Tarjeta Local #${data.order.id}`,
+                contentCategory: "local_card_purchase",
+                value: Number(data.order.total_amount || 0),
+                currency: data.order.currency_code || "GTQ",
+              });
+              setView("checkout");
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            window.history.replaceState({}, "", window.location.pathname);
+          });
+        return;
+      }
+
+            // Retorno desde PayPal Orders v2 (compra real)
+      if (paypalReturn === "1" && paypalToken) {
+        if (sessionData?.authenticated) {
+          captureReturnedPayPalOrder(paypalToken);
+        } else {
+          setCheckoutError(
+            "Inicia sesión nuevamente para finalizar la captura de tu pago en PayPal."
+          );
+          setView("auth");
+        }
+        return;
+      }
+
+      if (paypalCancel === "1") {
+        sessionStorage.removeItem(PENDING_PAYPAL_ORDER_KEY);
+        setCheckoutError("El pago en PayPal fue cancelado antes de completarse.");
+        setView("checkout");
+        window.history.replaceState({}, "", window.location.pathname);
+        return;
+      }
+
+      // Retorno desde vinculación automática de PayPal (Vault Setup Token)
+      const vaultReturn = params.get("paypal_vault_return");
+      const vaultCancel = params.get("paypal_vault_cancel");
+      const approvalTokenId =
+        params.get("approval_token_id") ||
+        sessionStorage.getItem("subastalatam_paypal_setup_token") ||
+        "";
+
+      if (vaultCancel === "1") {
+        sessionStorage.removeItem("subastalatam_paypal_setup_token");
+        setAuthError("Cancelaste la autorización de PayPal.");
+        setView("auth");
+        window.history.replaceState({}, "", window.location.pathname);
+        return;
+      }
+
+      if (vaultReturn === "1" && approvalTokenId) {
+        if (sessionData?.authenticated) {
+          setIsConnectingPayPal(true);
+          setView("auth");
+          fetch(`${API_URL}/api/payment-methods/paypal/confirm`, {
+            method: "POST",
+            headers: buildJwtHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ setupTokenId: approvalTokenId }),
+          })
+            .then(async (r) => {
+              const d = await r.json().catch(() => ({}));
+              if (!r.ok) throw new Error(d.error || "No se pudo confirmar PayPal.");
+              sessionStorage.removeItem("subastalatam_paypal_setup_token");
+              if (d.paymentMethod) {
+                setPaymentMethods((prev) => [
+                  d.paymentMethod,
+                  ...prev.filter((m) => m.id !== d.paymentMethod.id),
+                ]);
+              }
+              setAuthMessage(
+                `¡PayPal vinculado automáticamente! Ya tienes el pago listo para pujar en Subastas Live.`
+              );
+            })
+            .catch((err) => setAuthError(err.message))
+            .finally(() => {
+              setIsConnectingPayPal(false);
+              window.history.replaceState({}, "", window.location.pathname);
+            });
+        } else {
+          setAuthError("Inicia sesión nuevamente para terminar de vincular tu PayPal.");
+          setView("auth");
+        }
+        return;
+      }
+
+      // Retorno desde suscripción de vendedor PayPal
+      if (subParam === "success") {
+        setSubStatusMessage(
+          "Regresaste de PayPal. Verificando estado de tu suscripción de subastador..."
+        );
+        setView("subscriptions");
+        if (resolvedEmail) {
+          refreshSubscriptionAccess(resolvedEmail).then((data) => {
+            if (data?.canCreateAuction) {
+              trackMarketingEvent("Subscribe", {
+                contentId: data.planCode || "SELLER_PLAN",
+                contentName: `Suscripción ${data.planCode || "Vendedor"}`,
+                contentCategory: "seller_subscription",
+                currency: "USD",
+                value:
+                  data.planCode === SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.id
+                    ? SUBSCRIPTION_PLANS.SELLER_LIVE_PRO.monthlyFeeUsd
+                    : SUBSCRIPTION_PLANS.SELLER_BASIC.monthlyFeeUsd,
+              });
+              setSubStatusMessage(
+                `Suscripción activa (${data.planCode}). Recuerda que el administrador debe validar tu expediente para operar.`
+              );
+            } else {
+              setSubStatusMessage(
+                "Pago aprobado en PayPal. Si aún figura pendiente, espera unos segundos mientras el webhook activa tu plan."
+              );
+            }
+          });
+        }
+      } else if (subParam === "cancel") {
+        setSubStatusMessage("La suscripción en PayPal fue cancelada.");
+        setView("subscriptions");
+      } else if (resolvedEmail) {
+        refreshSubscriptionAccess(resolvedEmail);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (currentUser?.email) {
+      refreshSubscriptionAccess(currentUser.email);
+      loadMyOffers();
+    }
+  }, [currentUser?.email]);
+
+  // Cargar tickets persistentes de soporte desde /api/support/tickets
+  useEffect(() => {
+    if (!API_URL || !getAuthToken() || !currentUser?.id) return;
+    fetch(`${API_URL}/api/support/tickets`, {
+      headers: buildJwtHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.tickets)) {
+          setTickets(data.tickets);
+        }
+      })
+      .catch(() => {});
+  }, [currentUser?.id]);
+
+  // Cargar etiquetas / órdenes con soporte dual-leg desde /api/dispatch-labels
+  useEffect(() => {
+    if (!API_URL || !getAuthToken() || !currentUser?.id) return;
+    fetch(`${API_URL}/api/dispatch-labels`, {
+      headers: buildJwtHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.labels)) {
+          setOrdersDualLeg(data.labels);
+        }
+      })
+      .catch(() => {});
+  }, [currentUser?.id]);
+
+  async function handleRefreshOrderTracking(order) {
+    const trackNum =
+      order?.forwarder_tracking_number ||
+      order?.us_tracking_number ||
+      order?.tracking_number;
+    if (!API_URL || !trackNum) return;
+    const res = await fetch(
+      `${API_URL}/api/tracking/${encodeURIComponent(trackNum)}`
+    );
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (data) {
+      setTrackingByOrderId((prev) => ({ ...prev, [order.id]: data }));
+    }
+  }
+
+  async function handleAssignOrderTracking(
+    order,
+    { usTrackingNumber, forwarderTrackingNumber }
+  ) {
+    if (!API_URL || !order?.id) return;
+    const primaryTrack = forwarderTrackingNumber || usTrackingNumber;
+    if (!primaryTrack) return;
+    const res = await fetch(
+      `${API_URL}/api/dispatch-labels/${order.id}/tracking`,
+      {
+        method: "PATCH",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          trackingNumber: primaryTrack,
+          carrierName: order.carrier_name || "Dual-Leg US/Miami",
+          usTrackingNumber,
+          forwarderTrackingNumber,
+        }),
+      }
+    );
+    if (res.ok) {
+      addLog({
+        type: "TRACKING_ASIGNADO",
+        actor: activeActorEmail,
+        detail: `Guías guardadas para orden #${order.id} (US: ${usTrackingNumber || "N/A"} / Fwd: ${forwarderTrackingNumber || "N/A"}).`,
+      });
+      await handleRefreshOrderTracking({
+        ...order,
+        us_tracking_number: usTrackingNumber || order.us_tracking_number,
+        forwarder_tracking_number:
+          forwarderTrackingNumber || order.forwarder_tracking_number,
+      });
+    }
+  }
+
+  useEffect(() => {
+    if (view === "admin" && isAdminSession) {
+      loadAdminApplications();
+    } else if (view === "offers" && currentUser?.id) {
+      loadMyOffers();
+    } else if (view === "live") {
+      trackBehaviorEvent("JOIN_LIVE", {
+        categorySlug: selectedItem?.category || "live",
+        listingId: selectedItem?.dbId || selectedItem?.id || "",
+      });
+    }
+  }, [view, isAdminSession, currentUser?.id]);
+
+  async function handleStartSellerSubscription(planCode) {
+    setSubStatusMessage("");
+    const emailToUse = (subEmail || currentUser?.email || "").trim().toLowerCase();
+    const nameToUse = (subFullName || getUserDisplayName(currentUser) || "").trim();
+
+    if (selectedSubPlanCode !== planCode) {
+      setSelectedSubPlanCode(planCode);
+      setAcceptedSubLegal(false);
+      setSubStatusMessage(
+        "Plan seleccionado en las cláusulas legales. Revisa y acepta los términos del plan antes de continuar a PayPal."
+      );
+      return;
+    }
+
+    if (!acceptedSubLegal) {
+      setSubStatusMessage(
+        "Debes aceptar las cláusulas legales, comisiones e impuestos del plan antes de suscribirte con PayPal."
+      );
+      return;
+    }
+
+    if (!emailToUse || !emailToUse.includes("@") || !nameToUse) {
+      setSubStatusMessage(
+        "Ingresa tu nombre completo y correo electrónico antes de suscribirte con PayPal."
+      );
+      return;
+    }
+
+    if (!API_URL) {
+      setSubStatusMessage(
+        "Falta configurar VITE_API_URL en Render apuntando a tu backend para crear suscripciones reales en PayPal."
+      );
+      return;
+    }
+
+    setIsSubscribing(true);
+    try {
+      localStorage.setItem("subastalatam_sub_email", emailToUse);
+      const res = await fetch(`${API_URL}/api/subscriptions/create`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          email: emailToUse,
+          fullName: nameToUse,
+          countryCode: country.code,
+          planCode,
+          legalConsent: lastLegalConsent,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.approveUrl) {
+        setSubStatusMessage(
+          data.error || "No se pudo generar el enlace de suscripción en PayPal."
+        );
+        return;
+      }
+
+      trackMarketingEvent("InitiateCheckout", {
+        eventId: `sub_${data.subscriptionId || Date.now()}`,
+        value: selectedSubPlan.priceUsd,
+        currency: "USD",
+        contentId: planCode,
+        contentName: selectedSubPlan.name,
+        contentCategory: "seller_subscription",
+      });
+
+      addLog({
+        type: "SUSCRIPCION_PAYPAL_INICIADA",
+        actor: emailToUse,
+        detail: `Plan ${planCode} iniciado (${data.subscriptionId}) en ${country.name}.`,
+      });
+
+      window.location.href = data.approveUrl;
+    } catch (err) {
+      setSubStatusMessage(`Error al conectar con el servidor: ${err.message}`);
+    } finally {
+      setIsSubscribing(false);
+    }
+  }
+
+  const selectedItem = useMemo(() => {
+    if (!Array.isArray(listings) || listings.length === 0) return null;
+    return listings.find((item) => item.id === selectedItemId) || listings[0];
+  }, [listings, selectedItemId]);
+
+  const countryCarriers = useMemo(
+    () => carriers.filter((c) => c.countryCode === country.code),
+    [carriers, country.code]
+  );
+
+  const activeCarrier = useMemo(
+    () =>
+      countryCarriers.find((c) => c.id === selectedCarrierId) ||
+      countryCarriers[0] || {
+        id: "default-car",
+        companyName: `Courier Estándar ${country.name}`,
+        baseRateUsd: 10,
+        eta: "24 a 72 horas",
+      },
+    [countryCarriers, selectedCarrierId, country.name]
+  );
+
+  const filteredListings = useMemo(() => {
+    const maxUsd =
+      maxPriceLocalFilter && Number(maxPriceLocalFilter) > 0
+        ? Number(maxPriceLocalFilter) / country.rate
+        : null;
+
+    return listings.filter((item) => {
+      const matchCat =
+        selectedCategory === "Todos" || item.category === selectedCategory;
+      const matchFormat =
+        selectedFormatFilter === "ALL" ||
+        (item.listingFormat || item.mode) === selectedFormatFilter ||
+        item.mode === selectedFormatFilter;
+      const matchCondition =
+        selectedConditionFilter === "ALL" ||
+        (item.condition || "")
+          .toLowerCase()
+          .includes(selectedConditionFilter.toLowerCase());
+      const matchPrice = maxUsd === null || item.basePriceUsd <= maxUsd;
+      const q = searchQuery.trim().toLowerCase();
+      const matchSearch =
+        !q ||
+        item.title.toLowerCase().includes(q) ||
+        (item.brand || "").toLowerCase().includes(q) ||
+        (item.category || "").toLowerCase().includes(q);
+      return matchCat && matchFormat && matchCondition && matchPrice && matchSearch;
+    });
+  }, [
+    listings,
+    selectedCategory,
+    selectedFormatFilter,
+    selectedConditionFilter,
+    maxPriceLocalFilter,
+    country.rate,
+    searchQuery,
+  ]);
+
+  const currentBidUsd = selectedItem
+    ? activeBidByItem[selectedItem.id] || selectedItem.basePriceUsd || 0
+    : 0;
+
+  function toggleWatchlist(id) {
+    const exists = watchlist.includes(id);
+    setWatchlist((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+    if (!exists) {
+      const target = listings.find((x) => x.id === id);
+      if (target) {
+        trackMarketingEvent("AddToWishlist", {
+          contentId: target.dbId || target.id,
+          contentName: target.title,
+          contentCategory: target.category,
+          value: Number((target.basePriceUsd * country.rate).toFixed(2)),
+          currency: country.currency,
+        });
+      }
+    }
+  }
+
+  function handleLiveBidUsd(item, nextUsd, localLabel = null) {
+    if (!item) return;
+    setActiveBidByItem((prev) => ({ ...prev, [item.id]: nextUsd }));
+    trackBehaviorEvent("BID_PLACED", {
+      categorySlug: item.category || "",
+      listingId: item.dbId || item.id,
+      metadata: { bidUsd: Number(nextUsd.toFixed(2)) },
+    });
+    trackMarketingEvent("LiveBid", {
+      contentId: item.dbId || item.id,
+      contentName: item.title,
+      contentCategory: item.category,
+      value: Number((nextUsd * country.rate).toFixed(2)),
+      currency: country.currency,
+    });
+    addLog({
+      type: "PUJA_LIVE",
+      actor: currentUser?.email || `comprador_${country.code.toLowerCase()}`,
+      detail: `Puja en Live de ${
+        localLabel
+          ? `${country.symbol} ${localLabel} ${country.currency}`
+          : formatCountryMoney(nextUsd, country)
+      } en "${item.title}".`,
+    });
+  }
+
+  async function handleSettleLiveWinnerFromStage(itemOrPayload, bidUsdArg, proofMetaArg = null) {
+    const isPayloadObj =
+      itemOrPayload &&
+      typeof itemOrPayload === "object" &&
+      "item" in itemOrPayload &&
+      "winningBidUsd" in itemOrPayload;
+    const item = isPayloadObj ? itemOrPayload.item : itemOrPayload;
+    const bidUsd = isPayloadObj
+      ? Number(itemOrPayload.winningBidUsd || 0)
+      : Number(bidUsdArg || 0);
+    const proofMeta = isPayloadObj
+      ? {
+          sha256: itemOrPayload.proofHash || "",
+          proofHash: itemOrPayload.proofHash || "",
+        }
+      : proofMetaArg;
+
+    if (!item) return false;
+    const winnerIdNum = Number(currentUser?.id) || 0;
+    const winnerLabel =
+      (isPayloadObj && itemOrPayload.winnerLabel) ||
+      getUserDisplayName(currentUser) ||
+      (winnerIdNum ? `Usuario #${winnerIdNum}` : "Ganador");
+    const settledAt = new Date().toLocaleString("es-419", {
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+
+    if (item?.id) {
+      setSelectedItemId(item.id);
+      setActiveBidByItem((prev) => ({ ...prev, [item.id]: bidUsd }));
+    }
+
+    if (!API_URL) {
+      setWonModalData({
+        winnerLabel,
+        captureId: "",
+        chargeStatus: "PROCESSING",
+        proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
+        settledAt,
+      });
+      return true;
+    }
+
+    try {
+      const res = await fetch(`${API_URL}/api/live/settle-winner`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          listingId: item.dbId || item.id,
+          winnerUserId: winnerIdNum || 1,
+          winningAmount: Number((bidUsd * country.rate).toFixed(2)),
+          currencyCode: country.currency,
+        }),
+      });
+      const data = await res.json();
+
+      if (res.status === 402) {
+        setWonModalData({
+          winnerLabel,
+          captureId: "",
+          chargeStatus: "FAILED",
+          proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
+          settledAt,
+        });
+        addLog({
+          type: "COBRO_LIVE_FALLIDO",
+          actor: currentUser?.email || winnerLabel,
+          detail: `Cobro automático rechazado en "${item.title}": sin método guardado activo. Se ofrece pago con PayPal.`,
+        });
+        return false;
+      }
+
+      if (!res.ok) return false;
+
+      const captureId = data.charge?.provider_capture_id || "OK";
+      setWonModalData({
+        winnerLabel,
+        captureId,
+        chargeStatus: data.charge?.status || "PAID",
+        proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
+        settledAt,
+      });
+      trackMarketingEvent("Purchase", {
+        eventId: `live_${captureId}`,
+        value: Number((bidUsd * country.rate).toFixed(2)),
+        currency: country.currency,
+        contentId: item.dbId || item.id,
+        contentName: item.title,
+        contentCategory: item.category || "live_auction",
+      });
+      addLog({
+        type: "COBRO_LIVE_APROBADO",
+        actor: currentUser?.email || winnerLabel,
+        detail: `Lote "${item.title}" adjudicado y cobrado (${captureId}) por ${formatCountryMoney(
+          bidUsd,
+          country
+        )}.`,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function handleSendLiveChatText(payload) {
+    const isObj = payload && typeof payload === "object";
+    const text = String(isObj ? payload.text : payload || "").trim();
+    if (!text) return;
+
+    const nowTime = new Date().toLocaleTimeString("es-419", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const entry = {
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user:
+        (isObj && payload.user) ||
+        getUserDisplayName(currentUser) ||
+        `usuario_${country.code.toLowerCase()}`,
+      role: (isObj && payload.role) || (accessState.can_sell ? "HOST" : "BUYER"),
+      isQuestion: Boolean(isObj ? payload.isQuestion : text.includes("?")),
+      text,
+      time: (isObj && payload.time) || nowTime,
+    };
+
+    setLiveChatMessages((prev) => [...prev.slice(-79), entry]);
+  }
+
+  async function handleLoginSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@") || !loginPassword) {
+      setAuthError("Ingresa tu correo electrónico y contraseña.");
+      return;
+    }
+
+    if (!API_URL) {
+      setAuthError(
+        "Configura VITE_API_URL apuntando a tu backend en Render para iniciar sesión real con JWT."
+      );
+      return;
+    }
+
+    setIsLoggingIn(true);
+    try {
+      const res = await fetch(`${API_URL}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password: loginPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.token) {
+        setAuthError(data.error || "No se pudo iniciar sesión.");
+        return;
+      }
+
+      setAuthToken(data.token);
+      applyAuthenticatedSession(data.user, data.isAdmin);
+      setLoginPassword("");
+      setShowForgotPassword(false);
+      setAuthMessage(
+        `Sesión verificada con JWT para ${getUserDisplayName(data.user)} (${data.user.email}).`
+      );
+      addLog({
+        type: "LOGIN_JWT",
+        actor: data.user.email,
+        detail: `Inicio de sesión seguro en ${country.name}.`,
+      });
+      await loadMyOffers();
+      if (data.isAdmin) {
+        await loadAdminApplications();
+      }
+    } catch (err) {
+      setAuthError(`Error conectando con el servidor: ${err.message}`);
+    } finally {
+      setIsLoggingIn(false);
+    }
+  }
+
+  async function handleRegisterSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+
+    if (!regName.trim() || !regEmail.trim() || !regTaxId.trim()) {
+      setAuthError(
+        "Completa nombre/negocio, correo electrónico y documento/NIT/DPI/RUC para validar tu país."
+      );
+      return;
+    }
+    if (regPassword.length < 8) {
+      setAuthError("La contraseña debe tener al menos 8 caracteres.");
+      return;
+    }
+    if (regPassword !== regPasswordConfirm) {
+      setAuthError("Las contraseñas no coinciden.");
+      return;
+    }
+    if (!acceptedRegLegal) {
+      setAuthError(
+        "Debes aceptar las cláusulas legales y condiciones antifraude de tu país antes de enviar tu registro."
+      );
+      return;
+    }
+
+    const cleanEmail = regEmail.trim().toLowerCase();
+
+    if (!API_URL) {
+      const registered = normalizeUserObject({
+        name: regName.trim(),
+        email: cleanEmail,
+        role: regRoleType,
+        countryCode: country.code,
+        paypalAccount: regPaypal.trim() || country.paypalAccount,
+        address: regAddress.trim() || country.shippingAddress,
+        account_status: "PENDING_ADMIN_REVIEW",
+      });
+      applyAuthenticatedSession(registered, false);
+      setAuthMessage(
+        `Vista previa local: solicitud registrada para ${registered.name}. Configura VITE_API_URL para persistencia real con JWT.`
+      );
+      setRegPassword("");
+      setRegPasswordConfirm("");
+      return;
+    }
+
+    setIsRegistering(true);
+    try {
+      const res = await fetch(`${API_URL}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password: regPassword,
+          fullNameOrBusiness: regName.trim(),
+          roleType: regRoleType,
+          countryCode: country.code,
+          taxOrNationalId: regTaxId.trim(),
+          phoneNumber: regPhone.trim(),
+          addressLine: regAddress.trim() || country.shippingAddress,
+          legalConsent: lastLegalConsent,
+          referralCode: attribution?.referralCode || "",
+          utmSource: attribution?.utmSource || "",
+          utmMedium: attribution?.utmMedium || "",
+          utmCampaign: attribution?.utmCampaign || "",
+          privacyOptIn: regPrivacyOptIn,
+          marketingOptIn: regMarketingOptIn,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || "No se pudo registrar la cuenta en el servidor.");
+        return;
+      }
+
+      if (data.token) {
+        setAuthToken(data.token);
+      }
+      if (data.user) {
+        applyAuthenticatedSession(
+          {
+            ...data.user,
+            paypalAccount: regPaypal.trim() || country.paypalAccount,
+            address: regAddress.trim() || country.shippingAddress,
+          },
+          data.isAdmin
+        );
+      }
+
+      setAuthMessage(
+        `${data.message} Riesgo antifraude inicial: ${
+          data.application?.fraud_risk_score ?? 0
+        }.${
+          attribution?.referralCode
+            ? ` Referido por código: ${attribution.referralCode}.`
+            : ""
+        }`
+      );
+      trackMarketingEvent("CompleteRegistration", {
+        contentName: regRoleType,
+        contentCategory: country.code,
+        currency: country.currency,
+      });
+      addLog({
+        type: "REGISTRO_USUARIO",
+        actor: cleanEmail,
+        detail: `Cuenta segura creada (${regRoleType}) en ${country.name}${
+          attribution?.referralCode ? ` · ref=${attribution.referralCode}` : ""
+        }.`,
+      });
+
+      setRegPassword("");
+      setRegPasswordConfirm("");
+      setRegTaxId("");
+      setRegPhone("");
+      setAcceptedRegLegal(false);
+      await refreshSubscriptionAccess(cleanEmail);
+    } catch (err) {
+      setAuthError(`Error conectando con el backend: ${err.message}`);
+    } finally {
+      setIsRegistering(false);
+    }
+  }
+
+  async function handleChangePasswordSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+
+    if (!API_URL || !getAuthToken()) {
+      setAuthError(
+        "Debes iniciar sesión con tu cuenta en el backend para cambiar tu contraseña."
+      );
+      return;
+    }
+    if (newPasswordInput.length < 8) {
+      setAuthError("La nueva contraseña debe tener al menos 8 caracteres.");
+      return;
+    }
+    if (newPasswordInput !== confirmNewPasswordInput) {
+      setAuthError("La confirmación de la nueva contraseña no coincide.");
+      return;
+    }
+
+    setIsChangingPassword(true);
+    try {
+      const res = await fetch(`${API_URL}/api/auth/change-password`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          currentPassword: currentPasswordInput,
+          newPassword: newPasswordInput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || "No se pudo actualizar la contraseña.");
+        return;
+      }
+      setCurrentPasswordInput("");
+      setNewPasswordInput("");
+      setConfirmNewPasswordInput("");
+      setAuthMessage(data.message || "Contraseña actualizada correctamente.");
+    } catch (err) {
+      setAuthError(`Error actualizando contraseña: ${err.message}`);
+    } finally {
+      setIsChangingPassword(false);
+    }
+  }
+
+  async function handleConnectPayPalAutomatic() {
+    setAuthError("");
+    setAuthMessage("");
+    if (!API_URL) {
+      setAuthError("Configura VITE_API_URL para conectar con PayPal.");
+      return;
+    }
+    if (!currentUser?.id) {
+      setAuthError("Inicia sesión primero para vincular tu cuenta de PayPal.");
+      return;
+    }
+    setIsConnectingPayPal(true);
+    try {
+      const res = await fetch(`${API_URL}/api/payment-methods/paypal/setup`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.approveUrl) {
+        if (res.status === 403 || res.status === 502 || data?.code === "PAYPAL_VAULT_NOT_ENABLED") {
+          setShowCardVaultForm(true);
+        }
+        throw new Error(
+          data.error || "No se pudo iniciar la autorización con PayPal."
+        );
+      }
+      if (data.setupTokenId) {
+        sessionStorage.setItem(
+          "subastalatam_paypal_setup_token",
+          data.setupTokenId
+        );
+      }
+      window.location.href = data.approveUrl;
+    } catch (err) {
+      setAuthError(err.message);
+      setIsConnectingPayPal(false);
+    }
+  }
+
+  async function handleSaveTokenizedCard(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+
+    if (!API_URL) {
+      setAuthError("Configura VITE_API_URL para vincular tu tarjeta tokenizada.");
+      return;
+    }
+    if (!currentUser?.id) {
+      setAuthError("Inicia sesión primero para vincular tu tarjeta.");
+      return;
+    }
+
+    const cleanLast4 = String(cardLast4Input || "").replace(/\D/g, "").slice(-4);
+    if (cleanLast4.length !== 4) {
+      setAuthError("Ingresa los últimos 4 dígitos de la tarjeta.");
+      return;
+    }
+    if (String(cardVaultTokenInput || "").trim().length < 6) {
+      setAuthError(
+        "Ingresa el token de bóveda / pasarela (nunca el número completo de tarjeta ni CVV)."
+      );
+      return;
+    }
+
+    setIsSavingCardVault(true);
+    try {
+      const res = await fetch(`${API_URL}/api/payment-methods/card/tokenize`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          provider: "CARD",
+          gateway: cardGatewayInput,
+          cardBrand: cardBrandInput,
+          last4: cleanLast4,
+          expMonth: cardExpMonthInput.trim(),
+          expYear: cardExpYearInput.trim(),
+          tokenReference: cardVaultTokenInput.trim(),
+          billingCountryCode: country.code,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo guardar la tarjeta tokenizada.");
+      }
+
+      if (data.paymentMethod) {
+        setPaymentMethods((prev) => [
+          data.paymentMethod,
+          ...prev.filter((m) => m.id !== data.paymentMethod.id),
+        ]);
+      }
+      setCardLast4Input("");
+      setCardExpMonthInput("");
+      setCardExpYearInput("");
+      setCardVaultTokenInput("");
+      setShowCardVaultForm(false);
+      setAuthMessage(
+        `Tarjeta tokenizada vinculada (${data.paymentMethod?.label || "CARD"}). ¡Pago listo para Live!`
+      );
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setIsSavingCardVault(false);
+    }
+  }
+
+  async function handleSavePaymentMethod(e) {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+    if (!API_URL) {
+      setAuthError("Configura VITE_API_URL para guardar métodos de pago en el backend.");
+      return;
+    }
+    try {
+      const res = await fetch(`${API_URL}/api/payment-methods`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          provider: paymentProviderInput,
+          providerReference: paymentRefInput.trim(),
+          billingCountryCode: country.code,
+          label: `${paymentProviderInput} autorizado (${country.code})`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || "No se pudo guardar el método de pago.");
+        return;
+      }
+      setPaymentRefInput("");
+      if (data.paymentMethod) {
+        setPaymentMethods((prev) => [data.paymentMethod, ...prev.filter((m) => m.id !== data.paymentMethod.id)]);
+      }
+      setAuthMessage(
+        `Método ${data.paymentMethod?.provider} guardado para cobros automáticos en subastas/Live.`
+      );
+    } catch (err) {
+      setAuthError(`Error guardando método de pago: ${err.message}`);
+    }
+  }
+
+  async function handleAdminDecision(appId, decision) {
+    setAdminFeedback("");
+    if (!API_URL) return;
+    try {
+      const res = await fetch(`${API_URL}/api/admin/onboarding/${appId}/decision`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          decision,
+          adminNotes: adminNotesByApp[appId] || "",
+          forceCountryOverride: Boolean(forceOverrideByApp[appId]),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminFeedback(data.error || "No se pudo procesar la decisión.");
+        return;
+      }
+      setAdminFeedback(data.message);
+      await loadAdminApplications();
+      await refreshUserAccess();
+    } catch (err) {
+      setAdminFeedback(`Error en decisión admin: ${err.message}`);
+    }
+  }
+
+  async function handleSendBestOffer(e) {
+    e.preventDefault();
+    setOfferFeedback("");
+    if (!selectedItem) return;
+
+    const amountNum = parseFloat(offerAmountInput);
+    const qtyNum = parseInt(offerQtyInput || "1", 10);
+
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setOfferFeedback(`Ingresa una oferta válida en ${country.currency}.`);
+      return;
+    }
+
+    if (!acceptedOfferLegal) {
+      setOfferFeedback(
+        "Debes aceptar las cláusulas legales, comisiones e impuestos antes de enviar tu oferta."
+      );
+      return;
+    }
+
+    if (!API_URL) {
+      setOfferFeedback(
+        "Configura VITE_API_URL para guardar la oferta en Supabase y notificar al vendedor."
+      );
+      return;
+    }
+
+    try {
+      const res = await fetch(
+        `${API_URL}/api/listings/${selectedItem.dbId || selectedItem.id}/offers`,
+        {
+          method: "POST",
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({
+            offerAmount: amountNum,
+            quantity: qtyNum > 0 ? qtyNum : 1,
+            buyerMessage: offerMsgInput.trim(),
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setOfferFeedback(data.error || "No se pudo enviar la oferta.");
+        return;
+      }
+      setOfferFeedback(
+        `${data.message} ${
+          data.sellerEmail ? `Notificación destinada a: ${data.sellerEmail}.` : ""
+        }`
+      );
+      setOfferAmountInput("");
+      setOfferMsgInput("");
+      setAcceptedOfferLegal(false);
+      await loadMyOffers();
+      if (data.offer?.id) {
+        await handleOpenOfferTimeline(data.offer.id);
+      }
+    } catch (err) {
+      setOfferFeedback(`Error enviando oferta: ${err.message}`);
+    }
+  }
+
+  async function handleOpenOfferTimeline(offerId) {
+    if (!API_URL || !offerId) return;
+    try {
+      const res = await fetch(`${API_URL}/api/offers/${offerId}/timeline`, {
+        headers: buildAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setActiveOfferTimeline(data);
+      setAiOfferResult(null);
+    } catch {
+      // Ignorar error de red
+    }
+  }
+
+  async function handleSendCounterOffer(e) {
+    e.preventDefault();
+    if (!activeOfferTimeline?.offer?.id || !API_URL) return;
+    const val = parseFloat(counterAmountInput);
+    if (!Number.isFinite(val) || val <= 0) return;
+
+    try {
+      const res = await fetch(
+        `${API_URL}/api/offers/${activeOfferTimeline.offer.id}/counter`,
+        {
+          method: "POST",
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({
+            counterAmount: val,
+            note: counterNoteInput.trim(),
+          }),
+        }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        setCounterAmountInput("");
+        setCounterNoteInput("");
+        await handleOpenOfferTimeline(activeOfferTimeline.offer.id);
+        await loadMyOffers();
+      } else {
+        setOfferFeedback(data.error || "No se pudo contraofertar.");
+      }
+    } catch (err) {
+      setOfferFeedback(err.message);
+    }
+  }
+
+  async function handleRespondOffer(action) {
+    if (!activeOfferTimeline?.offer?.id || !API_URL) return;
+    try {
+      const res = await fetch(
+        `${API_URL}/api/offers/${activeOfferTimeline.offer.id}/respond`,
+        {
+          method: "POST",
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({ action, note: counterNoteInput.trim() }),
+        }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        await handleOpenOfferTimeline(activeOfferTimeline.offer.id);
+        await loadMyOffers();
+      } else {
+        setOfferFeedback(data.error || "No se pudo responder la oferta.");
+      }
+    } catch (err) {
+      setOfferFeedback(err.message);
+    }
+  }
+
+  // Subida real de foto del producto a Wasabi S3 (/api/listings/upload-image)
+  async function handleUploadListingImage(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImageUploadError("");
+
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setImageUploadError("Formato inválido. Usa una imagen JPG, PNG o WEBP.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setImageUploadError("La imagen supera el límite de 10 MB.");
+      return;
+    }
+
+    if (!API_URL) {
+      const localUrl = URL.createObjectURL(file);
+      setUploadedImageUrl(localUrl);
+      setUploadedImageKey("");
+      setUploadedImageSha("local-preview");
+      return;
+    }
+
+    if (!currentUser?.id) {
+      setImageUploadError("Inicia sesión con tu cuenta de vendedor para subir fotos.");
+      return;
+    }
+
+    setIsUploadingImage(true);
+    try {
+      const form = new FormData();
+      form.append("image", file);
+
+      // Sin Content-Type manual para que el navegador genere el boundary multipart
+      const res = await fetch(`${API_URL}/api/listings/upload-image`, {
+        method: "POST",
+        headers: buildJwtHeaders(),
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "No se pudo subir la imagen al servidor.");
+      }
+
+      setUploadedImageUrl(data.imageUrl || "");
+      setUploadedImageKey(data.imageKey || "");
+      setUploadedImageSha(data.sha256 || "");
+    } catch (err) {
+      setImageUploadError(err.message);
+    } finally {
+      setIsUploadingImage(false);
+    }
+  }
+
+  async function handlePublishListing(e) {
+    e.preventDefault();
+    setPublishError("");
+    setPublishSuccess("");
+
+    const parsedPrice = parseFloat(newPriceLocal);
+    const parsedMinOffer = newMinOfferLocal ? parseFloat(newMinOfferLocal) : null;
+    const parsedShipping = parseFloat(newShippingLocal || "0");
+    const paypalToUse = (newPaypalAccount || currentUser?.paypalAccount || "").trim();
+    const emailToCheck = (currentUser?.email || subEmail || paypalToUse || "")
+      .trim()
+      .toLowerCase();
+
+    if (!newTitle.trim() || !newBrand.trim()) {
+      setPublishError("Ingresa el título y la marca o responsable de la publicación.");
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      setPublishError(
+        `Ingresa un precio o tarifa válida mayor a 0 en ${country.currency}.`
+      );
+      return;
+    }
+    if (!Number.isFinite(parsedShipping) || parsedShipping < 0) {
+      setPublishError(
+        `El costo de envío no puede ser negativo en ${country.currency}.`
+      );
+      return;
+    }
+    if (!paypalToUse || !paypalToUse.includes("@")) {
+      setPublishError(
+        "Ingresa un correo/cuenta de PayPal válido para recibir o gestionar pagos."
+      );
+      return;
+    }
+    if (!acceptedPublishLegal) {
+      setPublishError(
+        "Debes aceptar las cláusulas legales de vendedor, comisiones, impuestos y retención hasta entrega antes de publicar."
+      );
+      return;
+    }
+
+    const needsAuctionSubscription =
+      newMode.includes("Subasta") || newMode.includes("Live");
+
+    if (needsAuctionSubscription && API_URL && !isAdminSession) {
+      const subData = await refreshSubscriptionAccess(emailToCheck);
+      if (!subData?.canCreateAuction) {
+        setPublishError(
+          "Para publicar en modalidad Subasta o Live necesitas una suscripción activa de subastador pagada con PayPal y validación del administrador."
+        );
+        return;
+      }
+    }
+
+    // En producción guardamos la publicación directamente en PostgreSQL
+    if (API_URL) {
+      if (!currentUser?.id) {
+        setPublishError(
+          "Inicia sesión con tu cuenta de vendedor aprobada para publicar."
+        );
+        return;
+      }
+
+      setIsPublishing(true);
+      try {
+        const res = await fetch(`${API_URL}/api/listings`, {
+          method: "POST",
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({
+            title: newTitle.trim(),
+            categorySlug: newCategory,
+            description:
+              newSpec.trim() ||
+              `Publicado para ${country.name} (${country.currency})`,
+            price: parsedPrice,
+            startingBid: parsedPrice,
+            shippingAmount: parsedShipping,
+            depositAmount:
+              newCategory === "Alquiler de Vehículos" ||
+              newCategory === "Casas de Playa"
+                ? Number((120 * country.rate).toFixed(2))
+                : 0,
+            brand: newBrand.trim(),
+            specText:
+              newSpec.trim() ||
+              `Publicado para ${country.name} (${country.currency})`,
+            modeLabel: newMode,
+            imageUrl: uploadedImageUrl || getCategoryImage(newCategory),
+            imageStorageKey: uploadedImageKey || "",
+            isLiveAuction: newMode.includes("Live"),
+            countryCode: country.code,
+            currencyCode: country.currency,
+            paypalAccount: paypalToUse,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          setPublishError(
+            data.error || "No se pudo guardar la publicación en el servidor."
+          );
+          return;
+        }
+
+        const savedUi = mapDbListingToUi(data.listing, country);
+        setListings((prev) => [savedUi, ...prev]);
+        setSelectedItemId(savedUi.id);
+        setPublishSuccess(
+          `Publicación "${savedUi.title}" guardada en PostgreSQL para ${country.name} (${country.currency}).`
+        );
+
+        addLog({
+          type: "ALTA_PUBLICACION",
+          actor: currentUser.email,
+          detail: `Alta real #${savedUi.dbId} "${savedUi.title}" (${savedUi.mode}) en "${savedUi.category}" (${country.currency}).`,
+        });
+
+        setNewTitle("");
+        setNewBrand("");
+        setNewSpec("");
+        setNewPriceLocal("");
+        setNewMinOfferLocal("");
+        setNewShippingLocal("0");
+        setNewPaypalAccount("");
+        setUploadedImageUrl("");
+        setUploadedImageKey("");
+        setUploadedImageSha("");
+        setImageUploadError("");
+        setAcceptedPublishLegal(false);
+        setAiDraftResult(null);
+        return;
+      } catch (err) {
+        setPublishError(`Error de red guardando publicación: ${err.message}`);
+        return;
+      } finally {
+        setIsPublishing(false);
+      }
+    }
+
+    // Respaldo solo cuando no existe VITE_API_URL (vista previa sin backend)
+    const createdItem = {
+      id: `pub-${Date.now()}`,
+      title: newTitle.trim(),
+      category: newCategory,
+      mode: newMode,
+      listingFormat:
+        newMode === "Mejor oferta"
+          ? "BEST_OFFER"
+          : newMode === "Compra directa y Mejor oferta"
+          ? "BUY_IT_NOW_AND_OFFER"
+          : newMode === "Venta directa"
+          ? "BUY_IT_NOW"
+          : "AUCTION",
+      allowsBestOffer: newMode.includes("oferta") || newMode.includes("Oferta"),
+      minOfferUsd: parsedMinOffer ? parsedMinOffer / country.rate : null,
+      condition: newCondition,
+      brand: newBrand.trim(),
+      materialOrSpec:
+        newSpec.trim() || `Publicado para ${country.name} (${country.currency})`,
+      locationText: `Cobertura ${country.name}`,
+      basePriceUsd: parsedPrice / country.rate,
+      shippingUsd: parsedShipping / country.rate,
+      depositUsd:
+        newCategory === "Alquiler de Vehículos" || newCategory === "Casas de Playa"
+          ? 120
+          : 0,
+      bidsCount: 0,
+      timeLeft: newMode.includes("Subasta") ? "04:00" : "Disponible",
+      status: newMode.includes("Live") ? "LIVE" : "DISPONIBLE",
+      paypalAccount: paypalToUse,
+      image: uploadedImageUrl || getCategoryImage(newCategory),
+    };
+
+    setListings((prev) => [createdItem, ...prev]);
+    setSelectedItemId(createdItem.id);
+    setPublishSuccess(
+      `Publicación "${createdItem.title}" agregada localmente para ${country.name} (${country.currency}).`
+    );
+
+    setNewTitle("");
+    setNewBrand("");
+    setNewSpec("");
+    setNewPriceLocal("");
+    setNewMinOfferLocal("");
+    setNewShippingLocal("0");
+    setNewPaypalAccount("");
+    setUploadedImageUrl("");
+    setUploadedImageKey("");
+    setUploadedImageSha("");
+    setAcceptedPublishLegal(false);
+    setAiDraftResult(null);
+  }
+
+  function openCheckoutForItem(item, customUsdTotal = null) {
+    if (!item) return;
+    setSelectedItemId(item.id);
+    const fallbackTotal =
+      (activeBidByItem[item.id] || item.basePriceUsd) +
+      (item.shippingUsd || activeCarrier.baseRateUsd || 0);
+    setCheckoutAmountUsd(customUsdTotal !== null ? customUsdTotal : fallbackTotal);
+    setCheckoutShippingAddress(
+      currentUser?.address || currentUser?.address_line || country.shippingAddress || ""
+    );
+    setAcceptedPolicies(false);
+    setCheckoutError("");
+    setPaymentSuccess(false);
+    setPaypalReceipt(null);
+    trackBehaviorEvent("CHECKOUT_START", {
+      categorySlug: item.category || "",
+      listingId: item.dbId || item.id,
+    });
+    const totalUsdForPixel =
+      customUsdTotal !== null ? customUsdTotal : fallbackTotal;
+    trackMarketingEvent("InitiateCheckout", {
+      contentId: item.dbId || item.id,
+      contentName: item.title,
+      contentCategory: item.category,
+      value: Number((totalUsdForPixel * country.rate).toFixed(2)),
+      currency: country.currency,
+    });
+    setView("checkout");
+  }
+
+  // Cobro REAL con PayPal Orders v2 (/api/orders/paypal/create -> redirect approveUrl -> /capture)
+  async function handleConfirmPayPalPayment(e) {
+    e.preventDefault();
+    setCheckoutError("");
+
+    if (!selectedItem) {
+      setCheckoutError("No hay ningún artículo seleccionado para pagar.");
+      return;
+    }
+    if (!acceptedPolicies) {
+      setCheckoutError(
+        "Debes aceptar las cláusulas legales, comisiones, impuestos y políticas de SubastaLatam antes de pagar con PayPal."
+      );
+      return;
+    }
+
+    const cleanAddress = (
+      checkoutShippingAddress ||
+      currentUser?.address ||
+      country.shippingAddress ||
+      ""
+    ).trim();
+    if (cleanAddress.length < 6) {
+      setCheckoutError("Ingresa una dirección de entrega válida antes de pagar.");
+      return;
+    }
+
+    if (!API_URL) {
+      setCheckoutError(
+        "Configura VITE_API_URL en Render apuntando a tu backend para procesar pagos reales con PayPal."
+      );
+      return;
+    }
+
+    if (!currentUser?.id) {
+      setCheckoutError("Inicia sesión con tu cuenta aprobada para pagar con PayPal.");
+      setView("auth");
+      return;
+    }
+
+    if (!selectedItem.dbId) {
+      setCheckoutError(
+        "Este artículo no está sincronizado en PostgreSQL. Actualiza el catálogo e intenta nuevamente."
+      );
+      return;
+    }
+
+    setIsProcessingPayPal(true);
+    try {
+      const itemAmountLocal = Number((effectiveSubtotalUsd * country.rate).toFixed(2));
+      const shippingAmountLocal = Number((shippingUsd * country.rate).toFixed(2));
+
+      const res = await fetch(`${API_URL}/api/orders/paypal/create`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          listingId: selectedItem.dbId,
+          saleChannel: resolveSaleChannel(selectedItem),
+          shippingAddress: cleanAddress,
+          carrierName: activeCarrier.companyName,
+          committedEtaText: activeCarrier.eta || "24 a 72 horas",
+          commissionRatePercent:
+            checkoutLegalPreview.financialBreakdownUsd.platformCommissionPercent,
+          legalConsentHash: lastLegalConsent?.consentHash || "",
+          overrideItemAmount: itemAmountLocal,
+          overrideShippingAmount: shippingAmountLocal,
+          usdExchangeRate: country.rate,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.approveUrl || !data.paypalOrderId) {
+        throw new Error(
+          data.error || "No se pudo crear la orden de cobro real en PayPal."
+        );
+      }
+
+      sessionStorage.setItem(PENDING_PAYPAL_ORDER_KEY, data.paypalOrderId);
+
+      addLog({
+        type: "ORDEN_PAYPAL_REDIRIGIDA",
+        actor: currentUser.email,
+        detail: `Orden PayPal ${data.paypalOrderId} creada por ${data.chargedCurrency} ${data.chargedAmount} para "${selectedItem.title}".`,
+      });
+
+      window.location.href = data.approveUrl;
+    } catch (err) {
+      setCheckoutError(err.message);
+      setIsProcessingPayPal(false);
+    }
+  }
+
+  function handleToggleListingStatus(id) {
+    setListings((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextStatus = item.status === "PAUSADO" ? "DISPONIBLE" : "PAUSADO";
+        addLog({
+          type: "ADMIN_LOTE",
+          actor: currentUser?.email || DEFAULT_ADMIN_EMAIL,
+          detail: `Cambio de estado de "${item.title}" a ${nextStatus}.`,
+        });
+        return { ...item, status: nextStatus };
       })
     );
-
-    let savedRow = null;
-    let persistedInTable = false;
-
-    try {
-      const { rows } = await pool.query(
-        `INSERT INTO public.legal_consents (
-           user_id, actor_email, clause_version, country_code,
-           role, operation_type, plan_id, category_id,
-           financial_snapshot, consent_hash_sha256,
-           ip_address, user_agent, accepted_at_utc
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13::timestamptz)
-         RETURNING *`,
-        [
-          user?.id || null,
-          actorEmail,
-          String(clauseVersion),
-          cleanCountry,
-          String(role).toUpperCase(),
-          String(operationType).toUpperCase(),
-          String(planId).toUpperCase(),
-          String(categoryId).toUpperCase(),
-          JSON.stringify(snapshot || {}),
-          consentHash,
-          ipAddress,
-          userAgent,
-          acceptedAtUtc,
-        ]
-      );
-      savedRow = rows[0] || null;
-      persistedInTable = true;
-    } catch (dbErr) {
-      if (dbErr.code !== "42P01") {
-        throw dbErr;
-      }
-    }
-
-    await writeLog({
-      eventType: "CONSENTIMIENTO_LEGAL",
-      actor: actorEmail,
-      countryCode: cleanCountry,
-      detail: `Versión ${clauseVersion} · ${role} · ${operationType} · Plan ${planId} · Categoría ${categoryId} · Hash ${consentHash.slice(0, 16)} · IP ${ipAddress || "N/D"}`,
-    });
-
-    res.status(201).json({
-      ok: true,
-      consentHash,
-      persistedInTable,
-      consent: savedRow,
-    });
-  } catch (err) {
-    res.status(500).json({
-      error: `Error registrando consentimiento legal: ${err.message}`,
-    });
   }
-});
 
-app.get("/api/legal/consents", loadUserContext, async (req, res) => {
-  try {
-    const isAdmin = isAdminUser(req.currentUser);
-
-    try {
-      const { rows } = isAdmin
-        ? await pool.query(
-            `SELECT * FROM public.legal_consents ORDER BY accepted_at_utc DESC LIMIT 100`
-          )
-        : await pool.query(
-            `SELECT * FROM public.legal_consents
-             WHERE user_id = $1 OR LOWER(actor_email) = LOWER($2)
-             ORDER BY accepted_at_utc DESC LIMIT 100`,
-            [req.currentUser.id, req.currentUser.email]
-          );
-      return res.json({ consents: rows, source: "legal_consents" });
-    } catch (dbErr) {
-      if (dbErr.code !== "42P01") throw dbErr;
-      const { rows } = isAdmin
-        ? await pool.query(
-            `SELECT * FROM audit_logs
-             WHERE event_type = 'CONSENTIMIENTO_LEGAL'
-             ORDER BY id DESC LIMIT 100`
-          )
-        : await pool.query(
-            `SELECT * FROM audit_logs
-             WHERE event_type = 'CONSENTIMIENTO_LEGAL' AND LOWER(actor) = LOWER($1)
-             ORDER BY id DESC LIMIT 100`,
-            [req.currentUser.email]
-          );
-      return res.json({ consents: rows, source: "audit_logs" });
-    }
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Estado de acceso y permisos del usuario autenticado (protegido por JWT)
-app.get("/api/me/access", async (req, res) => {
-  try {
-    const user = await resolveUser(req);
-    if (!user) {
-      return res.json({
-        authenticated: false,
-        can_enter_platform: false,
-        can_interact: false,
-        can_buy: false,
-        can_sell: false,
-        can_broadcast_live: false,
-        can_transport: false,
-        account_status: "PENDING_REGISTRATION",
-      });
-    }
-
-    const { rows: apps } = await pool.query(
-      `SELECT * FROM public.onboarding_applications
-       WHERE user_id = $1
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      [user.id]
+  function handleToggleCarrierStatus(id) {
+    setCarriers((prev) =>
+      prev.map((car) => {
+        if (car.id !== id) return car;
+        const nextStatus = car.status === "Aprobado" ? "Observado" : "Aprobado";
+        addLog({
+          type: "ADMIN_COURIER",
+          actor: currentUser?.email || DEFAULT_ADMIN_EMAIL,
+          detail: `Transportista "${car.companyName}" marcado como ${nextStatus}.`,
+        });
+        return { ...car, status: nextStatus };
+      })
     );
-
-    const { rows: methods } = await pool.query(
-      `SELECT id, provider, billing_country_code, label, is_default, status
-       FROM public.buyer_payment_methods
-       WHERE user_id = $1 AND status = 'ACTIVE'
-       ORDER BY is_default DESC, id DESC`,
-      [user.id]
-    );
-
-    res.json({
-      authenticated: true,
-      isAdmin: isAdminUser(user),
-      user: sanitizeUser(user),
-      latestApplication: apps[0] || null,
-      paymentMethods: methods,
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
   }
-});
 
-// Solicitud de registro/actualización de expediente antifraude
-app.post("/api/onboarding/apply", async (req, res) => {
-  try {
-    const {
-      email,
-      password,
-      fullNameOrBusiness,
-      roleType = "BUYER",
-      countryCode = "GT",
-      taxOrNationalId,
-      phoneNumber,
-      addressLine,
-      evidenceUrl,
-      legalConsent = null,
-      referralCode = "",
-      utmSource = "",
-      utmMedium = "",
-      utmCampaign = "",
-      privacyOptIn = true,
-      marketingOptIn = false,
-    } = req.body || {};
-
-    if (!email || !fullNameOrBusiness || !countryCode || !taxOrNationalId) {
-      return res.status(400).json({
-        error:
-          "Completa correo, nombre/negocio, país e identificación/NIT/DPI/RUC para validar.",
-      });
-    }
-
-    const cleanEmail = String(email).trim().toLowerCase();
-    const authUser = await resolveUser(req);
-    const { rows: existingUsers } = await pool.query(
-      "SELECT * FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
-      [cleanEmail]
-    );
-
-    if (
-      existingUsers.length > 0 &&
-      (!authUser ||
-        (authUser.id !== existingUsers[0].id && !isAdminUser(authUser)))
-    ) {
-      return res.status(409).json({
-        error:
-          "Este correo ya está registrado. Inicia sesión con tu contraseña para actualizar tu expediente o solicitar rol.",
-      });
-    }
-
-    if (
-      existingUsers.length === 0 &&
-      (!password || String(password).length < 8)
-    ) {
-      return res.status(400).json({
-        error:
-          "Crea una contraseña de al menos 8 caracteres para registrar tu cuenta segura.",
-      });
-    }
-
-    const declaredCountry = String(countryCode).trim().toUpperCase();
-    const detectedCountry = detectCountryFromRequest(req);
-    const ipAddress = getClientIp(req);
-
-    const fraudFlags = [];
-    let fraudRiskScore = 0;
-
-    if (detectedCountry && detectedCountry !== declaredCountry) {
-      fraudFlags.push(
-        `COUNTRY_MISMATCH: declarado=${declaredCountry}, detectado=${detectedCountry}`
-      );
-      fraudRiskScore += 60;
-    }
-    if (!phoneNumber || String(phoneNumber).trim().length < 7) {
-      fraudFlags.push("WEAK_OR_MISSING_PHONE");
-      fraudRiskScore += 15;
-    }
-    if (!addressLine || String(addressLine).trim().length < 6) {
-      fraudFlags.push("WEAK_OR_MISSING_ADDRESS");
-      fraudRiskScore += 15;
-    }
-
-    const allowedRoles = [
-      "BUYER",
-      "SELLER_BASIC",
-      "SELLER_LIVE_PRO",
-      "LOGISTICS_PROVIDER",
-    ];
-    const safeRole = allowedRoles.includes(String(roleType).toUpperCase())
-      ? String(roleType).toUpperCase()
-      : "BUYER";
-
-    const subscriptionRequired = [
-      "SELLER_BASIC",
-      "SELLER_LIVE_PRO",
-      "LOGISTICS_PROVIDER",
-    ].includes(safeRole);
-    const hasMismatch = Boolean(
-      detectedCountry && detectedCountry !== declaredCountry
-    );
-    const newPasswordHash =
-      existingUsers.length === 0 && password
-        ? await hashPassword(password)
-        : null;
-
-    const { rows: userRows } = await pool.query(
-      `INSERT INTO public.users (
-         email, full_name, country_code, role, role_type,
-         account_status, declared_country_code, detected_country_code,
-         country_verified, security_hold,
-         can_enter_platform, can_interact, can_buy, can_sell, can_broadcast_live, can_transport,
-         password_hash, password_updated_at, updated_at
-       )
-       VALUES (
-         $1::text, $2::text, $3::text, $4::text, $4::text,
-         'PENDING_ADMIN_REVIEW', $3::text, $5::text,
-         false, $6::boolean,
-         false, false, false, false, false, false,
-         $7::text, CASE WHEN $7::text IS NOT NULL THEN now() ELSE NULL END, now()
-       )
-       ON CONFLICT (email) DO UPDATE SET
-         full_name = EXCLUDED.full_name,
-         country_code = EXCLUDED.country_code,
-         role = CASE WHEN public.users.role_type = 'ADMIN' THEN 'ADMIN' ELSE EXCLUDED.role END,
-         role_type = CASE WHEN public.users.role_type = 'ADMIN' THEN 'ADMIN' ELSE EXCLUDED.role_type END,
-         account_status = CASE WHEN public.users.role_type = 'ADMIN' THEN public.users.account_status ELSE 'PENDING_ADMIN_REVIEW' END,
-         declared_country_code = EXCLUDED.declared_country_code,
-         detected_country_code = COALESCE(EXCLUDED.detected_country_code, public.users.detected_country_code),
-         country_verified = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
-         security_hold = CASE WHEN public.users.role_type = 'ADMIN' THEN false ELSE EXCLUDED.security_hold END,
-         can_enter_platform = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
-         can_interact = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
-         can_buy = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
-         can_sell = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
-         can_broadcast_live = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
-         can_transport = CASE WHEN public.users.role_type = 'ADMIN' THEN true ELSE false END,
-         updated_at = now()
-       RETURNING *`,
-      [
-        cleanEmail,
-        String(fullNameOrBusiness).trim(),
-        declaredCountry,
-        safeRole,
-        detectedCountry ?? null,
-        Boolean(hasMismatch),
-        newPasswordHash ?? null,
-      ]
-    );
-
-    const user = userRows[0];
-
-    await attachReferralOnRegistration(pool, {
-      userId: user.id,
-      referralCode,
-      utmSource,
-      utmMedium,
-      utmCampaign,
-      privacyOptIn: privacyOptIn !== false,
-      marketingOptIn: Boolean(marketingOptIn),
-      userEmail: cleanEmail,
-      countryCode: declaredCountry,
-    });
-
-    const { rows: appRows } = await pool.query(
-      `INSERT INTO public.onboarding_applications (
-         user_id, role_type, country_code, full_name_or_business, email,
-         tax_or_national_id, phone_number, address_line,
-         declared_country_code, detected_country_code, ip_address,
-         fraud_risk_score, fraud_flags, evidence_url,
-         subscription_required, subscription_status, admin_review_status
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, 'PENDING_ADMIN_REVIEW')
-       RETURNING *`,
-      [
-        user.id,
-        safeRole,
-        declaredCountry,
-        String(fullNameOrBusiness).trim(),
-        cleanEmail,
-        String(taxOrNationalId).trim(),
-        phoneNumber || null,
-        addressLine || null,
-        declaredCountry,
-        detectedCountry,
-        ipAddress,
-        fraudRiskScore,
-        JSON.stringify(fraudFlags),
-        evidenceUrl || null,
-        subscriptionRequired,
-        subscriptionRequired ? "APPROVAL_PENDING" : "NOT_REQUIRED",
-      ]
-    );
-
-    const aiEval = await evaluateOnboardingOptionB({
-      pool,
-      user,
-      application: appRows[0],
-      callGeminiJson,
-      writeLog,
-      legalConsent,
-    });
-    const finalUser = aiEval.user || user;
-    const finalApplication = aiEval.application || appRows[0];
-    const token =
-      existingUsers.length === 0 ? signAuthJwt(finalUser) : undefined;
-
-    await writeLog({
-      eventType: "SOLICITUD_REGISTRO_ANTIFRAUDE",
-      actor: cleanEmail,
-      countryCode: declaredCountry,
-      detail: `Rol ${safeRole} evaluado por IA (riesgo=${aiEval.riskScore}, decisión=${aiEval.decision}, legal=${legalConsent?.clauseVersion || "N/D"}, ref=${referralCode || "directo"}).`,
-    });
-
-    res.status(201).json({
-      message:
-        aiEval.decision === "AUTO_APPROVED"
-          ? "Registro de comprador aprobado automáticamente por validación IA (Opción B)."
-          : "Registro enviado y pre-auditado por IA. Queda pendiente de validación administrativa.",
-      ...(token ? { token, expiresInSeconds: JWT_TTL_SECONDS } : {}),
-      application: finalApplication,
-      user: sanitizeUser(finalUser),
-      aiValidation: aiEval.report,
-    });
-  } catch (err) {
-    res
-      .status(500)
-      .json({ error: `Error en registro antifraude: ${err.message}` });
-  }
-});
-
-// Panel Admin: listar solicitudes de incorporación
-app.get(
-  "/api/admin/onboarding",
-  loadUserContext,
-  requireAdmin,
-  async (_req, res) => {
-    try {
-      const { rows } = await pool.query(
-        `SELECT *
-         FROM public.onboarding_applications
-         ORDER BY created_at DESC`
-      );
-      res.json({ applications: rows });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Panel Admin: aprobar, rechazar o suspender un expediente
-app.post(
-  "/api/admin/onboarding/:id/decision",
-  loadUserContext,
-  requireAdmin,
-  async (req, res) => {
-    try {
-      const appId = parsePositiveInt(req.params.id);
-      if (!appId) {
-        return res.status(400).json({ error: "ID de solicitud inválido." });
-      }
-      const {
-        decision,
-        adminNotes = "",
-        forceCountryOverride = false,
-      } = req.body || {};
-
-      if (!["APPROVED", "REJECTED", "SUSPENDED"].includes(decision)) {
-        return res.status(400).json({
-          error: "Decisión inválida. Usa APPROVED, REJECTED o SUSPENDED.",
-        });
-      }
-
-      const { rows: appRows } = await pool.query(
-        "SELECT * FROM public.onboarding_applications WHERE id = $1",
-        [appId]
-      );
-      if (appRows.length === 0) {
-        return res.status(404).json({ error: "Solicitud no encontrada." });
-      }
-
-      const application = appRows[0];
-
-      if (decision === "APPROVED") {
-        const mismatch =
-          application.detected_country_code &&
-          application.detected_country_code !==
-            application.declared_country_code;
-
-        if (mismatch && !forceCountryOverride) {
-          return res.status(409).json({
-            error:
-              "El país detectado difiere del país declarado. Marca 'Autorizar diferencia de país' si lo apruebas bajo excepción.",
-          });
-        }
-
-        if (application.subscription_required) {
-          const subActive = await hasActiveSubscriptionForRole(
-            application.user_id,
-            application.role_type
-          );
-          if (!subActive) {
-            return res.status(409).json({
-              error: `El rol ${application.role_type} exige una suscripción activa antes de aprobarse.`,
-            });
-          }
-        }
-      }
-
-      await pool.query(
-        `UPDATE public.onboarding_applications
-         SET admin_review_status = $1,
-             admin_notes = $2,
-             reviewed_by_admin = $3,
-             reviewed_at = now(),
-             updated_at = now()
-         WHERE id = $4`,
-        [decision, adminNotes, req.currentUser.email, appId]
-      );
-
-      const isApproved = decision === "APPROVED";
-      const r = application.role_type;
-
-      const { rows: updatedUsers } = await pool.query(
-        `UPDATE public.users
-         SET account_status = $1,
-             country_verified = $2,
-             security_hold = $3,
-             can_enter_platform = $2,
-             can_interact = $2,
-             can_buy = $2,
-             can_sell = $4,
-             can_broadcast_live = $5,
-             can_transport = $6,
-             updated_at = now()
-         WHERE id = $7
-         RETURNING *`,
-        [
-          decision,
-          isApproved,
-          !isApproved,
-          isApproved && (r === "SELLER_BASIC" || r === "SELLER_LIVE_PRO"),
-          isApproved && r === "SELLER_LIVE_PRO",
-          isApproved && r === "LOGISTICS_PROVIDER",
-          application.user_id,
-        ]
-      );
-
-      await writeLog({
-        eventType: `ADMIN_${decision}`,
-        actor: req.currentUser.email,
-        countryCode: application.country_code,
-        detail: `Expediente #${appId} (${application.email}, rol ${r}) marcado como ${decision}.`,
-      });
-
-      res.json({
-        message: `Expediente marcado como ${decision}.`,
-        user: sanitizeUser(updatedUsers[0]),
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: `Error en decisión administrativa: ${err.message}`,
-      });
-    }
-  }
-);
-
-// Panel Admin: listar API keys de transportistas
-app.get(
-  "/api/admin/carriers",
-  loadUserContext,
-  requireAdmin,
-  async (_req, res) => {
-    try {
-      const { rows } = await pool.query(
-        `SELECT id, carrier_name, country_code, provider_user_id, key_prefix,
-                service_leg, miami_hub_address, supported_destinations, rate_per_lb_usd, website_url,
-                (webhook_secret IS NOT NULL) AS has_webhook_secret,
-                status, created_at, last_used_at
-         FROM public.carrier_api_keys
-         ORDER BY created_at DESC`
-      );
-      res.json({ carriers: rows });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Panel Admin: generar API key y secreto HMAC de webhook para un transportista
-app.post(
-  "/api/admin/carriers",
-  loadUserContext,
-  requireAdmin,
-  async (req, res) => {
-    try {
-      const {
-        carrierName,
-        countryCode = "GT",
-        providerUserId = null,
-        withWebhookSecret = true,
-      } = req.body || {};
-
-      const cleanName = String(carrierName || "").trim();
-      if (!cleanName) {
-        return res.status(400).json({ error: "carrierName es obligatorio." });
-      }
-
-      const cleanCountry = String(countryCode || "GT").trim().toUpperCase();
-      const apiKey = generateSecretToken("sl_car_", 24);
-      const keyPrefix = apiKey.slice(0, 12);
-      const keyHash = sha256Hex(apiKey);
-      const webhookSecret = withWebhookSecret
-        ? generateSecretToken("whsec_", 24)
-        : null;
-
-      const { rows } = await pool.query(
-        `INSERT INTO public.carrier_api_keys (
-           carrier_name, country_code, provider_user_id,
-           key_prefix, key_hash_sha256, webhook_secret, status
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE')
-         RETURNING id, carrier_name, country_code, provider_user_id, key_prefix, status, created_at`,
-        [
-          cleanName,
-          cleanCountry,
-          providerUserId ? Number(providerUserId) : null,
-          keyPrefix,
-          keyHash,
-          webhookSecret,
-        ]
-      );
-
-      await writeLog({
-        eventType: "ADMIN_CARRIER_KEY_CREATED",
-        actor: req.currentUser.email,
-        countryCode: cleanCountry,
-        detail: `API key ${keyPrefix}... creada para transportista ${cleanName}.`,
-      });
-
-      res.status(201).json({
-        warning: "Guarda apiKey y webhookSecret ahora; no volverán a mostrarse.",
-        carrier: rows[0],
-        credentials: {
-          apiKey,
-          webhookSecret,
-        },
-      });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Panel Admin: revocar API key de un transportista
-app.patch(
-  "/api/admin/carriers/:id/revoke",
-  loadUserContext,
-  requireAdmin,
-  async (req, res) => {
-    try {
-      const carrierId = parsePositiveInt(req.params.id);
-      if (!carrierId) {
-        return res.status(400).json({ error: "ID de transportista inválido." });
-      }
-
-      const { rows } = await pool.query(
-        `UPDATE public.carrier_api_keys
-         SET status = 'REVOKED'
-         WHERE id = $1
-         RETURNING id, carrier_name, country_code, key_prefix, status, last_used_at`,
-        [carrierId]
-      );
-
-      if (rows.length === 0) {
-        return res.status(404).json({ error: "Transportista no encontrado." });
-      }
-
-      await writeLog({
-        eventType: "ADMIN_CARRIER_KEY_REVOKED",
-        actor: req.currentUser.email,
-        countryCode: rows[0].country_code,
-        detail: `API key ${rows[0].key_prefix}... (${rows[0].carrier_name}) revocada.`,
-      });
-
-      res.json({ carrier: rows[0] });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-
-// ==========================================
-// VINCULACIÓN AUTOMÁTICA DE PAYPAL (SIN TOKEN MANUAL)
-// ==========================================
-app.post(
-  "/api/payment-methods/paypal/setup",
-  loadUserContext,
-  requireCanBuy,
-  async (req, res) => {
-    try {
-      const accessToken = await getPayPalAccessToken();
-      const frontendUrl =
-        allowedOrigins[0] && allowedOrigins[0] !== "*"
-          ? allowedOrigins[0]
-          : "https://subastalatam.onrender.com";
-
-      const returnUrl = `${frontendUrl}?paypal_vault_return=1`;
-      const cancelUrl = `${frontendUrl}?paypal_vault_cancel=1`;
-
-      // PayPal Payment Method Tokens API v3 (Setup Token)
-      const ppRes = await fetch(`${PAYPAL_API_BASE}/v3/vault/setup-tokens`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          payment_source: {
-            paypal: {
-              description: "Autorización de cobros automáticos en SubastaLatam Live",
-              usage_type: "MERCHANT",
-              customer_type: "CONSUMER",
-              experience_context: {
-                brand_name: "SubastaLatam",
-                locale: "es-GT",
-                return_url: returnUrl,
-                cancel_url: cancelUrl,
-                shipping_preference: "NO_SHIPPING",
-              },
-            },
-          },
-        }),
-      });
-
-      if (!ppRes.ok) {
-        const errText = await ppRes.text();
-        return res.status(502).json({
-          error: `PayPal no permitió iniciar la vinculación (${ppRes.status}). Verifica que tu app tenga habilitado Vault/Save PayPal.`,
-          details: errText,
-        });
-      }
-
-      const setupData = await ppRes.json();
-      const approveLink = (setupData.links || []).find(
-        (l) => l.rel === "approve" || l.rel === "payer-action"
-      )?.href;
-
-      if (!approveLink) {
-        return res.status(502).json({
-          error: "PayPal no devolvió el enlace de aprobación.",
-        });
-      }
-
-      return res.json({
-        ok: true,
-        setupTokenId: setupData.id,
-        approveUrl: approveLink,
-      });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-app.post(
-  "/api/payment-methods/paypal/confirm",
-  loadUserContext,
-  requireCanBuy,
-  async (req, res) => {
-    try {
-      const setupTokenId = String(req.body?.setupTokenId || "").trim();
-      if (!setupTokenId) {
-        return res.status(400).json({ error: "Falta setupTokenId de PayPal." });
-      }
-
-      const accessToken = await getPayPalAccessToken();
-      const ppRes = await fetch(`${PAYPAL_API_BASE}/v3/vault/payment-tokens`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          payment_source: {
-            token: {
-              id: setupTokenId,
-              type: "SETUP_TOKEN",
-            },
-          },
-        }),
-      });
-
-      if (!ppRes.ok) {
-        const errText = await ppRes.text();
-        return res.status(502).json({
-          error: `PayPal no confirmó la autorización (${ppRes.status}).`,
-          details: errText,
-        });
-      }
-
-      const tokenData = await ppRes.json();
-      const paymentTokenId = tokenData.id;
-      const payerEmail =
-        tokenData.payment_source?.paypal?.email_address ||
-        req.currentUser.email ||
-        "PayPal";
-      const countryRef = (
-        req.currentUser.declared_country_code ||
-        req.currentUser.country_code ||
-        "GT"
-      ).toUpperCase();
-
-      await pool.query(
-        "UPDATE public.buyer_payment_methods SET is_default = false WHERE user_id = $1",
-        [req.currentUser.id]
-      );
-
-      const { rows } = await pool.query(
-        `INSERT INTO public.buyer_payment_methods (
-           user_id, provider, provider_reference, billing_country_code, label, is_default, status
-         )
-         VALUES ($1, 'PAYPAL', $2, $3, $4, true, 'ACTIVE')
-         RETURNING id, user_id, provider, billing_country_code, label, is_default, status, created_at`,
-        [
-          req.currentUser.id,
-          paymentTokenId,
-          countryRef,
-          `PayPal (${payerEmail})`,
-        ]
-      );
-
-      await writeLog({
-        eventType: "PAYPAL_VAULT_VINCULADO",
-        actor: req.currentUser.email,
-        countryCode: countryRef,
-        detail: `PayPal conectado automáticamente (${payerEmail}) para cobros en Live.`,
-      });
-
-      return res.status(201).json({
-        ok: true,
-        paymentMethod: rows[0],
-      });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-
-// ==========================================
-// VINCULACIÓN DE TARJETA TOKENIZADA (SIN PAN NI CVV EN SERVIDOR)
-// ==========================================
-app.post(
-  "/api/payment-methods/card/tokenize",
-  loadUserContext,
-  requireCanBuy,
-  async (req, res) => {
-    try {
-      const {
-        provider = "CARD",
-        gateway = "RECURRENTE_VAULT",
-        tokenReference = "",
-        paymentTokenId = "",
-        cardBrand = "CARD",
-        last4 = "",
-        expMonth = "",
-        expYear = "",
-        billingCountryCode = "",
-      } = req.body || {};
-
-      const rawToken = String(tokenReference || paymentTokenId || "").trim();
-      const cleanLast4 = String(last4 || "").replace(/\D/g, "").slice(-4);
-
-      if (rawToken.length < 6) {
-        return res.status(400).json({
-          error:
-            "Token de pasarela inválido o faltante. La tarjeta debe tokenizarse en la pasarela antes de guardarse.",
-        });
-      }
-      if (cleanLast4.length !== 4) {
-        return res.status(400).json({
-          error: "Indica los últimos 4 dígitos de la tarjeta tokenizada.",
-        });
-      }
-
-      const brandClean = String(cardBrand || "CARD")
-        .trim()
-        .toUpperCase()
-        .slice(0, 20);
-      const gatewayClean = String(gateway || "RECURRENTE_VAULT")
-        .trim()
-        .toUpperCase()
-        .slice(0, 32);
-      const countryRef = (
-        billingCountryCode ||
-        req.currentUser.declared_country_code ||
-        req.currentUser.country_code ||
-        "GT"
-      )
-        .trim()
-        .toUpperCase();
-
-      const expiryLabel =
-        expMonth && expYear ? ` · vence ${expMonth}/${expYear}` : "";
-      const label = `${brandClean} •••• ${cleanLast4}${expiryLabel} (${gatewayClean})`;
-      const safeRef = `tok_${gatewayClean.toLowerCase()}_${sha256Hex(rawToken).slice(0, 24)}`;
-
-      await pool.query(
-        "UPDATE public.buyer_payment_methods SET is_default = false WHERE user_id = $1",
-        [req.currentUser.id]
-      );
-
-      const { rows } = await pool.query(
-        `INSERT INTO public.buyer_payment_methods (
-           user_id, provider, provider_reference, billing_country_code, label, is_default, status
-         )
-         VALUES ($1, 'CARD', $2, $3, $4, true, 'ACTIVE')
-         RETURNING id, user_id, provider, billing_country_code, label, is_default, status, created_at`,
-        [req.currentUser.id, safeRef, countryRef, label]
-      );
-
-      await writeLog({
-        eventType: "TARJETA_TOKENIZADA_VINCULADA",
-        actor: req.currentUser.email,
-        countryCode: countryRef,
-        detail: `Tarjeta tokenizada (${brandClean} •••• ${cleanLast4}) guardada vía ${gatewayClean} para cobros en Live.`,
-      });
-
-      return res.status(201).json({
-        ok: true,
-        paymentMethod: rows[0],
-      });
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Registrar método de pago autorizado/guardado (tarjeta o PayPal) para cobro automático en el Live
-app.post(
-  "/api/payment-methods",
-  loadUserContext,
-  requireCanBuy,
-  async (req, res) => {
-    try {
-      const {
-        provider = "PAYPAL",
-        providerReference,
-        billingCountryCode,
-        label = "",
-      } = req.body || {};
-
-      if (!providerReference || String(providerReference).trim().length < 4) {
-        return res.status(400).json({
-          error:
-            "Proporciona una referencia/token de autorización válida emitida por la pasarela.",
-        });
-      }
-
-      const cleanProvider =
-        String(provider).toUpperCase() === "CARD" ? "CARD" : "PAYPAL";
-      const countryRef = (
-        billingCountryCode ||
-        req.currentUser.declared_country_code ||
-        req.currentUser.country_code ||
-        "GT"
-      ).toUpperCase();
-
-      await pool.query(
-        "UPDATE public.buyer_payment_methods SET is_default = false WHERE user_id = $1",
-        [req.currentUser.id]
-      );
-
-      const { rows } = await pool.query(
-        `INSERT INTO public.buyer_payment_methods (
-           user_id, provider, provider_reference, billing_country_code, label, is_default, status
-         )
-         VALUES ($1, $2, $3, $4, $5, true, 'ACTIVE')
-         RETURNING id, user_id, provider, billing_country_code, label, is_default, status, created_at`,
-        [
-          req.currentUser.id,
-          cleanProvider,
-          String(providerReference).trim(),
-          countryRef,
-          label || `${cleanProvider} guardado (${countryRef})`,
-        ]
-      );
-
-      await writeLog({
-        eventType: "METODO_PAGO_GUARDADO",
-        actor: req.currentUser.email,
-        countryCode: countryRef,
-        detail: `Método ${cleanProvider} habilitado para cobros automáticos en subastas/Live.`,
-      });
-
-      res.status(201).json({ paymentMethod: rows[0] });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Catálogo con filtros por categoría, modalidad, condición, precio y búsqueda
-app.get("/api/listings", async (req, res) => {
-  try {
-    const { country, category, format, condition, minPrice, maxPrice, q } =
-      req.query;
-    const conditions = ["status = 'ACTIVE'"];
-    const params = [];
-
-    if (country) {
-      params.push(String(country).toUpperCase());
-      conditions.push(`country_code = $${params.length}`);
-    }
-    if (category && category !== "Todos") {
-      params.push(String(category));
-      conditions.push(`category_slug = $${params.length}`);
-    }
-    if (format && format !== "ALL") {
-      params.push(String(format));
-      conditions.push(`listing_format = $${params.length}`);
-    }
-    if (condition && condition !== "ALL") {
-      params.push(String(condition).toUpperCase());
-      conditions.push(`condition_label = $${params.length}`);
-    }
-    if (
-      minPrice !== undefined &&
-      minPrice !== "" &&
-      Number.isFinite(Number(minPrice))
-    ) {
-      params.push(Number(minPrice));
-      conditions.push(`price >= $${params.length}`);
-    }
-    if (
-      maxPrice !== undefined &&
-      maxPrice !== "" &&
-      Number.isFinite(Number(maxPrice))
-    ) {
-      params.push(Number(maxPrice));
-      conditions.push(`price <= $${params.length}`);
-    }
-    if (q) {
-      params.push(`%${String(q).trim()}%`);
-      conditions.push(
-        `(title ILIKE $${params.length} OR description ILIKE $${params.length})`
-      );
-    }
-
-    const { rows } = await pool.query(
-      `SELECT *
-       FROM public.listings
-       WHERE ${conditions.join(" AND ")}
-       ORDER BY created_at DESC`,
-      params
-    );
-
-    res.json({ listings: rows });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Configurar parámetros de subasta en vivo para un producto
-app.patch(
-  "/api/listings/:id/live-config",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const listingId = parsePositiveInt(req.params.id);
-      if (!listingId) {
-        return res.status(400).json({ error: "ID de lote inválido." });
-      }
-      const {
-        itemCode,
-        title,
-        categorySlug,
-        description,
-        startingBid,
-        shippingAmount = 0,
-        promoLabel,
-      } = req.body || {};
-
-      const { rows: existing } = await pool.query(
-        "SELECT * FROM public.listings WHERE id = $1",
-        [listingId]
-      );
-      if (existing.length === 0) {
-        return res.status(404).json({ error: "Producto no encontrado." });
-      }
-
-      const item = existing[0];
-      if (
-        req.currentUser.id !== item.seller_user_id &&
-        !isAdminUser(req.currentUser)
-      ) {
-        return res.status(403).json({
-          error:
-            "Solo el vendedor dueño del lote o el administrador puede configurar este Live.",
-        });
-      }
-
-      if (item.auction_locked && item.auction_ends_at) {
-        return res.status(403).json({
-          code: "AUCTION_IMMUTABLE",
-          error:
-            "Este producto tiene una subasta Marketplace en curso e inalterable. Solo puede detenerse eliminando el producto.",
-        });
-      }
-
-      const startNum =
-        startingBid !== undefined ? Number(startingBid) : Number(item.price);
-      const shipNum =
-        shippingAmount !== undefined
-          ? Number(shippingAmount)
-          : Number(item.shipping_amount || 0);
-
-      if (
-        !Number.isFinite(startNum) ||
-        startNum < 0 ||
-        !Number.isFinite(shipNum) ||
-        shipNum < 0
-      ) {
-        return res.status(400).json({
-          error: "startingBid y shippingAmount deben ser números válidos.",
-        });
-      }
-
-      const { rows } = await pool.query(
-        `UPDATE public.listings
-         SET item_code = COALESCE($1, item_code),
-             title = COALESCE($2, title),
-             category_slug = COALESCE($3, category_slug),
-             description = COALESCE($4, description),
-             starting_bid = $5,
-             reserve_or_min_bid = $5,
-             price = $5,
-             shipping_amount = $6,
-             promo_label = COALESCE($7, promo_label),
-             is_live_auction = true
-         WHERE id = $8
-         RETURNING *`,
-        [
-          itemCode ? String(itemCode).trim() : null,
-          title ? String(title).trim() : null,
-          categorySlug ? String(categorySlug).trim() : null,
-          description !== undefined ? String(description).trim() : null,
-          startNum,
-          shipNum,
-          promoLabel !== undefined ? String(promoLabel).trim() : null,
-          listingId,
-        ]
-      );
-
-      res.json({
-        message: "Configuración de subasta Live actualizada.",
-        listing: rows[0],
-      });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Cerrar subasta en vivo y marcar WON para el comprador ganador
-app.post(
-  "/api/live/declare-winner",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const { listingId, winnerUserId, winningBid } = req.body || {};
-      const parsedListingId = parsePositiveInt(listingId);
-      const parsedWinnerId = parsePositiveInt(winnerUserId);
-
-      if (!parsedListingId) {
-        return res.status(400).json({ error: "listingId inválido." });
-      }
-
-      const { rows: listingRows } = await pool.query(
-        "SELECT * FROM public.listings WHERE id = $1",
-        [parsedListingId]
-      );
-      if (listingRows.length === 0) {
-        return res.status(404).json({ error: "Lote no encontrado." });
-      }
-
-      const item = listingRows[0];
-      if (
-        req.currentUser.id !== item.seller_user_id &&
-        !isAdminUser(req.currentUser)
-      ) {
-        return res.status(403).json({
-          error: "No autorizado para declarar ganador en este Live.",
-        });
-      }
-
-      const winAmount = Number(winningBid);
-      if (!parsedWinnerId || !Number.isFinite(winAmount) || winAmount <= 0) {
-        return res
-          .status(400)
-          .json({ error: "Indica el ganador y el monto ganador válido." });
-      }
-
-      const { rows: winnerRows } = await pool.query(
-        "SELECT id, full_name, email, country_code FROM public.users WHERE id = $1",
-        [parsedWinnerId]
-      );
-      if (winnerRows.length === 0) {
-        return res
-          .status(404)
-          .json({ error: "Comprador ganador no encontrado." });
-      }
-
-      const { rows: updated } = await pool.query(
-        `UPDATE public.listings
-         SET winner_user_id = $1,
-             winning_bid = $2,
-             auction_outcome = 'WON',
-             status = 'SOLD'
-         WHERE id = $3
-         RETURNING *`,
-        [winnerRows[0].id, winAmount, item.id]
-      );
-
-      await writeLog({
-        eventType: "SUBASTA_LIVE_WON",
-        actor: req.currentUser.email,
-        countryCode: item.country_code,
-        detail: `Lote ${item.item_code || `#${item.id}`} ("${item.title}") marcado WON para ${winnerRows[0].email} por ${item.currency_code} ${winAmount}.`,
-      });
-
-      res.json({
-        outcome: "WON",
-        winner: winnerRows[0],
-        listing: updated[0],
-      });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Cobro automático al ganar una subasta en el Live
-app.post(
-  "/api/live/settle-winner",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const {
-        listingId,
-        winnerUserId,
-        winningAmount,
-        currencyCode = "GTQ",
-      } = req.body || {};
-      const parsedListingId = parsePositiveInt(listingId);
-      const parsedWinnerId = parsePositiveInt(winnerUserId);
-
-      if (!parsedListingId || !parsedWinnerId) {
-        return res.status(400).json({
-          error: "listingId y winnerUserId válidos son obligatorios.",
-        });
-      }
-
-      const { rows: listingRows } = await pool.query(
-        "SELECT * FROM public.listings WHERE id = $1",
-        [parsedListingId]
-      );
-      if (listingRows.length === 0) {
-        return res
-          .status(404)
-          .json({ error: "Lote de subasta no encontrado." });
-      }
-
-      const listing = listingRows[0];
-      if (
-        req.currentUser.id !== listing.seller_user_id &&
-        !isAdminUser(req.currentUser)
-      ) {
-        return res.status(403).json({
-          error:
-            "Solo el vendedor dueño del lote o un administrador puede cerrar y cobrar el Live.",
-        });
-      }
-
-      const { rows: methods } = await pool.query(
-        `SELECT * FROM public.buyer_payment_methods
-         WHERE user_id = $1 AND status = 'ACTIVE'
-         ORDER BY is_default DESC, id DESC
-         LIMIT 1`,
-        [parsedWinnerId]
-      );
-
-      const amountNum = Number(winningAmount);
-      if (!Number.isFinite(amountNum) || amountNum <= 0) {
-        return res.status(400).json({ error: "Monto ganador inválido." });
-      }
-
-      const cleanCurrency = String(currencyCode || "GTQ").toUpperCase();
-
-      if (methods.length === 0) {
-        const { rows: failedCharge } = await pool.query(
-          `INSERT INTO public.live_settlement_charges (
-             listing_id, buyer_user_id, payment_method_id, amount, currency_code, status, failure_reason
-           )
-           VALUES ($1, $2, NULL, $3, $4, 'FAILED', 'Comprador ganador sin método de pago guardado activo')
-           RETURNING *`,
-          [listing.id, parsedWinnerId, amountNum, cleanCurrency]
-        );
-        return res.status(402).json({
-          error:
-            "El ganador no tiene un método de pago autorizado guardado para cobro automático.",
-          charge: failedCharge[0],
-        });
-      }
-
-      const method = methods[0];
-      const captureId = `LIVE-${Date.now()}-${method.provider}`;
-
-      const { rows: chargeRows } = await pool.query(
-        `INSERT INTO public.live_settlement_charges (
-           listing_id, buyer_user_id, payment_method_id, amount, currency_code, provider_capture_id, status
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, 'PAID')
-         RETURNING *`,
-        [listing.id, parsedWinnerId, method.id, amountNum, cleanCurrency, captureId]
-      );
-
-      await pool.query(
-        `UPDATE public.listings
-         SET status = 'SOLD',
-             auction_outcome = 'WON',
-             winner_user_id = $2,
-             winning_bid = $3
-         WHERE id = $1`,
-        [listing.id, parsedWinnerId, amountNum]
-      );
-
-      await writeLog({
-        eventType: "COBRO_AUTOMATICO_LIVE",
-        actor: req.currentUser.email,
-        countryCode: listing.country_code,
-        detail: `Cobro automático ${captureId} por ${cleanCurrency} ${amountNum} al ganador #${parsedWinnerId} vía ${method.provider}.`,
-      });
-
-      res.json({
-        message: "Cobro automático ejecutado y lote marcado como WON / vendido.",
-        charge: chargeRows[0],
-      });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Etiquetas de despacho y recibos POS
-app.post(
-  "/api/dispatch-labels/generate",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const {
-        settlementChargeId = null,
-        listingId,
-        buyerUserId,
-        winnerFullName,
-        winnerEmail,
-        winnerPhone,
-        shippingAddress,
-        shippingCityRegion = "",
-        shippingNotes = "",
-        paymentMethodType = "PAYPAL",
-        authorizationCode,
-        itemAmount,
-        shippingAmount = 0,
-        promoDiscountAmount = 0,
-        currencyCode = "GTQ",
-        countryCode = "GT",
-        carrierName = "",
-        trackingNumber = "",
-      } = req.body || {};
-
-      if (
-        !listingId ||
-        !buyerUserId ||
-        !winnerFullName ||
-        !winnerEmail ||
-        !winnerPhone ||
-        !shippingAddress ||
-        !authorizationCode
-      ) {
-        return res.status(400).json({
-          error:
-            "Faltan datos obligatorios para generar la etiqueta de despacho y recibo POS (ganador, correo, teléfono, dirección o autorización).",
-        });
-      }
-
-      const itemNum = Number(itemAmount) || 0;
-      const shipNum = Number(shippingAmount) || 0;
-      const discNum = Number(promoDiscountAmount) || 0;
-      const totalCharged = Math.max(
-        0,
-        Number((itemNum + shipNum - discNum).toFixed(2))
-      );
-      const cleanTracking = String(trackingNumber || "").trim() || null;
-
-      const { rows } = await pool.query(
-        `INSERT INTO public.dispatch_labels (
-           settlement_charge_id, listing_id, seller_user_id, buyer_user_id,
-           country_code, currency_code,
-           winner_full_name, winner_email, winner_phone,
-           shipping_address, shipping_city_region, shipping_notes,
-           payment_method_type, authorization_code,
-           item_amount, shipping_amount, promo_discount_amount, total_charged_amount,
-           carrier_name, tracking_number, tracking_status, dispatch_status
-         )
-         VALUES (
-           $1, $2, $3, $4,
-           $5, $6,
-           $7, $8, $9,
-           $10, $11, $12,
-           $13, $14,
-           $15, $16, $17, $18,
-           $19, $20, 'LABEL_CREATED', 'READY_TO_PRINT'
-         )
-         RETURNING *`,
-        [
-          settlementChargeId,
-          Number(listingId),
-          req.currentUser.id,
-          Number(buyerUserId),
-          String(countryCode).toUpperCase(),
-          String(currencyCode).toUpperCase(),
-          String(winnerFullName).trim(),
-          String(winnerEmail).trim().toLowerCase(),
-          String(winnerPhone).trim(),
-          String(shippingAddress).trim(),
-          String(shippingCityRegion).trim(),
-          String(shippingNotes).trim(),
-          String(paymentMethodType).toUpperCase(),
-          String(authorizationCode).trim(),
-          itemNum,
-          shipNum,
-          discNum,
-          totalCharged,
-          String(carrierName).trim(),
-          cleanTracking,
-        ]
-      );
-
-      await writeLog({
-        eventType: "ETIQUETA_DESPACHO_POS_CREADA",
-        actor: req.currentUser.email,
-        countryCode: String(countryCode).toUpperCase(),
-        detail: `Etiqueta #${rows[0].id} para ${winnerFullName} (${winnerEmail}, ${winnerPhone}) · Auth: ${authorizationCode} · Total: ${currencyCode} ${totalCharged}.`,
-      });
-
-      res.status(201).json({ label: rows[0] });
-    } catch (err) {
-      res
-        .status(500)
-        .json({ error: `Error generando etiqueta POS: ${err.message}` });
-    }
-  }
-);
-
-app.get(
-  "/api/dispatch-labels",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const isAdmin = isAdminUser(req.currentUser);
-      const { rows } = isAdmin
-        ? await pool.query(
-            `SELECT dl.*, l.title AS listing_title, l.item_code
-             FROM public.dispatch_labels dl
-             LEFT JOIN public.listings l ON l.id = dl.listing_id
-             ORDER BY dl.created_at DESC LIMIT 50`
-          )
-        : await pool.query(
-            `SELECT dl.*, l.title AS listing_title, l.item_code
-             FROM public.dispatch_labels dl
-             LEFT JOIN public.listings l ON l.id = dl.listing_id
-             WHERE dl.seller_user_id = $1 OR dl.buyer_user_id = $1
-             ORDER BY dl.created_at DESC LIMIT 50`,
-            [req.currentUser.id]
-          );
-      res.json({ labels: rows });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Asignar o actualizar número de guía y transportista en una etiqueta
-app.patch(
-  "/api/dispatch-labels/:id/tracking",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    const client = await pool.connect();
-    try {
-      const labelId = parsePositiveInt(req.params.id);
-      if (!labelId) {
-        return res.status(400).json({ error: "ID de etiqueta inválido." });
-      }
-
-      const { rows: existing } = await client.query(
-        "SELECT * FROM public.dispatch_labels WHERE id = $1",
-        [labelId]
-      );
-      if (existing.length === 0) {
-        return res.status(404).json({ error: "Etiqueta no encontrada." });
-      }
-
-      const label = existing[0];
-      const allowed =
-        isAdminUser(req.currentUser) ||
-        req.currentUser.id === label.seller_user_id;
-      if (!allowed) {
-        return res.status(403).json({
-          error:
-            "Solo el vendedor dueño del despacho o el administrador puede asignar guía.",
-        });
-      }
-
-      const trackingNumber = String(req.body?.trackingNumber || "").trim();
-      if (!trackingNumber) {
-        return res
-          .status(400)
-          .json({ error: "trackingNumber es obligatorio." });
-      }
-
-      const carrierName =
-        req.body?.carrierName !== undefined
-          ? String(req.body.carrierName).trim()
-          : label.carrier_name;
-
-      await client.query("BEGIN");
-
-      const { rows } = await client.query(
-        `UPDATE public.dispatch_labels
-         SET tracking_number = $1,
-             carrier_name = $2,
-             tracking_status = COALESCE(tracking_status, 'LABEL_CREATED')
-         WHERE id = $3
-         RETURNING *`,
-        [trackingNumber, carrierName, labelId]
-      );
-
-      await client.query(
-        `INSERT INTO public.shipment_tracking_events (
-           dispatch_label_id, tracking_number, event_code, location_text, country_code, note, occurred_at_utc
-         )
-         VALUES ($1, $2, 'LABEL_CREATED', $3, $4, $5, now())`,
-        [
-          labelId,
-          trackingNumber,
-          label.shipping_city_region || label.country_code || "GT",
-          label.country_code || "GT",
-          `Guía asignada por ${req.currentUser.email} (${carrierName || "courier"}).`,
-        ]
-      );
-
-      await client.query("COMMIT");
-
-      await writeLog({
-        eventType: "GUIA_DESPACHO_ASIGNADA",
-        actor: req.currentUser.email,
-        countryCode: label.country_code || "GT",
-        detail: `Etiqueta #${labelId} vinculada a guía ${trackingNumber} (${carrierName || "courier"}).`,
-      });
-
-      res.json({ label: rows[0] });
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
-      res.status(500).json({ error: err.message });
-    } finally {
-      client.release();
-    }
-  }
-);
-
-// Consultar historial de tracking de una etiqueta
-app.get(
-  "/api/dispatch-labels/:id/tracking",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const labelId = parsePositiveInt(req.params.id);
-      if (!labelId) {
-        return res.status(400).json({ error: "ID de etiqueta inválido." });
-      }
-
-      const { rows: labelRows } = await pool.query(
-        "SELECT * FROM public.dispatch_labels WHERE id = $1",
-        [labelId]
-      );
-      if (labelRows.length === 0) {
-        return res.status(404).json({ error: "Etiqueta no encontrada." });
-      }
-
-      const label = labelRows[0];
-      const allowed =
-        isAdminUser(req.currentUser) ||
-        req.currentUser.id === label.seller_user_id ||
-        req.currentUser.id === label.buyer_user_id;
-      if (!allowed) {
-        return res
-          .status(403)
-          .json({ error: "No autorizado para ver el tracking de esta compra." });
-      }
-
-      const { rows: events } = await pool.query(
-        `SELECT id, event_code, location_text, country_code, latitude, longitude, note, occurred_at_utc
-         FROM public.shipment_tracking_events
-         WHERE dispatch_label_id = $1
-         ORDER BY occurred_at_utc DESC, id DESC`,
-        [labelId]
-      );
-
-      res.json({
-        ok: true,
-        shipment: {
-          id: label.id,
-          listing_id: label.listing_id,
-          carrier_name: label.carrier_name,
-          country_code: label.country_code,
-          tracking_number: label.tracking_number,
-          tracking_status: label.tracking_status,
-          dispatch_status: label.dispatch_status,
-          last_tracking_location: label.last_tracking_location,
-          last_tracking_at: label.last_tracking_at,
-          shipping_address: label.shipping_address,
-          authorization_code: label.authorization_code,
-        },
-        events,
-      });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-app.post(
-  "/api/dispatch-labels/:id/mark-printed",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const labelId = parsePositiveInt(req.params.id);
-      if (!labelId) {
-        return res.status(400).json({ error: "ID de etiqueta inválido." });
-      }
-
-      const { rows: existing } = await pool.query(
-        "SELECT id, seller_user_id FROM public.dispatch_labels WHERE id = $1",
-        [labelId]
-      );
-      if (existing.length === 0) {
-        return res.status(404).json({ error: "Etiqueta no encontrada." });
-      }
-      if (
-        !isAdminUser(req.currentUser) &&
-        req.currentUser.id !== existing[0].seller_user_id
-      ) {
-        return res.status(403).json({
-          error:
-            "Solo el vendedor dueño de la etiqueta o el administrador puede marcarla impresa.",
-        });
-      }
-
-      const { rows } = await pool.query(
-        `UPDATE public.dispatch_labels
-         SET dispatch_status = 'PRINTED_POS',
-             printed_at = now()
-         WHERE id = $1
-         RETURNING *`,
-        [labelId]
-      );
-      res.json({ label: rows[0] });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Anuncios / banners FUERA del Live
-app.get("/api/ads/external", async (req, res) => {
-  try {
-    const country = (req.query.country || "").toString().trim().toUpperCase();
-    const { rows } = country
-      ? await pool.query(
-          `SELECT * FROM public.external_ad_banners
-           WHERE status = 'ACTIVE' AND country_code = $1
-           ORDER BY created_at DESC`,
-          [country]
-        )
-      : await pool.query(
-          `SELECT * FROM public.external_ad_banners
-           WHERE status = 'ACTIVE'
-           ORDER BY created_at DESC`
-        );
-    res.json({ ads: rows });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post(
-  "/api/ads/external",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const {
-        countryCode = "GT",
-        placementZone = "MARKETPLACE_TOP",
-        bannerTitle,
-        bannerSubtitle = "",
-        targetUrl = "",
-        priceAmount = 0,
-        currencyCode = "GTQ",
-      } = req.body || {};
-
-      if (!bannerTitle) {
-        return res.status(400).json({ error: "bannerTitle es obligatorio." });
-      }
-
-      const { rows } = await pool.query(
-        `INSERT INTO public.external_ad_banners (
-           advertiser_email, country_code, placement_zone,
-           banner_title, banner_subtitle, target_url,
-           price_amount, currency_code, status
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING_ADMIN_REVIEW')
-         RETURNING *`,
-        [
-          req.currentUser.email,
-          String(countryCode).toUpperCase(),
-          String(placementZone).toUpperCase(),
-          String(bannerTitle).trim(),
-          String(bannerSubtitle).trim(),
-          String(targetUrl).trim(),
-          Number(priceAmount) || 0,
-          String(currencyCode).toUpperCase(),
-        ]
-      );
-
-      res.status(201).json({ ad: rows[0] });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Crear oferta en publicación con "Mejor oferta"
-app.post(
-  "/api/listings/:id/offers",
-  loadUserContext,
-  requireCanBuy,
-  async (req, res) => {
-    try {
-      const listingId = parsePositiveInt(req.params.id);
-      if (!listingId) {
-        return res.status(400).json({ error: "ID de publicación inválido." });
-      }
-      const { offerAmount, quantity = 1, buyerMessage = "" } = req.body || {};
-
-      const { rows: listingRows } = await pool.query(
-        "SELECT * FROM public.listings WHERE id = $1 AND status = 'ACTIVE'",
-        [listingId]
-      );
-      if (listingRows.length === 0) {
-        return res
-          .status(404)
-          .json({ error: "Publicación no encontrada o no disponible." });
-      }
-
-      const listing = listingRows[0];
-      if (
-        !listing.allows_best_offer &&
-        !["BEST_OFFER", "BUY_IT_NOW_AND_OFFER"].includes(listing.listing_format)
-      ) {
-        return res
-          .status(400)
-          .json({ error: "Esta publicación no acepta ofertas." });
-      }
-
-      const numericOffer = Number(offerAmount);
-      if (!Number.isFinite(numericOffer) || numericOffer <= 0) {
-        return res
-          .status(400)
-          .json({ error: "Ingresa un monto de oferta válido." });
-      }
-
-      if (
-        listing.min_offer_amount &&
-        numericOffer < Number(listing.min_offer_amount)
-      ) {
-        return res.status(400).json({
-          error: `La oferta mínima permitida es ${listing.currency_code} ${listing.min_offer_amount}.`,
-        });
-      }
-
-      const { rows: offerRows } = await pool.query(
-        `INSERT INTO public.item_offers (
-           listing_id, buyer_user_id, seller_user_id,
-           offer_amount, currency_code, quantity, buyer_message, status
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING_SELLER')
-         RETURNING *`,
-        [
-          listing.id,
-          req.currentUser.id,
-          listing.seller_user_id,
-          numericOffer,
-          listing.currency_code,
-          Math.max(1, Number(quantity) || 1),
-          buyerMessage,
-        ]
-      );
-
-      const offer = offerRows[0];
-
-      await pool.query(
-        `INSERT INTO public.offer_history_logs (
-           offer_id, actor_role, actor_user_id, action_type, amount, quantity, note
-         )
-         VALUES ($1, 'BUYER', $2, 'OFFER_CREATED', $3, $4, $5)`,
-        [
-          offer.id,
-          req.currentUser.id,
-          offer.offer_amount,
-          offer.quantity,
-          buyerMessage,
-        ]
-      );
-
-      const { rows: sellerRows } = await pool.query(
-        "SELECT email, full_name FROM public.users WHERE id = $1",
-        [listing.seller_user_id]
-      );
-
-      await writeLog({
-        eventType: "NUEVA_OFERTA",
-        actor: req.currentUser.email,
-        countryCode: listing.country_code,
-        detail: `Oferta #${offer.id} por ${listing.currency_code} ${numericOffer} en "${listing.title}" (notificar a ${sellerRows[0]?.email || "vendedor"}).`,
-      });
-
-      res.status(201).json({
-        message: "Oferta enviada al vendedor y registrada en la bitácora.",
-        offer,
-        sellerEmail: sellerRows[0]?.email || null,
-      });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Listar ofertas recibidas o enviadas por el usuario
-app.get(
-  "/api/offers",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const uid = req.currentUser.id;
-      const { rows } = await pool.query(
-        `SELECT o.*, l.title AS listing_title, l.category_slug,
-                b.email AS buyer_email, s.email AS seller_email
-         FROM public.item_offers o
-         JOIN public.listings l ON l.id = o.listing_id
-         JOIN public.users b ON b.id = o.buyer_user_id
-         JOIN public.users s ON s.id = o.seller_user_id
-         WHERE o.buyer_user_id = $1 OR o.seller_user_id = $1
-         ORDER BY o.updated_at DESC`,
-        [uid]
-      );
-      res.json({ offers: rows });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Contraofertar (vendedor o comprador) y registrar en bitácora
-app.post(
-  "/api/offers/:offerId/counter",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const offerId = parsePositiveInt(req.params.offerId);
-      if (!offerId) {
-        return res.status(400).json({ error: "ID de oferta inválido." });
-      }
-      const { counterAmount, note = "" } = req.body || {};
-      const numericCounter = Number(counterAmount);
-
-      if (!Number.isFinite(numericCounter) || numericCounter <= 0) {
-        return res
-          .status(400)
-          .json({ error: "Monto de contraoferta inválido." });
-      }
-
-      const { rows } = await pool.query(
-        "SELECT * FROM public.item_offers WHERE id = $1",
-        [offerId]
-      );
-      if (rows.length === 0) {
-        return res.status(404).json({ error: "Oferta no encontrada." });
-      }
-
-      const offer = rows[0];
-      const isSeller = req.currentUser.id === offer.seller_user_id;
-      const isBuyer = req.currentUser.id === offer.buyer_user_id;
-
-      if (!isSeller && !isBuyer) {
-        return res.status(403).json({ error: "No participas en esta oferta." });
-      }
-
-      const actorRole = isSeller ? "SELLER" : "BUYER";
-      const nextStatus = isSeller ? "COUNTERED_BY_SELLER" : "COUNTERED_BY_BUYER";
-
-      const { rows: updated } = await pool.query(
-        `UPDATE public.item_offers
-         SET offer_amount = $1,
-             status = $2,
-             updated_at = now()
-         WHERE id = $3
-         RETURNING *`,
-        [numericCounter, nextStatus, offerId]
-      );
-
-      await pool.query(
-        `INSERT INTO public.offer_history_logs (
-           offer_id, actor_role, actor_user_id, action_type, amount, quantity, note
-         )
-         VALUES ($1, $2, $3, 'COUNTER_OFFER', $4, $5, $6)`,
-        [offerId, actorRole, req.currentUser.id, numericCounter, offer.quantity, note]
-      );
-
-      res.json({ message: "Contraoferta registrada.", offer: updated[0] });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Aceptar o rechazar oferta / contraoferta
-app.post(
-  "/api/offers/:offerId/respond",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const offerId = parsePositiveInt(req.params.offerId);
-      if (!offerId) {
-        return res.status(400).json({ error: "ID de oferta inválido." });
-      }
-      const { action, note = "" } = req.body || {};
-
-      if (!["ACCEPT", "REJECT"].includes(action)) {
-        return res
-          .status(400)
-          .json({ error: "Acción inválida (ACCEPT o REJECT)." });
-      }
-
-      const { rows } = await pool.query(
-        "SELECT * FROM public.item_offers WHERE id = $1",
-        [offerId]
-      );
-      if (rows.length === 0) {
-        return res.status(404).json({ error: "Oferta no encontrada." });
-      }
-
-      const offer = rows[0];
-      const isSeller = req.currentUser.id === offer.seller_user_id;
-      const isBuyer = req.currentUser.id === offer.buyer_user_id;
-
-      if (!isSeller && !isBuyer) {
-        return res.status(403).json({ error: "No participas en esta oferta." });
-      }
-
-      const actorRole = isSeller ? "SELLER" : "BUYER";
-      const nextStatus = action === "ACCEPT" ? "ACCEPTED" : "REJECTED";
-
-      const { rows: updated } = await pool.query(
-        `UPDATE public.item_offers
-         SET status = $1,
-             updated_at = now()
-         WHERE id = $2
-         RETURNING *`,
-        [nextStatus, offerId]
-      );
-
-      await pool.query(
-        `INSERT INTO public.offer_history_logs (
-           offer_id, actor_role, actor_user_id, action_type, amount, quantity, note
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          offerId,
-          actorRole,
-          req.currentUser.id,
-          nextStatus,
-          offer.offer_amount,
-          offer.quantity,
-          note,
-        ]
-      );
-
-      res.json({
-        message: `Oferta ${nextStatus.toLowerCase()}.`,
-        offer: updated[0],
-      });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Bitácora cronológica de una oferta
-app.get(
-  "/api/offers/:offerId/timeline",
-  loadUserContext,
-  requireApprovedAccess,
-  async (req, res) => {
-    try {
-      const offerId = parsePositiveInt(req.params.offerId);
-      if (!offerId) {
-        return res.status(400).json({ error: "ID de oferta inválido." });
-      }
-      const { rows: offerRows } = await pool.query(
-        "SELECT * FROM public.item_offers WHERE id = $1",
-        [offerId]
-      );
-      if (offerRows.length === 0) {
-        return res.status(404).json({ error: "Oferta no encontrada." });
-      }
-
-      const offer = offerRows[0];
-      const allowed =
-        isAdminUser(req.currentUser) ||
-        req.currentUser.id === offer.buyer_user_id ||
-        req.currentUser.id === offer.seller_user_id;
-
-      if (!allowed) {
-        return res
-          .status(403)
-          .json({ error: "No autorizado para ver esta bitácora." });
-      }
-
-      const { rows: logs } = await pool.query(
-        `SELECT *
-         FROM public.offer_history_logs
-         WHERE offer_id = $1
-         ORDER BY created_at ASC, id ASC`,
-        [offerId]
-      );
-
-      res.json({ offer, timeline: logs });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
-  }
-);
-
-// Suscripciones PayPal para clientes subastadores
-app.post("/api/subscriptions/create", async (req, res) => {
-  try {
-    const {
-      email,
-      fullName,
-      countryCode = "GT",
-      planCode = "SELLER_BASIC",
-      legalConsent = null,
-    } = req.body || {};
-
-    const authUser = await resolveUser(req);
-    const effectiveEmail = (authUser?.email || email || "").trim().toLowerCase();
-    const effectiveName = (authUser?.full_name || fullName || "").trim();
-
-    if (!effectiveEmail || !effectiveName) {
-      return res
-        .status(400)
-        .json({ error: "email y fullName son obligatorios." });
-    }
-
-    const planResult = await pool.query(
-      `SELECT code, name, paypal_plan_id FROM subscription_plans WHERE code = $1`,
-      [planCode]
-    );
-
-    if (planResult.rowCount === 0) {
-      return res
-        .status(404)
-        .json({ error: "Plan de suscripción no encontrado." });
-    }
-
-    const plan = planResult.rows[0];
-
-    const userResult = await pool.query(
-      `INSERT INTO users (email, full_name, country_code, role, role_type)
-       VALUES ($1, $2, $3, 'SELLER_PENDING', $4)
-       ON CONFLICT (email)
-       DO UPDATE SET
-         full_name = EXCLUDED.full_name,
-         country_code = EXCLUDED.country_code,
-         role_type = CASE WHEN users.role_type = 'ADMIN' THEN 'ADMIN' ELSE EXCLUDED.role_type END
-       RETURNING id, email, full_name, country_code, role, role_type`,
-      [effectiveEmail, effectiveName, countryCode, plan.code]
-    );
-    const user = userResult.rows[0];
-
-    const accessToken = await getPayPalAccessToken();
-    const frontendUrl =
-      allowedOrigins[0] && allowedOrigins[0] !== "*"
-        ? allowedOrigins[0]
-        : "https://subastalatam.onrender.com";
-
-    const ppRes = await fetch(`${PAYPAL_API_BASE}/v1/billing/subscriptions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        plan_id: plan.paypal_plan_id,
-        custom_id: String(user.id),
-        subscriber: {
-          name: { given_name: user.full_name },
-          email_address: user.email,
-        },
-        application_context: {
-          brand_name: "SubastaLatam",
-          user_action: "SUBSCRIBE_NOW",
-          return_url: `${frontendUrl}?subscription=success`,
-          cancel_url: `${frontendUrl}?subscription=cancel`,
-        },
+  const shippingUsd = !selectedItem
+    ? 0
+    : selectedItem.category === "Alquiler de Vehículos" ||
+      selectedItem.category === "Casas de Playa" ||
+      selectedItem.category === "Venta de Casas"
+    ? 0
+    : activeCarrier.baseRateUsd || selectedItem.shippingUsd || 0;
+
+  const effectiveSubtotalUsd =
+    checkoutAmountUsd !== null
+      ? Math.max(0, checkoutAmountUsd - shippingUsd)
+      : currentBidUsd;
+  const computedTotalUsd =
+    checkoutAmountUsd !== null ? checkoutAmountUsd : currentBidUsd + shippingUsd;
+
+  const checkoutCategoryId = resolveFeeCategoryId(
+    selectedItem?.category,
+    selectedItem?.mode,
+    selectedItem?.status
+  );
+  const checkoutOperationType = resolveOperationType(selectedItem);
+  const activePlanId = subscriptionAccess.planCode || "CATALOG_FREE";
+
+  const checkoutLegalPreview = useMemo(
+    () =>
+      buildTransactionClauses({
+        countryCode: country.code,
+        role: "BUYER",
+        operationType: checkoutOperationType,
+        planId: activePlanId,
+        categoryId: checkoutCategoryId,
+        grossAmountUsd: effectiveSubtotalUsd,
+        shippingUsd,
       }),
-    });
+    [
+      country.code,
+      checkoutOperationType,
+      activePlanId,
+      checkoutCategoryId,
+      effectiveSubtotalUsd,
+      shippingUsd,
+    ]
+  );
 
-    if (!ppRes.ok) {
-      const errText = await ppRes.text();
-      return res
-        .status(502)
-        .json({ error: `PayPal rechazó la suscripción: ${errText}` });
-    }
+  const selectedSubPlan =
+    SELLER_PLANS.find((p) => p.code === selectedSubPlanCode) || SELLER_PLANS[0];
 
-    const ppSub = await ppRes.json();
-    const approveLink = ppSub.links?.find((l) => l.rel === "approve")?.href;
+  const publishGrossUsd =
+    Number.isFinite(parseFloat(newPriceLocal)) && parseFloat(newPriceLocal) > 0
+      ? parseFloat(newPriceLocal) / country.rate
+      : 0;
+  const publishShippingUsd =
+    Number.isFinite(parseFloat(newShippingLocal)) && parseFloat(newShippingLocal) > 0
+      ? parseFloat(newShippingLocal) / country.rate
+      : 0;
+  const publishCategoryId = resolveFeeCategoryId(newCategory, newMode);
+  const publishOperationType =
+    newMode === "Alquiler" ||
+    publishCategoryId === "REAL_ESTATE_SALE" ||
+    publishCategoryId === "REAL_ESTATE_RENTAL"
+      ? "DEPOSIT_RESERVATION"
+      : "AUCTION_PURCHASE";
 
-    await pool.query(
-      `INSERT INTO subscriptions (user_id, plan_code, paypal_subscription_id, status)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (paypal_subscription_id)
-       DO UPDATE SET status = EXCLUDED.status, updated_at = CURRENT_TIMESTAMP`,
-      [user.id, plan.code, ppSub.id, ppSub.status || "APPROVAL_PENDING"]
-    );
+  const offerGrossUsd =
+    Number.isFinite(parseFloat(offerAmountInput)) && parseFloat(offerAmountInput) > 0
+      ? parseFloat(offerAmountInput) / country.rate
+      : currentBidUsd;
 
-    await writeLog({
-      eventType: "SUSCRIPCION_INICIADA",
-      actor: user.email,
-      countryCode: user.country_code,
-      detail: `Suscripción ${ppSub.id} creada para plan ${plan.code} (legal=${legalConsent?.clauseVersion || "N/D"}).`,
-    });
+  const allNavItems = [
+    { id: "marketplace", label: "Marketplace", icon: null },
+    { id: "subscriptions", label: "Suscripciones", icon: Crown },
+    { id: "creators", label: "Creadores", icon: Share2 },
+    { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
+    { id: "high_value", label: "Live Casas y Vehículos", icon: Building2, isLive: true },
+    { id: "analytics", label: "Analítica IA", icon: BarChart3 },
+    { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
+    { id: "purchases", label: "Mis compras", icon: PackageCheck },
+    { id: "wallet", label: "Billetera Live", icon: Wallet },
+    { id: "rentals", label: "Alquiler y Casas", icon: Building2 },
+    { id: "publish", label: "Publicar", icon: PlusCircle },
+    { id: "carriers", label: "Transporte", icon: Truck },
+    { id: "support", label: "Soporte y Bitácoras", icon: Headphones },
+    { id: "admin", label: "Admin", icon: LayoutDashboard },
+  ];
 
-    return res.json({
-      subscriptionId: ppSub.id,
-      status: ppSub.status,
-      approveUrl: approveLink,
-    });
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
-});
+  const buyerNavItems = [
+    { id: "marketplace", label: "Marketplace", icon: null },
+    { id: "live", label: "Subastas Live", icon: Radio, isLive: true },
+    { id: "high_value", label: "Live Casas y Vehículos", icon: Building2, isLive: true },
+    { id: "purchases", label: "Mis compras y Tracking", icon: PackageCheck },
+    { id: "auth", label: "Mi cuenta", icon: ShieldCheck },
+  ];
 
-app.get("/api/me/can-auction", async (req, res) => {
-  try {
-    const authUser = await resolveUser(req);
-    const email = (authUser?.email || req.query.email || "")
-      .toString()
-      .trim()
-      .toLowerCase();
-    if (!email) {
-      return res
-        .status(400)
-        .json({ canCreateAuction: false, reason: "Falta email." });
-    }
+  const navItems = isBuyerOnly ? buyerNavItems : allNavItems;
 
-    const result = await pool.query(
-      `SELECT s.status, s.plan_code, s.current_period_end, p.max_active_auctions, p.allows_live,
-              u.account_status, u.can_sell, u.can_broadcast_live
-       FROM users u
-       JOIN subscriptions s ON s.user_id = u.id
-       JOIN subscription_plans p ON p.code = s.plan_code
-       WHERE LOWER(u.email) = $1
-       ORDER BY s.updated_at DESC
-       LIMIT 1`,
-      [email]
-    );
+  const headerLabel = currentUser
+    ? `${getUserDisplayName(currentUser).split(" ")[0] || "Cuenta"}${
+        isAdminSession ? " · Admin" : ""
+      }`
+    : "Iniciar sesión / Registro";
 
-    if (result.rowCount === 0) {
-      return res.json({
-        canCreateAuction: false,
-        status: "NONE",
-        reason: "No tienes una suscripción activa para crear subastas.",
-      });
-    }
+  return (
+    <div className="sl-shell">
+      <header className="sl-header">
+        <div className="sl-container sl-header-top">
+          <button
+            type="button"
+            onClick={() => setView("marketplace")}
+            className="sl-brand"
+            style={{ gap: 10 }}
+          >
+            <img
+              src="/logo-subastalatam.gif?v=1"
+              alt="SubastaLatam"
+              style={{
+                height: 36,
+                width: "auto",
+                objectFit: "contain",
+                display: "block",
+              }}
+            />
+            <span className="sl-currency-pill">
+              <Globe size={13} />
+              {country.currency}
+            </span>
+          </button>
 
-    const sub = result.rows[0];
-    const isActive = sub.status === "ACTIVE";
+          <div className="sl-header-actions">
+            <label className="sl-country-box">
+              <span>{country.flag}</span>
+              <select
+                value={countryCode}
+                onChange={(e) => {
+                  setCountryCode(e.target.value);
+                  setCheckoutAmountUsd(null);
+                  setPaymentSuccess(false);
+                  setPaypalReceipt(null);
+                  setAcceptedPolicies(false);
+                  setAcceptedPublishLegal(false);
+                  setAcceptedSubLegal(false);
+                  setAcceptedRegLegal(false);
+                  setAcceptedOfferLegal(false);
+                }}
+                aria-label="Seleccionar país de Latinoamérica, Centroamérica, México o el Caribe"
+                className="sl-country-select"
+              >
+                {Object.values(COUNTRIES).map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name} ({c.currency})
+                  </option>
+                ))}
+              </select>
+            </label>
 
-    return res.json({
-      canCreateAuction: isActive,
-      status: sub.status,
-      planCode: sub.plan_code,
-      maxActiveAuctions: sub.max_active_auctions,
-      allowsLive: isActive && sub.allows_live,
-      currentPeriodEnd: sub.current_period_end,
-      accountStatus: sub.account_status,
-      canSell: Boolean(sub.can_sell),
-      canBroadcastLive: Boolean(sub.can_broadcast_live),
-    });
-  } catch (err) {
-    return res
-      .status(500)
-      .json({ canCreateAuction: false, error: err.message });
-  }
-});
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMessage("");
+                setAuthError("");
+                setView("auth");
+              }}
+              className="sl-btn sl-btn-light"
+            >
+              {currentUser ? (
+                <ShieldCheck size={14} color="#059669" />
+              ) : (
+                <UserPlus size={14} />
+              )}
+              <span>{headerLabel}</span>
+            </button>
 
-app.post("/api/webhooks/paypal", async (req, res) => {
-  try {
-    const verified = await verifyPayPalWebhookSignature(req);
-    if (!verified) {
-      return res.status(401).json({ error: "Firma de webhook PayPal inválida." });
-    }
+            {currentUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMessage("");
+                  setAuthError("");
+                  setView("auth");
+                }}
+                className="sl-btn sl-btn-light"
+                title="Ver o configurar tu forma de pago"
+                style={{
+                  borderColor: hasPaymentMethod ? "#10b981" : "#f59e0b",
+                  color: hasPaymentMethod ? "#065f46" : "#92400e",
+                }}
+              >
+                <Wallet size={14} />
+                <span>{hasPaymentMethod ? "Pago listo" : "Forma de pago"}</span>
+              </button>
+            )}
 
-    const event = req.body;
-    const eventType = event?.event_type || "";
-    const resource = event?.resource || {};
-    const subId = resource.id || resource.billing_agreement_id;
+            {currentUser && (
+              <button
+                type="button"
+                onClick={() => handleLogout()}
+                className="sl-btn sl-btn-light"
+                title="Cerrar sesión"
+              >
+                <LogOut size={14} />
+                <span>Salir</span>
+              </button>
+            )}
 
-    if (subId) {
-      let mappedStatus = null;
-      if (
-        eventType === "BILLING.SUBSCRIPTION.ACTIVATED" ||
-        eventType === "PAYMENT.SALE.COMPLETED"
-      ) {
-        mappedStatus = "ACTIVE";
-      } else if (eventType === "BILLING.SUBSCRIPTION.SUSPENDED") {
-        mappedStatus = "SUSPENDED";
-      } else if (
-        eventType === "BILLING.SUBSCRIPTION.CANCELLED" ||
-        eventType === "BILLING.SUBSCRIPTION.EXPIRED"
-      ) {
-        mappedStatus = "CANCELLED";
-      }
+            {!isBuyerOnly && (
+              <button
+                type="button"
+                onClick={() => setView("subscriptions")}
+                className="sl-btn sl-btn-primary"
+              >
+                <Wallet size={14} />
+                <span>Suscribirse</span>
+              </button>
+            )}
+          </div>
+        </div>
 
-      if (mappedStatus) {
-        const nextPeriodEnd = resource.billing_info?.next_billing_time || null;
-        const { rows: updatedSubs } = await pool.query(
-          `UPDATE subscriptions
-           SET status = $1,
-               current_period_end = COALESCE($2::timestamp, current_period_end),
-               updated_at = CURRENT_TIMESTAMP
-           WHERE paypal_subscription_id = $3
-           RETURNING user_id, plan_code`,
-          [mappedStatus, nextPeriodEnd, subId]
-        );
+        <div className="sl-nav-wrap">
+          <nav className="sl-container sl-nav">
+            {navItems.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = view === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    if (tab.id === "publish") {
+                      setPublishError("");
+                      setPublishSuccess("");
+                    }
+                    setView(tab.id);
+                  }}
+                  className={`sl-nav-btn ${isActive ? "is-active" : ""} ${
+                    tab.isLive ? "is-live" : ""
+                  }`}
+                >
+                  {Icon && <Icon size={14} />}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </header>
 
-        if (
-          eventType === "PAYMENT.SALE.COMPLETED" &&
-          mappedStatus === "ACTIVE" &&
-          updatedSubs[0]?.user_id
-        ) {
-          const paidUsd = Number(
-            resource.amount?.total ||
-              resource.billing_info?.last_payment?.amount?.value ||
-              (updatedSubs[0].plan_code === "SELLER_LIVE_PRO" ? 49 : 19)
-          );
-          const billingMonth = new Date().toISOString().slice(0, 7);
-          const refKey = `sub_${subId}_${billingMonth}`;
-          await creditAffiliateCommission(pool, {
-            referredUserId: updatedSubs[0].user_id,
-            sourceType: "SUBSCRIPTION_PAYMENT",
-            referenceId: refKey,
-            grossAmountUsd: paidUsd,
-            notes: `Suscripción ${updatedSubs[0].plan_code} (${eventType})`,
-          });
+      <main className="sl-main">
+        <div className="sl-container">
+          {view === "creators" && (
+            <AffiliateCreatorStudio
+              currentUser={currentUser}
+              isAdmin={isAdminSession}
+              country={country}
+              onGoToAuth={() => {
+                setAuthMessage("");
+                setAuthError("");
+                setView("auth");
+              }}
+              onNotify={(msg) =>
+                addLog({
+                  type: "PROGRAMA_CREADORES",
+                  actor: activeActorEmail,
+                  detail: msg,
+                })
+              }
+            />
+          )}
+
+          {view === "wallet" && (
+            <WalletPowerPanel
+              apiUrl={API_URL}
+              currentUser={currentUser}
+              country={country}
+              onGoToAuth={() => {
+                setAuthMessage("");
+                setAuthError("");
+                setView("auth");
+              }}
+              onNotify={(msg) =>
+                addLog({
+                  type: "BILLETERA_LIVE",
+                  actor: activeActorEmail,
+                  detail: msg,
+                })
+              }
+            />
+          )}
+
+                    {view === "subscriptions" && (
+            <div className="sl-stack">
+              <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+                <div>
+                  <p className="sl-card-cat" style={{ color: "var(--accent)" }}>
+                    Planes para Clientes Subastadores · {country.flag} {country.name} (
+                    {country.currency})
+                  </p>
+                  <h1 className="sl-section-title">
+                    Activa tu suscripción con PayPal para crear subastas
+                  </h1>
+                  <p className="sl-section-sub">
+                    Estado actual: <strong>{subscriptionAccess.status}</strong>
+                    {subscriptionAccess.planCode
+                      ? ` · Plan: ${subscriptionAccess.planCode}`
+                      : ""}
+                  </p>
+                </div>
+
+                {!API_URL && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      padding: 12,
+                      background: "#fffbeb",
+                      borderColor: "#fcd34d",
+                      color: "#92400e",
+                      fontSize: 12,
+                    }}
+                  >
+                    Configura <code>VITE_API_URL</code> en tu servicio frontend de Render
+                    apuntando a tu backend para procesar suscripciones reales con PayPal.
+                  </div>
+                )}
+
+                {subStatusMessage && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      padding: 12,
+                      background: "#eff6ff",
+                      borderColor: "#bfdbfe",
+                      color: "#1e3a8a",
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {subStatusMessage}
+                  </div>
+                )}
+
+                <div className="sl-grid-2" style={{ gap: 12 }}>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Nombre completo o negocio *
+                    </label>
+                    <input
+                      type="text"
+                      value={subFullName}
+                      onChange={(e) => setSubFullName(e.target.value)}
+                      placeholder="Nombre del cliente subastador"
+                      className="sl-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Correo electrónico *
+                    </label>
+                    <input
+                      type="email"
+                      value={subEmail}
+                      onChange={(e) => setSubEmail(e.target.value)}
+                      placeholder="cliente@correo.com"
+                      className="sl-input"
+                    />
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => refreshSubscriptionAccess(subEmail)}
+                    className="sl-btn sl-btn-light"
+                  >
+                    Verificar estado de suscripción
+                  </button>
+                  <select
+                    value={selectedSubPlanCode}
+                    onChange={(e) => {
+                      setSelectedSubPlanCode(e.target.value);
+                      setAcceptedSubLegal(false);
+                    }}
+                    aria-label="Plan seleccionado para revisar cláusulas"
+                    className="sl-select"
+                    style={{ maxWidth: 260 }}
+                  >
+                    {SELLER_PLANS.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        Cláusulas del plan: {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <LegalTermsGate
+                countryCode={country.code}
+                role="SELLER"
+                operationType="SUBSCRIPTION_ACTIVATION"
+                planId={selectedSubPlan.code}
+                categoryId="LIVE_AUCTION"
+                grossAmountUsd={selectedSubPlan.priceUsd}
+                shippingUsd={0}
+                accessState={currentUser ? accessState : null}
+                accepted={acceptedSubLegal}
+                onAcceptedChange={setAcceptedSubLegal}
+                onConsentRecorded={handleRecordLegalConsent}
+              />
+
+              <div className="sl-grid-2" style={{ gap: 20 }}>
+                {SELLER_PLANS.map((plan) => {
+                  const isSelected = selectedSubPlanCode === plan.code;
+                  return (
+                    <article
+                      key={plan.code}
+                      className="sl-card"
+                      style={
+                        isSelected
+                          ? {
+                              borderColor: "var(--brand)",
+                              boxShadow: "0 0 0 2px rgba(37,99,235,0.12)",
+                            }
+                          : undefined
+                      }
+                    >
+                      <div className="sl-card-body">
+                        <p className="sl-card-cat">{plan.code}</p>
+                        <h2 className="sl-card-title" style={{ fontSize: 18 }}>
+                          {plan.name}
+                        </h2>
+                        <p className="sl-card-desc">{plan.description}</p>
+                        <p className="sl-card-meta">
+                          Máximo subastas activas:{" "}
+                          <strong>{plan.maxActiveAuctions}</strong> · Live:{" "}
+                          <strong>{plan.allowsLive ? "Incluido" : "No incluido"}</strong> ·
+                          Comisión base: <strong>{plan.commissionRatePercent}%</strong> (-
+                          {plan.commissionDiscountPercent}% desc.)
+                        </p>
+                      </div>
+                      <div className="sl-card-foot">
+                        <p className="sl-price-label">Tarifa mensual en {country.currency}</p>
+                        <p className="sl-price">
+                          {formatCountryMoney(plan.priceUsd, country)}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={isSubscribing}
+                          onClick={() => handleStartSellerSubscription(plan.code)}
+                          className="sl-btn sl-btn-primary"
+                          style={{ width: "100%" }}
+                        >
+                          <Wallet size={14} />
+                          {isSubscribing
+                            ? "Redirigiendo a PayPal..."
+                            : isSelected
+                            ? `Suscribirse con PayPal (${plan.name})`
+                            : `Seleccionar ${plan.name} y revisar cláusulas`}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {view === "marketplace" && (
+            <div className="sl-stack">
+              <section className="sl-hero">
+                <div>
+                  <div className="sl-hero-tag">
+                    <Sparkles size={14} />
+                    <span>
+                      {country.region} · {country.flag} {country.name} · Pagos en{" "}
+                      {country.currency} con PayPal (
+                      {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
+                    </span>
+                  </div>
+                  <h1>
+                    Subastas, Live, Mejor Oferta, Vehículos, Moda y Casas en{" "}
+                    <span>{country.name}</span>
+                  </h1>
+                  <p>
+                    Compra directa, puja en tiempo real con cobro automático en Live y
+                    prueba verificable SHA-256, negocia con <strong>Mejor oferta</strong> y
+                    gestiona envíos en{" "}
+                    <strong>
+                      {country.symbol} ({country.currency})
+                    </strong>{" "}
+                    con custodia hasta entrega confirmada y analítica IA.
+                  </p>
+                  <div className="sl-hero-actions">
+                    <button
+                      type="button"
+                      onClick={() => setView("live")}
+                      className="sl-btn sl-btn-live"
+                    >
+                      <Radio size={15} />
+                      Entrar a Live ({country.code})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setView("creators")}
+                      className="sl-btn sl-btn-light"
+                    >
+                      <Share2 size={15} />
+                      Programa Creadores
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPublishError("");
+                        setPublishSuccess("");
+                        setView("publish");
+                      }}
+                      className="sl-btn sl-btn-ghost-white"
+                    >
+                      Publicar lote
+                    </button>
+                  </div>
+                </div>
+
+                <div className="sl-hero-stats">
+                  <div className="sl-stat-card">
+                    <p className="sl-stat-label">Moneda local activa</p>
+                    <p className="sl-stat-value">
+                      {country.symbol} · {country.currency}
+                    </p>
+                    <p className="sl-stat-sub">Conversión automática por país</p>
+                  </div>
+                  <div className="sl-stat-card">
+                    <p className="sl-stat-label">Estado de validación</p>
+                    <p className="sl-stat-value">{accessState.account_status}</p>
+                    <p className="sl-stat-sub">
+                      {accessState.can_buy
+                        ? "Compra y ofertas habilitadas"
+                        : "Requiere validación admin para comprar"}
+                    </p>
+                  </div>
+                  <div className="sl-stat-card">
+                    <p className="sl-stat-label">Pasarela y Catálogo</p>
+                    <p className="sl-stat-value">
+                      {runtimeConfig.paypalEnv === "live"
+                        ? "PayPal LIVE"
+                        : "PayPal Sandbox"}
+                    </p>
+                    <p className="sl-stat-sub">
+                      {runtimeConfig.productionCleanMode
+                        ? "PostgreSQL + Custodia Escrow"
+                        : "Modo vista previa"}
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              <section className="sl-panel sl-stack" style={{ gap: 12 }}>
+                <div className="sl-search-row">
+                  <div className="sl-search-wrap">
+                    <Search size={16} className="sl-search-icon" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={`Buscar vehículos, ropa, servicios, casas o subastas en ${country.name} (${country.currency})...`}
+                      className="sl-input sl-input-search"
+                    />
+                  </div>
+                  {(searchQuery ||
+                    selectedFormatFilter !== "ALL" ||
+                    selectedConditionFilter !== "ALL" ||
+                    maxPriceLocalFilter) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setSelectedFormatFilter("ALL");
+                        setSelectedConditionFilter("ALL");
+                        setMaxPriceLocalFilter("");
+                      }}
+                      className="sl-btn sl-btn-light"
+                    >
+                      Limpiar filtros
+                    </button>
+                  )}
+                </div>
+
+                <div className="sl-grid-3" style={{ gap: 10 }}>
+                  <select
+                    value={selectedFormatFilter}
+                    onChange={(e) => setSelectedFormatFilter(e.target.value)}
+                    aria-label="Filtrar por modalidad de compra"
+                    className="sl-select"
+                  >
+                    <option value="ALL">Modalidad: Todas</option>
+                    <option value="Subasta / Live">Subasta / Live</option>
+                    <option value="Venta directa">Compra directa / PayPal</option>
+                    <option value="Mejor oferta">Mejor oferta</option>
+                    <option value="Compra directa y Mejor oferta">
+                      Compra directa y Mejor oferta
+                    </option>
+                    <option value="Alquiler">Alquiler</option>
+                  </select>
+
+                  <select
+                    value={selectedConditionFilter}
+                    onChange={(e) => setSelectedConditionFilter(e.target.value)}
+                    aria-label="Filtrar por condición"
+                    className="sl-select"
+                  >
+                    <option value="ALL">Condición: Todas</option>
+                    <option value="Nuevo">Nuevo</option>
+                    <option value="Usado">Usado</option>
+                    <option value="Disponible">Disponible / Servicio</option>
+                  </select>
+
+                  <input
+                    type="number"
+                    step="any"
+                    value={maxPriceLocalFilter}
+                    onChange={(e) => setMaxPriceLocalFilter(e.target.value)}
+                    placeholder={`Precio máximo (${country.currency})`}
+                    className="sl-input"
+                  />
+                </div>
+
+                <div className="sl-cats">
+                  {CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`sl-cat-btn ${
+                        selectedCategory === cat ? "is-active" : ""
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section>
+                <div className="sl-section-head">
+                  <div>
+                    <h2 className="sl-section-title">
+                      {showAllCountriesCatalog
+                        ? "Publicaciones en toda Latinoamérica"
+                        : `Publicaciones en ${country.flag} ${country.name}`}
+                    </h2>
+                    <p className="sl-section-sub">
+                      {listingsLoading
+                        ? "Sincronizando catálogo real..."
+                        : `${filteredListings.length} publicación(es) disponible(s) · Precios en ${country.currency}`}
+                    </p>
+                  </div>
+                  {API_URL && (
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="sl-btn sl-btn-light"
+                        onClick={() => setShowAllCountriesCatalog((v) => !v)}
+                      >
+                        <Globe size={14} />
+                        {showAllCountriesCatalog
+                          ? `Solo ${country.name}`
+                          : "Ver todos los países"}
+                      </button>
+                      <button
+                        type="button"
+                        className="sl-btn sl-btn-light"
+                        onClick={() =>
+                          loadCatalogListings(countryCode, showAllCountriesCatalog)
+                        }
+                        disabled={listingsLoading}
+                      >
+                        <RefreshCw size={14} />
+                        Actualizar
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {listingsError && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      marginBottom: 14,
+                      background: "#fff1f2",
+                      borderColor: "#fecdd3",
+                      color: "#9f1239",
+                      fontSize: 13,
+                    }}
+                  >
+                    {listingsError}
+                  </div>
+                )}
+
+                {!listingsLoading && filteredListings.length === 0 ? (
+                  <div
+                    className="sl-panel sl-stack"
+                    style={{
+                      alignItems: "center",
+                      textAlign: "center",
+                      padding: 36,
+                      gap: 12,
+                    }}
+                  >
+                    <h3 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
+                      Aún no hay publicaciones activas{" "}
+                      {showAllCountriesCatalog ? "en el catálogo" : `en ${country.name}`}
+                    </h3>
+                    <p className="sl-card-desc" style={{ maxWidth: 480, margin: 0 }}>
+                      El catálogo está conectado en modo producción limpio sin datos de
+                      prueba. Publica el primer producto con foto real o cambia el filtro
+                      para ver otros países.
+                    </p>
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPublishError("");
+                          setPublishSuccess("");
+                          setView("publish");
+                        }}
+                        className="sl-btn sl-btn-primary"
+                      >
+                        <PlusCircle size={15} />
+                        Publicar primer producto
+                      </button>
+                      {!showAllCountriesCatalog && API_URL && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllCountriesCatalog(true)}
+                          className="sl-btn sl-btn-light"
+                        >
+                          Ver todos los países
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="sl-grid-3">
+                    {filteredListings.map((item) => {
+                      const bidUsd = activeBidByItem[item.id] || item.basePriceUsd;
+                      const isWatched = watchlist.includes(item.id);
+                      return (
+                        <article key={item.id} className="sl-card">
+                          <div>
+                            <div className="sl-card-media">
+                              <img src={item.image} alt={item.title} />
+                              <div className="sl-badges">
+                                <span className="sl-badge">{item.mode}</span>
+                                <span
+                                  className={`sl-badge ${
+                                    item.status === "LIVE"
+                                      ? "sl-badge-live"
+                                      : "sl-badge-ok"
+                                  }`}
+                                >
+                                  {item.status}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => toggleWatchlist(item.id)}
+                                aria-label="Guardar en seguimiento"
+                                className="sl-fav-btn"
+                              >
+                                <Heart
+                                  size={15}
+                                  color={isWatched ? "#e11d48" : "#334155"}
+                                  fill={isWatched ? "#e11d48" : "none"}
+                                />
+                              </button>
+                            </div>
+
+                            <div className="sl-card-body">
+                              <p className="sl-card-cat">
+                                {item.category} · {item.countryCode || country.code}
+                              </p>
+                              <h3 className="sl-card-title">{item.title}</h3>
+                              <p className="sl-card-desc">{item.materialOrSpec}</p>
+                              <p className="sl-card-meta">
+                                {item.timeLeft} · {item.brand}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="sl-card-foot">
+                            <p className="sl-price-label">
+                              {item.unitLabel
+                                ? `Tarifa por ${item.unitLabel}`
+                                : "Precio / Puja actual"}
+                            </p>
+                            <p className="sl-price">
+                              {formatCountryMoney(bidUsd, country)}
+                            </p>
+                            <div className="sl-card-actions">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedItemId(item.id);
+                                  setOfferFeedback("");
+                                  setAcceptedOfferLegal(false);
+                                  trackBehaviorEvent("VIEW_LISTING", {
+                                    categorySlug: item.category || "",
+                                    listingId: item.dbId || item.id,
+                                  });
+                                  trackMarketingEvent("ViewContent", {
+                                    contentId: item.dbId || item.id,
+                                    contentName: item.title,
+                                    contentCategory: item.category,
+                                    value: Number((bidUsd * country.rate).toFixed(2)),
+                                    currency: country.currency,
+                                  });
+                                  setView("item");
+                                }}
+                                className="sl-btn sl-btn-dark"
+                              >
+                                Ver / Ofertar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedItemId(item.id);
+                                  setView("live");
+                                }}
+                                className="sl-btn sl-btn-live"
+                              >
+                                Live
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openCheckoutForItem(item, null)}
+                                className="sl-btn sl-btn-primary"
+                              >
+                                PayPal
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {view === "item" && (
+            <div className="sl-stack">
+              <button
+                type="button"
+                onClick={() => setView("marketplace")}
+                className="sl-btn sl-btn-light"
+                style={{ width: "fit-content" }}
+              >
+                <ArrowLeft size={15} />
+                Volver al Marketplace
+              </button>
+
+              {!selectedItem ? (
+                <div className="sl-panel">
+                  <p className="sl-card-desc">
+                    Selecciona una publicación desde el Marketplace para ver sus detalles.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="sl-panel sl-grid-2" style={{ gap: 28, padding: 24 }}>
+                    <div className="sl-card-media" style={{ height: 360, borderRadius: 14 }}>
+                      <img src={selectedItem.image} alt={selectedItem.title} />
+                    </div>
+                    <div
+                      className="sl-stack"
+                      style={{ gap: 14, justifyContent: "space-between" }}
+                    >
+                      <div>
+                        <span className="sl-currency-pill">
+                          {selectedItem.category} · {selectedItem.mode} · {country.name}
+                        </span>
+                        <h1 style={{ margin: "12px 0 8px", fontSize: 24, fontWeight: 900 }}>
+                          {selectedItem.title}
+                        </h1>
+                        <p style={{ margin: 0, color: "var(--muted)", fontSize: 13.5 }}>
+                          {selectedItem.materialOrSpec}
+                        </p>
+                        <div
+                          className="sl-panel"
+                          style={{ marginTop: 14, background: "var(--surface-soft)" }}
+                        >
+                          <p className="sl-price-label">Valor en {country.currency}</p>
+                          <p className="sl-price" style={{ margin: "4px 0 0", fontSize: 22 }}>
+                            {formatCountryMoney(currentBidUsd, country)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {!accessState.can_buy && (
+                        <div
+                          className="sl-panel"
+                          style={{
+                            padding: 12,
+                            background: "#fffbeb",
+                            borderColor: "#fcd34d",
+                            color: "#92400e",
+                            fontSize: 12,
+                          }}
+                        >
+                          <Lock size={14} style={{ display: "inline", marginRight: 6 }} />
+                          Puedes ver la publicación, pero para comprar o enviar una oferta tu
+                          cuenta debe iniciar sesión y estar aprobada por el administrador.
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={handleSendBestOffer}
+                        className="sl-panel sl-stack"
+                        style={{ gap: 8, background: "var(--surface-soft)" }}
+                      >
+                        <strong style={{ fontSize: 13 }}>Mejor oferta al vendedor</strong>
+                        <div className="sl-grid-2" style={{ gap: 8 }}>
+                          <input
+                            type="number"
+                            step="any"
+                            value={offerAmountInput}
+                            onChange={(e) => setOfferAmountInput(e.target.value)}
+                            placeholder={`Tu oferta (${country.currency})`}
+                            className="sl-input"
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            value={offerQtyInput}
+                            onChange={(e) => setOfferQtyInput(e.target.value)}
+                            placeholder="Cantidad"
+                            className="sl-input"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={offerMsgInput}
+                          onChange={(e) => setOfferMsgInput(e.target.value)}
+                          placeholder="Mensaje opcional para el vendedor..."
+                          className="sl-input"
+                        />
+                        <button type="submit" className="sl-btn sl-btn-dark">
+                          Enviar oferta y notificar al vendedor
+                        </button>
+                        {offerFeedback && (
+                          <p className="sl-card-meta" style={{ color: "var(--brand)" }}>
+                            {offerFeedback}
+                          </p>
+                        )}
+                      </form>
+
+                      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => setView("live")}
+                          className="sl-btn sl-btn-live"
+                        >
+                          Entrar a SubastaLatam Live
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCheckoutForItem(selectedItem, null)}
+                          className="sl-btn sl-btn-primary"
+                        >
+                          Comprar ya con PayPal ({country.currency})
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <LegalTermsGate
+                    countryCode={country.code}
+                    role="BUYER"
+                    operationType={checkoutOperationType}
+                    planId={activePlanId}
+                    categoryId={checkoutCategoryId}
+                    grossAmountUsd={offerGrossUsd}
+                    shippingUsd={shippingUsd}
+                    accessState={accessState}
+                    accepted={acceptedOfferLegal}
+                    onAcceptedChange={setAcceptedOfferLegal}
+                    onConsentRecorded={handleRecordLegalConsent}
+                  />
+                </>
+              )}
+            </div>
+          )}
+
+          {view === "offers" && (
+            <div className="sl-grid-2" style={{ gap: 20 }}>
+              <div className="sl-panel sl-stack" style={{ gap: 12 }}>
+                <h1 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
+                  Ofertas recibidas y enviadas
+                </h1>
+                {offerFeedback && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      padding: 10,
+                      background: "#eff6ff",
+                      borderColor: "#bfdbfe",
+                      fontSize: 12,
+                    }}
+                  >
+                    {offerFeedback}
+                  </div>
+                )}
+                {offersList.length === 0 ? (
+                  <p className="sl-card-desc">
+                    Aún no hay ofertas cargadas para {activeActorEmail}. Inicia sesión con
+                    tu cuenta aprobada o envía una oferta desde un lote.
+                  </p>
+                ) : (
+                  offersList.map((of) => (
+                    <div
+                      key={of.id}
+                      style={{
+                        padding: 12,
+                        borderRadius: 12,
+                        border: "1px solid var(--line)",
+                        background: "var(--surface-soft)",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 10,
+                        fontSize: 12,
+                      }}
+                    >
+                      <div>
+                        <strong>
+                          #{of.id} · {of.listing_title || `Lote #${of.listing_id}`}
+                        </strong>
+                        <div className="sl-card-meta">
+                          Monto:{" "}
+                          <strong>
+                            {of.currency_code} {of.offer_amount}
+                          </strong>{" "}
+                          · Cant: {of.quantity} · Estado:{" "}
+                          <strong>{of.status}</strong>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenOfferTimeline(of.id)}
+                        className="sl-btn sl-btn-light"
+                      >
+                        <History size={13} /> Bitácora
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="sl-panel sl-stack" style={{ gap: 12 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                    Bitácora de ofertas y contraofertas
+                  </h2>
+                  {activeOfferTimeline && (
+                    <button
+                      type="button"
+                      disabled={aiLoadingTask === "OFFER_COUNTER"}
+                      onClick={handleAiOfferCounter}
+                      className="sl-btn sl-btn-light"
+                    >
+                      <Sparkles size={13} />
+                      {aiLoadingTask === "OFFER_COUNTER"
+                        ? "Analizando..."
+                        : "Sugerir contraoferta IA"}
+                    </button>
+                  )}
+                </div>
+
+                {aiOfferResult && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      padding: 10,
+                      background: "#eff6ff",
+                      borderColor: "#bfdbfe",
+                      fontSize: 12,
+                    }}
+                  >
+                    {aiOfferResult.error || (
+                      <>
+                        <strong>IA ({aiOfferResult.source || "local"}):</strong>{" "}
+                        {aiOfferResult.summary || aiOfferResult.note}
+                        {aiOfferResult.negotiationTip && (
+                          <div className="sl-card-meta" style={{ marginTop: 4 }}>
+                            {aiOfferResult.negotiationTip}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {!activeOfferTimeline ? (
+                  <p className="sl-card-desc">
+                    Selecciona una oferta para ver su historial y contraofertar.
+                  </p>
+                ) : (
+                  <>
+                    <div
+                      className="sl-panel"
+                      style={{
+                        padding: 10,
+                        background: "var(--surface-soft)",
+                        fontSize: 12,
+                      }}
+                    >
+                      Oferta #{activeOfferTimeline.offer.id} · Estado:{" "}
+                      <strong>{activeOfferTimeline.offer.status}</strong> · Monto actual:{" "}
+                      <strong>
+                        {activeOfferTimeline.offer.currency_code}{" "}
+                        {activeOfferTimeline.offer.offer_amount}
+                      </strong>
+                    </div>
+
+                    <div className="sl-stack" style={{ gap: 8 }}>
+                      {(activeOfferTimeline.timeline || []).map((ev) => (
+                        <div
+                          key={ev.id}
+                          style={{
+                            padding: 10,
+                            borderRadius: 10,
+                            border: "1px solid var(--line)",
+                            fontSize: 12,
+                          }}
+                        >
+                          <strong>{ev.action_type}</strong> ({ev.actor_role}) —{" "}
+                          {ev.amount
+                            ? `${activeOfferTimeline.offer.currency_code} ${ev.amount}`
+                            : ""}
+                          {ev.note ? ` · "${ev.note}"` : ""}
+                        </div>
+                      ))}
+                    </div>
+
+                    <form
+                      onSubmit={handleSendCounterOffer}
+                      className="sl-stack"
+                      style={{ gap: 8 }}
+                    >
+                      <div className="sl-grid-2" style={{ gap: 8 }}>
+                        <input
+                          type="number"
+                          step="any"
+                          value={counterAmountInput}
+                          onChange={(e) => setCounterAmountInput(e.target.value)}
+                          placeholder="Monto contraoferta"
+                          className="sl-input"
+                        />
+                        <input
+                          type="text"
+                          value={counterNoteInput}
+                          onChange={(e) => setCounterNoteInput(e.target.value)}
+                          placeholder="Nota de contraoferta"
+                          className="sl-input"
+                        />
+                      </div>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        <button type="submit" className="sl-btn sl-btn-dark">
+                          Enviar contraoferta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRespondOffer("ACCEPT")}
+                          className="sl-btn sl-btn-primary"
+                        >
+                          Aceptar oferta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRespondOffer("REJECT")}
+                          className="sl-btn sl-btn-light"
+                        >
+                          Rechazar
+                        </button>
+                      </div>
+                    </form>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {view === "purchases" && (
+            <div className="sl-stack" style={{ gap: 16 }}>
+              <BuyerPurchasesTracking currentUser={currentUser} />
+
+              {ordersDualLeg.length > 0 && (
+                <div className="sl-stack" style={{ gap: 12 }}>
+                  <div
+                    className="sl-panel"
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 10,
+                    }}
+                  >
+                    <strong style={{ fontSize: 15 }}>
+                      Seguimiento Dual-Leg (EE. UU. → Miami Hub → {country.code})
+                    </strong>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() => setOrderRoleView("BUYER")}
+                        className={`sl-btn ${
+                          orderRoleView === "BUYER"
+                            ? "sl-btn-primary"
+                            : "sl-btn-light"
+                        }`}
+                      >
+                        Vista Comprador
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOrderRoleView("SELLER")}
+                        className={`sl-btn ${
+                          orderRoleView === "SELLER"
+                            ? "sl-btn-dark"
+                            : "sl-btn-light"
+                        }`}
+                      >
+                        Vista Vendedor
+                      </button>
+                    </div>
+                  </div>
+
+                  {ordersDualLeg.map((order) => (
+                    <DualLegOrderPanorama
+                      key={order.id}
+                      roleView={orderRoleView}
+                      order={order}
+                      trackingData={trackingByOrderId[order.id]}
+                      onRefreshTracking={handleRefreshOrderTracking}
+                      onOpenFeedback={(ord) => setFeedbackTargetOrder(ord)}
+                      onAssignTracking={handleAssignOrderTracking}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isBuyerOnly &&
+            ["admin", "publish", "carriers", "subscriptions", "creators", "wallet", "analytics"].includes(
+              view
+            ) && (
+              <div className="sl-panel sl-stack" style={{ gap: 12 }}>
+                <h1 className="sl-section-title">Acceso restringido a tu cuenta de comprador</h1>
+                <p className="sl-card-desc">
+                  Como comprador solo puedes navegar el Marketplace, buscar lotes, entrar a
+                  subastas Live (estando registrado), consultar Mis compras y tracking, y
+                  administrar tu cuenta.
+                </p>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => setView("marketplace")}
+                    className="sl-btn sl-btn-primary"
+                  >
+                    Ir al Marketplace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setView("purchases")}
+                    className="sl-btn sl-btn-light"
+                  >
+                    Mis compras y tracking
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {view === "live" && !isUserRegistered && (
+            <div className="sl-panel sl-stack" style={{ gap: 12 }}>
+              <h1 className="sl-section-title">Registro requerido para entrar a Subastas Live</h1>
+              <p className="sl-card-desc">
+                Debes iniciar sesión o crear tu cuenta de comprador para entrar a las salas
+                en vivo, pujar y comprar.
+              </p>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => setView("auth")}
+                  className="sl-btn sl-btn-primary"
+                >
+                  Iniciar sesión / Registrarse
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("marketplace")}
+                  className="sl-btn sl-btn-light"
+                >
+                  Seguir explorando Marketplace
+                </button>
+              </div>
+            </div>
+          )}
+
+          {view === "live" && (!isBuyerOnly || isUserRegistered) && (
+            <SubastaLatamLiveStage
+              country={country}
+              listings={listings}
+              selectedItem={selectedItem}
+              onSelectItem={(id) => setSelectedItemId(id)}
+              activeBidByItem={activeBidByItem}
+              onQuickBidUsd={(item, nextUsd) => handleLiveBidUsd(item, nextUsd)}
+              onMaxBidUsd={(item, usdVal, localVal) =>
+                handleLiveBidUsd(item, usdVal, localVal)
+              }
+              onSettleWinner={handleSettleLiveWinnerFromStage}
+              onCheckoutRetry={(item, usd) => openCheckoutForItem(item, usd)}
+              currentUser={currentUser}
+              captionsEnabled={captionsEnabled}
+              onToggleCaptions={() => setCaptionsEnabled((v) => !v)}
+              chatMessages={liveChatMessages}
+              onSendChat={handleSendLiveChatText}
+              proofStatusText={proofStatusText}
+              apiUrl={API_URL}
+              onOpenAnalytics={() => setView("analytics")}
+              hasPaymentMethod={hasPaymentMethod}
+              onRequirePaymentMethod={() => {
+                setAuthMessage("");
+                setAuthError("Debes registrar una forma de pago activa antes de pujar o comprar en Subastas Live.");
+                setView("auth");
+              }}
+            />
+          )}
+
+          {view === "analytics" && (
+            <AiAnalyticsPanel
+              country={country}
+              listings={listings}
+              activeBidByItem={activeBidByItem}
+              watchlist={watchlist}
+              offers={offersList}
+              logs={logs}
+              currentUser={currentUser}
+              accessState={accessState}
+              apiUrl={API_URL}
+              onOpenLive={(itemId) => {
+                if (itemId) setSelectedItemId(itemId);
+                setView("live");
+              }}
+              onOpenPublish={() => {
+                setPublishError("");
+                setPublishSuccess("");
+                setView("publish");
+              }}
+              onSelectItem={(itemId) => {
+                if (itemId) setSelectedItemId(itemId);
+                setView("item");
+              }}
+            />
+          )}
+
+          {view === "high_value" && (
+            <HighValueLiveStage
+              country={country}
+              listings={listings.filter((item) =>
+                /veh[ií]culo|auto|moto|casa|inmueble|propiedad|playa/i.test(
+                  `${item.category || ""} ${item.title || ""}`
+                )
+              )}
+              currentUser={currentUser}
+              apiUrl={API_URL}
+              onLogEvent={addLog}
+            />
+          )}
+
+          {view === "rentals" && (
+            <RentalAndRealEstate
+              country={country}
+              listings={listings}
+              onPayPalReserve={(unit, totalUsd) => openCheckoutForItem(unit, totalUsd)}
+              onLogEvent={addLog}
+              accessState={accessState}
+            />
+          )}
+
+          {view === "publish" && (
+            <div className="sl-stack" style={{ maxWidth: 760, margin: "0 auto" }}>
+              <form onSubmit={handlePublishListing} className="sl-panel sl-stack">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: 12,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div>
+                    <p className="sl-card-cat" style={{ color: "var(--accent)" }}>
+                      Alta y Validación · {country.flag} {country.name} (
+                      {country.currency})
+                    </p>
+                    <h1 className="sl-section-title">
+                      Agregar publicación (Subasta, Live, Venta directa, Mejor oferta o
+                      Alquiler)
+                    </h1>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiLoadingTask === "LISTING_DRAFT"}
+                    onClick={handleAiListingDraft}
+                    className="sl-btn sl-btn-light"
+                  >
+                    <Sparkles size={14} />
+                    {aiLoadingTask === "LISTING_DRAFT"
+                      ? "Redactando..."
+                      : "Asistir borrador IA"}
+                  </button>
+                </div>
+
+                {aiDraftResult && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      padding: 12,
+                      background: "#eff6ff",
+                      borderColor: "#bfdbfe",
+                      fontSize: 12,
+                    }}
+                  >
+                    {aiDraftResult.error || (
+                      <>
+                        <strong>IA ({aiDraftResult.source || "local"}):</strong>{" "}
+                        {aiDraftResult.shippingTip || aiDraftResult.note}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {publishError && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      background: "#fff1f2",
+                      borderColor: "#fecdd3",
+                      color: "#9f1239",
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {publishError}
+                  </div>
+                )}
+
+                {publishSuccess && (
+                  <div
+                    className="sl-panel"
+                    style={{
+                      background: "#ecfdf5",
+                      borderColor: "#a7f3d0",
+                      color: "#065f46",
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <CheckCircle2 size={15} /> {publishSuccess}
+                  </div>
+                )}
+
+                {/* Subida real de foto del producto a Wasabi S3 */}
+                <div
+                  className="sl-panel sl-stack"
+                  style={{
+                    gap: 10,
+                    padding: 14,
+                    background: "var(--surface-soft)",
+                    borderStyle: "dashed",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <ImageIcon size={16} color="#1d4ed8" />
+                      <strong style={{ fontSize: 13 }}>
+                        Foto real del producto (JPG, PNG o WEBP · máx. 10 MB)
+                      </strong>
+                    </div>
+                    <label
+                      className="sl-btn sl-btn-light"
+                      style={{ cursor: isUploadingImage ? "wait" : "pointer" }}
+                    >
+                      <Upload size={14} />
+                      <span>
+                        {isUploadingImage
+                          ? "Subiendo a Wasabi..."
+                          : uploadedImageUrl
+                          ? "Cambiar foto"
+                          : "Subir foto"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleUploadListingImage}
+                        disabled={isUploadingImage}
+                        style={{ display: "none" }}
+                      />
+                    </label>
+                  </div>
+
+                  {imageUploadError && (
+                    <div style={{ fontSize: 12, color: "#9f1239", fontWeight: 600 }}>
+                      {imageUploadError}
+                    </div>
+                  )}
+
+                  {uploadedImageUrl && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <img
+                        src={resolveListingImageUrl(uploadedImageUrl, newCategory)}
+                        alt="Vista previa del producto"
+                        style={{
+                          width: 96,
+                          height: 72,
+                          objectFit: "cover",
+                          borderRadius: 10,
+                          border: "1px solid var(--line)",
+                        }}
+                      />
+                      <div style={{ fontSize: 12, flex: 1, minWidth: 160 }}>
+                        <div style={{ color: "#065f46", fontWeight: 700 }}>
+                          <CheckCircle2
+                            size={13}
+                            style={{ display: "inline", marginRight: 4 }}
+                          />
+                          Imagen lista en almacenamiento seguro
+                        </div>
+                        {uploadedImageSha && (
+                          <div className="sl-card-meta">
+                            SHA-256: <code>{uploadedImageSha.slice(0, 16)}...</code>
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="sl-btn sl-btn-light"
+                        style={{ padding: "6px 10px", fontSize: 12 }}
+                        onClick={() => {
+                          setUploadedImageUrl("");
+                          setUploadedImageKey("");
+                          setUploadedImageSha("");
+                        }}
+                      >
+                        <X size={13} /> Quitar
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    className="sl-card-meta"
+                    style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                  >
+                    Título de la publicación *
+                  </label>
+                  <input
+                    type="text"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="Ej. Vehículo, prenda, casa de playa o servicio"
+                    className="sl-input"
+                  />
+                </div>
+
+                <div className="sl-grid-3" style={{ gap: 12 }}>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Categoría
+                    </label>
+                    <select
+                      value={newCategory}
+                      onChange={(e) => setNewCategory(e.target.value)}
+                      className="sl-select"
+                    >
+                      {CATEGORIES.filter((c) => c !== "Todos").map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Modalidad
+                    </label>
+                    <select
+                      value={newMode}
+                      onChange={(e) => setNewMode(e.target.value)}
+                      className="sl-select"
+                    >
+                      <option value="Subasta / Live">Subasta / Live</option>
+                      <option value="Venta directa">Venta directa</option>
+                      <option value="Mejor oferta">Mejor oferta</option>
+                      <option value="Compra directa y Mejor oferta">
+                        Compra directa y Mejor oferta
+                      </option>
+                      <option value="Alquiler">Alquiler</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Condición
+                    </label>
+                    <input
+                      type="text"
+                      value={newCondition}
+                      onChange={(e) => setNewCondition(e.target.value)}
+                      className="sl-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="sl-grid-2" style={{ gap: 12 }}>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Marca o vendedor *
+                    </label>
+                    <input
+                      type="text"
+                      value={newBrand}
+                      onChange={(e) => setNewBrand(e.target.value)}
+                      placeholder="Marca o tienda"
+                      className="sl-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Especificaciones
+                    </label>
+                    <input
+                      type="text"
+                      value={newSpec}
+                      onChange={(e) => setNewSpec(e.target.value)}
+                      placeholder="Detalles, talla, año, habitaciones..."
+                      className="sl-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="sl-grid-2" style={{ gap: 12 }}>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Precio / tarifa ({country.currency}) *
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={newPriceLocal}
+                      onChange={(e) => setNewPriceLocal(e.target.value)}
+                      placeholder={`Monto en ${country.symbol}`}
+                      className="sl-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Oferta mínima ({country.currency}, opcional)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={newMinOfferLocal}
+                      onChange={(e) => setNewMinOfferLocal(e.target.value)}
+                      placeholder="Mínimo aceptado en Mejor oferta"
+                      className="sl-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="sl-grid-2" style={{ gap: 12 }}>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Envío ({country.currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={newShippingLocal}
+                      onChange={(e) => setNewShippingLocal(e.target.value)}
+                      className="sl-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      className="sl-card-meta"
+                      style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                    >
+                      Correo PayPal *
+                    </label>
+                    <input
+                      type="email"
+                      value={newPaypalAccount}
+                      onChange={(e) => setNewPaypalAccount(e.target.value)}
+                      placeholder={country.paypalAccount}
+                      className="sl-input"
+                    />
+                  </div>
+                </div>
+
+                <LegalTermsGate
+                  countryCode={country.code}
+                  role="SELLER"
+                  operationType={publishOperationType}
+                  planId={activePlanId}
+                  categoryId={publishCategoryId}
+                  grossAmountUsd={publishGrossUsd}
+                  shippingUsd={publishShippingUsd}
+                  accessState={accessState}
+                  accepted={acceptedPublishLegal}
+                  onAcceptedChange={setAcceptedPublishLegal}
+                  onConsentRecorded={handleRecordLegalConsent}
+                />
+
+                <button
+                  type="submit"
+                  disabled={isPublishing || isUploadingImage}
+                  className="sl-btn sl-btn-accent"
+                >
+                  {isPublishing
+                    ? "Publicando en PostgreSQL..."
+                    : `Validar y publicar en ${country.name}`}
+                </button>
+              </form>
+
+              <AiSellerAdminStudio
+                mode="SELLER"
+                country={country}
+                apiUrl={API_URL}
+                currentUser={currentUser}
+                draftContext={{
+                  title: newTitle,
+                  category: newCategory,
+                  condition: newCondition,
+                  spec: newSpec,
+                  price: Number(newPriceLocal) || 0,
+                  priceLocal: newPriceLocal,
+                }}
+                onApplyDraft={(draft) => {
+                  if (draft.suggestedTitle && !newTitle.trim()) {
+                    setNewTitle(draft.suggestedTitle);
+                  }
+                  if (draft.suggestedSpec && !newSpec.trim()) {
+                    setNewSpec(draft.suggestedSpec);
+                  }
+                  if (draft.suggestedMinOffer && !newMinOfferLocal) {
+                    setNewMinOfferLocal(String(draft.suggestedMinOffer));
+                  }
+                }}
+                onPostLiveReply={(reply) =>
+                  handleSendLiveChatText({
+                    user: getUserDisplayName(currentUser) || "Anfitrión IA",
+                    role: "HOST",
+                    isQuestion: false,
+                    text: reply,
+                  })
+                }
+              />
+            </div>
+          )}
+
+          {view === "auth" && (
+            <div className="sl-stack" style={{ maxWidth: 980, margin: "0 auto", gap: 20 }}>
+              {authError && (
+                <div
+                  className="sl-panel"
+                  style={{
+                    padding: 12,
+                    background: "#fff1f2",
+                    borderColor: "#fecdd3",
+                    color: "#9f1239",
+                    fontSize: 12.5,
+                  }}
+                >
+                  {authError}
+                </div>
+              )}
+
+              {authMessage && (
+                <div
+                  className="sl-panel"
+                  style={{
+                    padding: 12,
+                    background: "#ecfdf5",
+                    borderColor: "#a7f3d0",
+                    color: "#065f46",
+                    fontSize: 12.5,
+                  }}
+                >
+                  <CheckCircle2 size={14} style={{ display: "inline", marginRight: 6 }} />
+                  {authMessage}
+                </div>
+              )}
+
+              <div className="sl-grid-2" style={{ gap: 20 }}>
+                <div className="sl-panel sl-stack" style={{ gap: 14, height: "fit-content" }}>
+                  <div>
+                    <p className="sl-card-cat" style={{ color: "var(--brand)" }}>
+                      Sesión verificada con JWT · {country.flag} {country.name}
+                    </p>
+                    <h1 style={{ margin: "4px 0 0", fontSize: 18, fontWeight: 900 }}>
+                      Iniciar sesión con tu cuenta
+                    </h1>
+                  </div>
+
+                  {!currentUser ? (
+                    <div className="sl-stack" style={{ gap: 12 }}>
+                      <form onSubmit={handleLoginSubmit} className="sl-stack" style={{ gap: 10 }}>
+                        <input
+                          type="email"
+                          value={loginEmail}
+                          onChange={(e) => setLoginEmail(e.target.value)}
+                          placeholder="Correo electrónico *"
+                          autoComplete="email"
+                          className="sl-input"
+                        />
+                        <input
+                          type="password"
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          placeholder="Contraseña *"
+                          autoComplete="current-password"
+                          className="sl-input"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isLoggingIn}
+                          className="sl-btn sl-btn-primary"
+                        >
+                          <LogIn size={14} />
+                          {isLoggingIn ? "Verificando..." : "Iniciar sesión"}
+                        </button>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 8,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setShowForgotPassword((v) => !v)}
+                            style={{
+                              border: "none",
+                              background: "transparent",
+                              color: "var(--brand)",
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              padding: 0,
+                              textDecoration: "underline",
+                            }}
+                          >
+                            {showForgotPassword
+                              ? "Ocultar recuperación"
+                              : "¿Olvidaste tu contraseña?"}
+                          </button>
+                          <span className="sl-card-meta" style={{ margin: 0 }}>
+                            Cifrado <code>scrypt</code> + <code>JWT</code>
+                          </span>
+                        </div>
+                      </form>
+
+                      {showForgotPassword && (
+                        <SecurityAccountPanel
+                          mode="forgot"
+                          apiUrl={API_URL}
+                          defaultEmail={loginEmail}
+                          onClose={() => setShowForgotPassword(false)}
+                          onPasswordResetSuccess={(resetEmail) => {
+                            setLoginEmail(resetEmail);
+                            setShowForgotPassword(false);
+                            setAuthMessage(
+                              "Contraseña restablecida con éxito. Ya puedes iniciar sesión."
+                            );
+                          }}
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="sl-stack" style={{ gap: 10 }}>
+                      <div
+                        className="sl-panel"
+                        style={{ padding: 12, background: "#f8fafc", fontSize: 12.5 }}
+                      >
+                        <div>
+                          <strong>Cuenta activa:</strong> {getUserDisplayName(currentUser)} (
+                          {currentUser.email})
+                        </div>
+                        <div className="sl-card-meta" style={{ marginTop: 4 }}>
+                          Rol:{" "}
+                          <strong>
+                            {currentUser.role_type || currentUser.role || "BUYER"}
+                          </strong>{" "}
+                          · Estado: <strong>{accessState.account_status}</strong> · Puede
+                          comprar: <strong>{accessState.can_buy ? "Sí" : "No"}</strong>
+                        </div>
+                      </div>
+
+                      <SecurityAccountPanel
+                        mode="verify-email"
+                        apiUrl={API_URL}
+                        currentUser={currentUser}
+                        onEmailVerified={() => refreshUserAccess()}
+                      />
+
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => refreshUserAccess()}
+                          className="sl-btn sl-btn-light"
+                        >
+                          Actualizar permisos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleLogout()}
+                          className="sl-btn sl-btn-dark"
+                        >
+                          <LogOut size={14} />
+                          Cerrar sesión
+                        </button>
+                      </div>
+
+                      <form
+                        onSubmit={handleChangePasswordSubmit}
+                        className="sl-stack"
+                        style={{
+                          gap: 8,
+                          paddingTop: 10,
+                          borderTop: "1px solid var(--line)",
+                        }}
+                      >
+                        <strong
+                          style={{
+                            fontSize: 13,
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <KeyRound size={14} /> Cambiar contraseña
+                        </strong>
+                        <input
+                          type="password"
+                          value={currentPasswordInput}
+                          onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                          placeholder="Contraseña actual *"
+                          autoComplete="current-password"
+                          className="sl-input"
+                        />
+                        <input
+                          type="password"
+                          value={newPasswordInput}
+                          onChange={(e) => setNewPasswordInput(e.target.value)}
+                          placeholder="Nueva contraseña (mín. 8 caracteres) *"
+                          autoComplete="new-password"
+                          className="sl-input"
+                        />
+                        <input
+                          type="password"
+                          value={confirmNewPasswordInput}
+                          onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                          placeholder="Confirmar nueva contraseña *"
+                          autoComplete="new-password"
+                          className="sl-input"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isChangingPassword}
+                          className="sl-btn sl-btn-light"
+                        >
+                          {isChangingPassword ? "Guardando..." : "Actualizar contraseña"}
+                        </button>
+                      </form>
+                    </div>
+                  )}
+
+                  <div
+                    className="sl-stack"
+                    style={{
+                      gap: 10,
+                      paddingTop: 10,
+                      borderTop: "1px solid var(--line)",
+                    }}
+                  >
+                    <strong style={{ fontSize: 13 }}>
+                      Método de pago guardado para cobro automático en Live
+                    </strong>
+                    {hasPaymentMethod && paymentMethods.length > 0 && (
+                      <div
+                        className="sl-panel"
+                        style={{
+                          padding: 10,
+                          background: "#ecfdf5",
+                          borderColor: "#86efac",
+                          color: "#065f46",
+                          fontSize: 12,
+                        }}
+                      >
+                        <CheckCircle2
+                          size={14}
+                          style={{ display: "inline", marginRight: 6 }}
+                        />
+                        Activo:{" "}
+                        <strong>
+                          {paymentMethods[0].label || paymentMethods[0].provider}
+                        </strong>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isConnectingPayPal || !currentUser}
+                      onClick={handleConnectPayPalAutomatic}
+                      className="sl-btn sl-btn-primary"
+                    >
+                      <Wallet size={15} />
+                      {isConnectingPayPal
+                        ? "Conectando con PayPal..."
+                        : hasPaymentMethod
+                        ? "Cambiar / Reconectar PayPal"
+                        : "Conectar con PayPal"}
+                    </button>
+                    <span className="sl-card-meta" style={{ fontSize: 11.5 }}>
+                      Te redirigirá a la ventana oficial de PayPal para iniciar sesión y
+                      autorizar pagos sin copiar ningún código.
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={!currentUser}
+                      onClick={() => setShowCardVaultForm((v) => !v)}
+                      className="sl-btn sl-btn-light"
+                    >
+                      <Wallet size={15} />
+                      {showCardVaultForm
+                        ? "Ocultar vinculación de tarjeta tokenizada"
+                        : "Vincular tarjeta débito/crédito (tokenizada)"}
+                    </button>
+
+                    {showCardVaultForm && (
+                      <form
+                        onSubmit={handleSaveTokenizedCard}
+                        className="sl-panel sl-stack"
+                        style={{ gap: 8, padding: 12, background: "var(--surface-soft)" }}
+                      >
+                        <strong style={{ fontSize: 12.5 }}>
+                          Tokenización de tarjeta (sin guardar PAN ni CVV)
+                        </strong>
+                        <div className="sl-grid-2" style={{ gap: 8 }}>
+                          <select
+                            value={cardBrandInput}
+                            onChange={(e) => setCardBrandInput(e.target.value)}
+                            className="sl-select"
+                          >
+                            <option value="VISA">Visa</option>
+                            <option value="MASTERCARD">Mastercard</option>
+                            <option value="AMEX">Amex</option>
+                            <option value="CARD">Otra tarjeta</option>
+                          </select>
+                          <select
+                            value={cardGatewayInput}
+                            onChange={(e) => setCardGatewayInput(e.target.value)}
+                            className="sl-select"
+                          >
+                            <option value="RECURRENTE_VAULT">Recurrente Vault</option>
+                            <option value="STRIPE_PM">Stripe PaymentMethod</option>
+                            <option value="PAYPAL_CARD_VAULT">PayPal Card Vault</option>
+                          </select>
+                        </div>
+                        <div className="sl-grid-3" style={{ gap: 8 }}>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={cardLast4Input}
+                            onChange={(e) =>
+                              setCardLast4Input(e.target.value.replace(/\D/g, "").slice(0, 4))
+                            }
+                            placeholder="Últimos 4 dígitos *"
+                            className="sl-input"
+                            required
+                          />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={2}
+                            value={cardExpMonthInput}
+                            onChange={(e) =>
+                              setCardExpMonthInput(e.target.value.replace(/\D/g, "").slice(0, 2))
+                            }
+                            placeholder="MM"
+                            className="sl-input"
+                          />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={cardExpYearInput}
+                            onChange={(e) =>
+                              setCardExpYearInput(e.target.value.replace(/\D/g, "").slice(0, 4))
+                            }
+                            placeholder="AAAA"
+                            className="sl-input"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={cardVaultTokenInput}
+                          onChange={(e) => setCardVaultTokenInput(e.target.value)}
+                          placeholder="Token de bóveda / pasarela (tok_... / pm_...) *"
+                          className="sl-input"
+                          required
+                        />
+                        <button
+                          type="submit"
+                          disabled={isSavingCardVault}
+                          className="sl-btn sl-btn-dark"
+                        >
+                          {isSavingCardVault
+                            ? "Guardando token..."
+                            : "Guardar tarjeta tokenizada para Live"}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={handleRegisterSubmit}
+                  className="sl-panel sl-stack"
+                  style={{ gap: 12 }}
+                >
+                  <div>
+                    <p className="sl-card-cat" style={{ color: "var(--accent)" }}>
+                      Nueva cuenta · Validación antifraude por país
+                    </p>
+                    <h2 style={{ margin: "4px 0 0", fontSize: 18, fontWeight: 900 }}>
+                      Crear cuenta en {country.flag} {country.name}
+                    </h2>
+                  </div>
+
+                  {attribution?.referralCode && (
+                    <div
+                      className="sl-panel"
+                      style={{
+                        padding: "10px 12px",
+                        background: "#eff6ff",
+                        borderColor: "#93c5fd",
+                        color: "#1e3a8a",
+                        fontSize: 12.5,
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <span>
+                        <Sparkles size={13} style={{ display: "inline", marginRight: 5 }} />
+                        Invitado por código de creador:{" "}
+                        <strong>{attribution.referralCode}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            localStorage.removeItem(ATTRIBUTION_STORAGE_KEY);
+                          } catch {
+                            // ignore
+                          }
+                          setAttribution(null);
+                        }}
+                        style={{
+                          border: "none",
+                          background: "transparent",
+                          color: "#1e3a8a",
+                          cursor: "pointer",
+                          fontSize: 11.5,
+                          textDecoration: "underline",
+                        }}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  )}
+
+                  <select
+                    value={regRoleType}
+                    onChange={(e) => {
+                      setRegRoleType(e.target.value);
+                      setAcceptedRegLegal(false);
+                    }}
+                    className="sl-select"
+                  >
+                    <option value="BUYER">
+                      Comprador (sin suscripción · registro y validación)
+                    </option>
+                    <option value="SELLER_BASIC">
+                      Vendedor Básico (suscripción + admin)
+                    </option>
+                    <option value="SELLER_LIVE_PRO">
+                      Subastador Live Pro (suscripción + admin)
+                    </option>
+                    <option value="LOGISTICS_PROVIDER">
+                      Empresa de logística (suscripción + admin)
+                    </option>
+                  </select>
+                  <input
+                    type="text"
+                    value={regName}
+                    onChange={(e) => setRegName(e.target.value)}
+                    placeholder="Nombre completo o razón social *"
+                    autoComplete="name"
+                    className="sl-input"
+                  />
+                  <input
+                    type="email"
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
+                    placeholder="Correo electrónico *"
+                    autoComplete="email"
+                    className="sl-input"
+                  />
+                  <div className="sl-grid-2" style={{ gap: 8 }}>
+                    <input
+                      type="password"
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="Contraseña (mín. 8 caracteres) *"
+                      autoComplete="new-password"
+                      className="sl-input"
+                    />
+                    <input
+                      type="password"
+                      value={regPasswordConfirm}
+                      onChange={(e) => setRegPasswordConfirm(e.target.value)}
+                      placeholder="Confirmar contraseña *"
+                      autoComplete="new-password"
+                      className="sl-input"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={regTaxId}
+                    onChange={(e) => setRegTaxId(e.target.value)}
+                    placeholder={`NIT / DPI / RUC / RFC / Identificación (${country.code}) *`}
+                    className="sl-input"
+                  />
+                  <input
+                    type="text"
+                    value={regPhone}
+                    onChange={(e) => setRegPhone(e.target.value)}
+                    placeholder="Teléfono de contacto"
+                    className="sl-input"
+                  />
+                  <input
+                    type="email"
+                    value={regPaypal}
+                    onChange={(e) => setRegPaypal(e.target.value)}
+                    placeholder="Cuenta / correo PayPal"
+                    className="sl-input"
+                  />
+                  <input
+                    type="text"
+                    value={regAddress}
+                    onChange={(e) => setRegAddress(e.target.value)}
+                    placeholder={`Dirección física verificable en ${country.name}`}
+                    className="sl-input"
+                  />
+
+                  {/* Consentimiento de Privacidad First-Party y Marketing Opt-in (ARCO) */}
+                  <div
+                    className="sl-panel sl-stack"
+                    style={{
+                      padding: 10,
+                      gap: 6,
+                      background: "var(--surface-soft)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={regPrivacyOptIn}
+                        onChange={(e) => setRegPrivacyOptIn(e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <span>
+                        Autorizo analítica First-Party anonimizada para mejorar mis
+                        recomendaciones de subastas (revocable en cualquier momento).
+                      </span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={regMarketingOptIn}
+                        onChange={(e) => setRegMarketingOptIn(e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <span>
+                        Quiero recibir alertas de Lives, lotes gancho y ofertas de mis
+                        categorías favoritas (opcional).
+                      </span>
+                    </label>
+                  </div>
+
+                  <LegalTermsGate
+                    countryCode={country.code}
+                    role={mapRoleTypeToLegalRole(regRoleType)}
+                    operationType="ACCOUNT_ONBOARDING"
+                    planId={
+                      regRoleType === "SELLER_BASIC" ||
+                      regRoleType === "SELLER_LIVE_PRO"
+                        ? regRoleType
+                        : "CATALOG_FREE"
+                    }
+                    categoryId="LIVE_AUCTION"
+                    grossAmountUsd={0}
+                    shippingUsd={0}
+                    accessState={currentUser ? accessState : null}
+                    accepted={acceptedRegLegal}
+                    onAcceptedChange={setAcceptedRegLegal}
+                    onConsentRecorded={handleRecordLegalConsent}
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={isRegistering}
+                    className="sl-btn sl-btn-primary"
+                  >
+                    <UserPlus size={14} />
+                    {isRegistering
+                      ? "Creando cuenta segura..."
+                      : "Crear cuenta y enviar a validación"}
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {view === "carriers" && (
+            <CarrierRegistration
+              country={country}
+              carriers={carriers}
+              selectedCarrierId={selectedCarrierId}
+              onSelectCarrier={setSelectedCarrierId}
+              onRegisterCarrier={(newCar) => setCarriers((prev) => [newCar, ...prev])}
+              onLogEvent={addLog}
+              apiUrl={API_URL}
+              currentUser={currentUser}
+              accessState={accessState}
+            />
+          )}
+
+          {view === "support" && (
+            <SupportAndLogs
+              country={country}
+              logs={logs}
+              onLogEvent={addLog}
+              tickets={tickets}
+              onCreateTicket={(newTck) => setTickets((prev) => [newTck, ...prev])}
+              currentUser={currentUser}
+            />
+          )}
+
+          {view === "admin" && !isBuyerOnly && (
+            <div className="sl-stack">
+              <div className="sl-panel sl-section-head" style={{ marginBottom: 0 }}>
+                <div>
+                  <p className="sl-card-cat">
+                    Control Antifraude y Moderación · Admins: {ADMIN_EMAILS.join(" · ")}
+                  </p>
+                  <h1 className="sl-section-title">Módulo de Administración</h1>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    flexWrap: "wrap",
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                >
+                  <span className="sl-currency-pill">
+                    Solicitudes: {applications.length}
+                  </span>
+                  <span className="sl-currency-pill">
+                    Publicaciones: {listings.length}
+                  </span>
+                  <span className="sl-currency-pill">Couriers: {carriers.length}</span>
+                </div>
+              </div>
+
+              {!isAdminSession && (
+                <div
+                  className="sl-panel"
+                  style={{
+                    padding: 14,
+                    background: "#fffbeb",
+                    borderColor: "#fcd34d",
+                    color: "#92400e",
+                    fontSize: 12.5,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    <Lock size={14} style={{ display: "inline", marginRight: 6 }} />
+                    Inicia sesión con tu cuenta administradora (
+                    <strong>{ADMIN_EMAILS.join(" o ")}</strong>) para consultar expedientes y
+                    aprobar cuentas con JWT.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginEmail(DEFAULT_ADMIN_EMAIL);
+                      setView("auth");
+                    }}
+                    className="sl-btn sl-btn-primary"
+                  >
+                    <LogIn size={14} />
+                    Iniciar sesión como Admin
+                  </button>
+                </div>
+              )}
+
+              {isAdminSession && (
+                <SecurityAccountPanel
+                  mode="admin-security"
+                  apiUrl={API_URL}
+                  currentUser={currentUser}
+                  isAdmin={isAdminSession}
+                />
+              )}
+
+              <AiSellerAdminStudio
+                mode="ADMIN"
+                country={country}
+                apiUrl={API_URL}
+                currentUser={currentUser}
+                adminContext={{
+                  applicationsCount: applications.length,
+                  listingsCount: listings.length,
+                  carriersCount: carriers.length,
+                  recentLogs: logs.slice(0, 8),
+                }}
+              />
+
+              <AdminLocalPaymentsConsole apiUrl={API_URL} isAdmin={isAdminSession} />
+
+              <AdminTrackingConsole currentUser={currentUser} />
+
+              {adminFeedback && (
+                <div
+                  className="sl-panel"
+                  style={{
+                    padding: 12,
+                    background: "#eff6ff",
+                    borderColor: "#bfdbfe",
+                    fontSize: 12.5,
+                  }}
+                >
+                  {adminFeedback}
+                </div>
+              )}
+
+              <div className="sl-panel sl-stack" style={{ gap: 10 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                    Expedientes de registro por país y antifraude
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => loadAdminApplications()}
+                    className="sl-btn sl-btn-light"
+                  >
+                    Recargar expedientes
+                  </button>
+                </div>
+
+                {applications.length === 0 ? (
+                  <p className="sl-card-desc">
+                    No hay solicitudes cargadas todavía (inicia sesión con{" "}
+                    <strong>{ADMIN_EMAILS.join(" o ")}</strong> y pulsa{" "}
+                    <strong>Recargar expedientes</strong>).
+                  </p>
+                ) : (
+                  applications.map((app) => {
+                    const fraudAi = aiFraudByApp[app.id];
+                    return (
+                      <div
+                        key={app.id}
+                        className="sl-stack"
+                        style={{
+                          padding: 12,
+                          borderRadius: 12,
+                          border: "1px solid var(--line)",
+                          background: "var(--surface-soft)",
+                          gap: 8,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            flexWrap: "wrap",
+                            gap: 8,
+                          }}
+                        >
+                          <div>
+                            <strong>
+                              #{app.id} · {app.full_name_or_business} ({app.email})
+                            </strong>
+                            <div className="sl-card-meta">
+                              Rol: <strong>{app.role_type}</strong> · País declarado:{" "}
+                              <strong>{app.declared_country_code}</strong> · Detectado:{" "}
+                              <strong>{app.detected_country_code || "N/D"}</strong> · ID:{" "}
+                              <strong>{app.tax_or_national_id}</strong> · Riesgo:{" "}
+                              <strong>{app.fraud_risk_score}</strong> · Estado:{" "}
+                              <strong>{app.admin_review_status}</strong>
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              disabled={aiLoadingTask === "FRAUD_REVIEW"}
+                              onClick={() => handleAiFraudReview(app)}
+                              className="sl-btn sl-btn-light"
+                            >
+                              <Sparkles size={13} />
+                              Resumen IA
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDecision(app.id, "APPROVED")}
+                              className="sl-btn sl-btn-primary"
+                            >
+                              Aprobar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDecision(app.id, "REJECTED")}
+                              className="sl-btn sl-btn-dark"
+                            >
+                              Rechazar
+                            </button>
+                          </div>
+                        </div>
+
+                        {fraudAi && (
+                          <div
+                            className="sl-panel"
+                            style={{
+                              padding: 10,
+                              background: "#eff6ff",
+                              borderColor: "#bfdbfe",
+                              fontSize: 12,
+                            }}
+                          >
+                            {fraudAi.error || (
+                              <>
+                                <strong>
+                                  Riesgo {fraudAi.riskLevel || "N/D"} (solo apoyo, sin
+                                  autoaprobación):
+                                </strong>{" "}
+                                {fraudAi.summary || fraudAi.note}
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="sl-grid-2" style={{ gap: 8 }}>
+                          <input
+                            type="text"
+                            value={adminNotesByApp[app.id] || ""}
+                            onChange={(e) =>
+                              setAdminNotesByApp((prev) => ({
+                                ...prev,
+                                [app.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Observaciones del administrador..."
+                            className="sl-input"
+                          />
+                          <label
+                            style={{ display: "flex", alignItems: "center", gap: 6 }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(forceOverrideByApp[app.id])}
+                              onChange={(e) =>
+                                setForceOverrideByApp((prev) => ({
+                                  ...prev,
+                                  [app.id]: e.target.checked,
+                                }))
+                              }
+                            />
+                            <span>Autorizar diferencia de país bajo excepción</span>
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="sl-grid-2">
+                <div className="sl-panel sl-stack" style={{ gap: 10 }}>
+                  <h2 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
+                    Moderación de lotes, alquileres y servicios
+                  </h2>
+                  {listings.length === 0 ? (
+                    <p className="sl-card-desc">
+                      Aún no hay publicaciones registradas en el catálogo.
+                    </p>
+                  ) : (
+                    listings.map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          padding: 12,
+                          borderRadius: 12,
+                          border: "1px solid var(--line)",
+                          background: "var(--surface-soft)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 10,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div>
+                          <strong>{item.title}</strong>
+                          <div className="sl-card-meta">
+                            {item.category} ·{" "}
+                            {formatCountryMoney(item.basePriceUsd, country)} ·{" "}
+                            <strong>{item.status}</strong>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleListingStatus(item.id)}
+                          className="sl-btn sl-btn-dark"
+                        >
+                          {item.status === "PAUSADO" ? "Activar" : "Pausar"}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="sl-panel sl-stack" style={{ gap: 10 }}>
+                  <h2 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
+                    Verificación de transportistas / couriers
+                  </h2>
+                  {carriers.length === 0 ? (
+                    <p className="sl-card-desc">
+                      No hay transportistas registrados localmente en esta vista. Gestiona
+                      API keys oficiales en la consola superior.
+                    </p>
+                  ) : (
+                    carriers.map((car) => (
+                      <div
+                        key={car.id}
+                        style={{
+                          padding: 12,
+                          borderRadius: 12,
+                          border: "1px solid var(--line)",
+                          background: "var(--surface-soft)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 10,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div>
+                          <strong>
+                            {car.companyName} ({car.countryCode})
+                          </strong>
+                          <div className="sl-card-meta">
+                            {car.docNumber} · Estado: <strong>{car.status}</strong>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCarrierStatus(car.id)}
+                          className="sl-btn sl-btn-primary"
+                        >
+                          {car.status === "Aprobado" ? "Observar" : "Aprobar"}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {view === "checkout" && (
+            <div className="sl-stack">
+              <button
+                type="button"
+                onClick={() => setView("marketplace")}
+                className="sl-btn sl-btn-light"
+                style={{ width: "fit-content" }}
+              >
+                <ArrowLeft size={15} />
+                Volver al Marketplace
+              </button>
+
+              {paypalReceipt ? (
+                <div
+                  className="sl-panel sl-stack"
+                  style={{
+                    gap: 12,
+                    background: "#ecfdf5",
+                    borderColor: "#86efac",
+                    padding: 24,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <CheckCircle2 size={24} color="#059669" />
+                    <div>
+                      <h1
+                        style={{
+                          margin: 0,
+                          fontSize: 20,
+                          fontWeight: 900,
+                          color: "#065f46",
+                        }}
+                      >
+                        ¡Pago real confirmado en custodia!
+                      </h1>
+                      <p style={{ margin: 0, fontSize: 13, color: "#047857" }}>
+                        Tu dinero quedó protegido en custodia ({paypalReceipt.escrowStatus})
+                        hasta confirmar la entrega.
+                      </p>
+                    </div>
+                  </div>
+                  <div
+                    className="sl-panel"
+                    style={{ background: "#ffffff", fontSize: 13, lineHeight: 1.7 }}
+                  >
+                    <div>
+                      Orden PayPal: <code>{paypalReceipt.paypalOrderId}</code>
+                    </div>
+                    <div>
+                      Captura PayPal: <code>{paypalReceipt.captureId}</code>
+                    </div>
+                    {paypalReceipt.trackingNumber && (
+                      <div>
+                        Número de guía generado:{" "}
+                        <strong>{paypalReceipt.trackingNumber}</strong> (
+                        {paypalReceipt.carrierName} · {paypalReceipt.eta})
+                      </div>
+                    )}
+                    {paypalReceipt.totalAmount != null && (
+                      <div>
+                        Total cobrado:{" "}
+                        <strong>
+                          {paypalReceipt.currencyCode} {paypalReceipt.totalAmount}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="sl-btn sl-btn-primary"
+                      onClick={() => setView("purchases")}
+                    >
+                      <PackageCheck size={15} /> Ver en Mis Compras y Tracking
+                    </button>
+                    <button
+                      type="button"
+                      className="sl-btn sl-btn-light"
+                      onClick={() => {
+                        setPaypalReceipt(null);
+                        setView("marketplace");
+                      }}
+                    >
+                      Seguir explorando
+                    </button>
+                  </div>
+                </div>
+              ) : !selectedItem ? (
+                <div className="sl-panel sl-stack" style={{ gap: 10 }}>
+                  {isProcessingPayPal ? (
+                    <p className="sl-card-desc">
+                      Confirmando tu pago con PayPal y generando tu guía de envío...
+                    </p>
+                  ) : (
+                    <p className="sl-card-desc">
+                      Selecciona un artículo en el Marketplace antes de continuar al pago.
+                    </p>
+                  )}
+                  {checkoutError && (
+                    <div
+                      className="sl-panel"
+                      style={{
+                        padding: 10,
+                        background: "#fff1f2",
+                        borderColor: "#fecdd3",
+                        color: "#9f1239",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      {checkoutError}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <form
+                  onSubmit={handleConfirmPayPalPayment}
+                  className="sl-grid-2"
+                  style={{ gap: 20 }}
+                >
+                  <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+                    <h1 style={{ margin: 0, fontSize: 20, fontWeight: 900 }}>
+                      Pago protegido en Escrow · {country.flag} {country.name} (
+                      {country.currency})
+                    </h1>
+
+                    <LocalPaymentsCheckoutBox
+                      apiUrl={API_URL}
+                      country={country}
+                      currentUser={currentUser}
+                      selectedItem={selectedItem}
+                      saleChannel={resolveSaleChannel(selectedItem)}
+                      shippingAddress={
+                        checkoutShippingAddress ||
+                        currentUser?.address ||
+                        country.shippingAddress ||
+                        ""
+                      }
+                      carrierName={activeCarrier.companyName}
+                      committedEtaText={activeCarrier.eta || "24 a 72 horas"}
+                      commissionRatePercent={
+                        checkoutLegalPreview.financialBreakdownUsd
+                          .platformCommissionPercent
+                      }
+                      legalConsentHash={lastLegalConsent?.consentHash || ""}
+                      itemAmountLocal={Number(
+                        (effectiveSubtotalUsd * country.rate).toFixed(2)
+                      )}
+                      shippingAmountLocal={Number(
+                        (shippingUsd * country.rate).toFixed(2)
+                      )}
+                      totalAmountLocal={Number(
+                        (computedTotalUsd * country.rate).toFixed(2)
+                      )}
+                      acceptedPolicies={acceptedPolicies}
+                      paymentMethod={checkoutPaymentMethod}
+                      onSelectPaymentMethod={(m) => {
+                        setCheckoutError("");
+                        setCheckoutPaymentMethod(m);
+                      }}
+                      onOpenWallet={() => setView("wallet")}
+                      onError={(msg) => setCheckoutError(msg)}
+                      onLocalPaymentSuccess={(info) => {
+                        setPaymentSuccess(true);
+                        setPaypalReceipt({
+                          paypalOrderId: info.reference || `ORD-${info.order?.id}`,
+                          captureId: info.provider || "WALLET_ESCROW",
+                          escrowStatus:
+                            info.order?.escrow_status || "HELD_UNTIL_DELIVERED",
+                          trackingNumber: info.dispatchLabel?.tracking_number || "",
+                          carrierName:
+                            info.dispatchLabel?.carrier_name ||
+                            activeCarrier.companyName,
+                          eta:
+                            info.dispatchLabel?.committed_eta_text ||
+                            activeCarrier.eta ||
+                            "24 a 72 horas",
+                          totalAmount: info.order?.total_amount,
+                          currencyCode: info.order?.currency_code || country.currency,
+                        });
+                        trackMarketingEvent("Purchase", {
+                          contentId: selectedItem.dbId || selectedItem.id,
+                          contentName: selectedItem.title,
+                          contentCategory: selectedItem.category,
+                          value: Number(
+                            (computedTotalUsd * country.rate).toFixed(2)
+                          ),
+                          currency: country.currency,
+                        });
+                      }}
+                    />
+
+                    {checkoutPaymentMethod === "PAYPAL" && (
+                      <div
+                        className="sl-panel"
+                        style={{ background: "#eff6ff", borderColor: "#93c5fd" }}
+                      >
+                        <strong style={{ fontSize: 13 }}>
+                          PayPal Orders v2 (
+                          {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
+                        </strong>
+                        <p className="sl-card-meta" style={{ marginTop: 4 }}>
+                          Serás redirigido a la página oficial de PayPal para aprobar el pago
+                          con saldo PayPal, Visa o Mastercard. Al regresar, se confirma la
+                          orden y se genera tu guía de tracking automáticamente.
+                        </p>
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        className="sl-card-meta"
+                        style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                      >
+                        Dirección exacta de entrega ({country.name}) *
+                      </label>
+                      <input
+                        type="text"
+                        value={checkoutShippingAddress}
+                        onChange={(e) => setCheckoutShippingAddress(e.target.value)}
+                        placeholder={`Dirección completa, zona/ciudad y teléfono en ${country.name}`}
+                        className="sl-input"
+                        required
+                      />
+                    </div>
+
+                    {/* Regla logística: origen US -> Miami Hub (33166) -> país destino; bloquea cruce directo LatAm */}
+                    {(() => {
+                      const origin = String(
+                        selectedItem?.originCountry ||
+                          selectedItem?.origin_country_code ||
+                          selectedItem?.countryCode ||
+                          country.code
+                      ).toUpperCase();
+                      const dest = String(country.code || "GT").toUpperCase();
+                      const isUsOrigin = origin === "US";
+                      const isCrossBorderLatamDirect =
+                        !isUsOrigin && origin && origin !== dest;
+
+                      if (isCrossBorderLatamDirect) {
+                        return (
+                          <div
+                            className="sl-panel"
+                            style={{
+                              padding: 12,
+                              background: "#fff1f2",
+                              borderColor: "#fecdd3",
+                              color: "#9f1239",
+                              fontSize: 12.5,
+                            }}
+                          >
+                            Este lote pertenece a <strong>{origin}</strong> y no
+                            admite envío directo hacia <strong>{dest}</strong>.
+                            Cambia de país o elige un lote con origen{" "}
+                            <strong>US</strong> vía Miami Hub (33166).
+                          </div>
+                        );
+                      }
+
+                      if (isUsOrigin) {
+                        return (
+                          <UsToMiamiShippingSelector
+                            originZip={selectedItem?.originZip || "10001"}
+                            destinationCountry={dest}
+                            weightLb={Number(selectedItem?.weightLb || 2)}
+                            onSelectShipping={(quote) =>
+                              setUsMiamiShipping(quote)
+                            }
+                          />
+                        );
+                      }
+
+                      return null;
+                    })()}
+
+                    {countryCarriers.length > 0 && (
+                      <div>
+                        <label
+                          className="sl-card-meta"
+                          style={{ display: "block", fontWeight: 700, marginBottom: 5 }}
+                        >
+                          Courier en {country.name}
+                        </label>
+                        <select
+                          value={activeCarrier.id}
+                          onChange={(e) => setSelectedCarrierId(e.target.value)}
+                          className="sl-select"
+                        >
+                          {countryCarriers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.companyName} ({c.eta}) —{" "}
+                              {formatCountryMoney(c.baseRateUsd, country)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="sl-stack" style={{ gap: 8 }}>
+                      <strong
+                        style={{
+                          fontSize: 13,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                        }}
+                      >
+                        <ShieldCheck size={16} color="#059669" />
+                        Políticas generales de SubastaLatam
+                      </strong>
+                      {PLATFORM_POLICIES.map((pol) => (
+                        <div
+                          key={pol.id}
+                          style={{
+                            padding: 10,
+                            borderRadius: 10,
+                            background: "var(--surface-soft)",
+                            border: "1px solid var(--line)",
+                            fontSize: 12,
+                          }}
+                        >
+                          <strong>{pol.title}</strong>
+                          <p className="sl-card-desc" style={{ margin: "3px 0 0" }}>
+                            {pol.summary}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <LegalTermsGate
+                      countryCode={country.code}
+                      role="BUYER"
+                      operationType={checkoutOperationType}
+                      planId={activePlanId}
+                      categoryId={checkoutCategoryId}
+                      grossAmountUsd={effectiveSubtotalUsd}
+                      shippingUsd={shippingUsd}
+                      accessState={accessState}
+                      accepted={acceptedPolicies}
+                      onAcceptedChange={setAcceptedPolicies}
+                      onConsentRecorded={handleRecordLegalConsent}
+                    />
+                  </div>
+
+                  <div
+                    className="sl-panel sl-stack"
+                    style={{ gap: 12, height: "fit-content" }}
+                  >
+                    <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                      Resumen de pago ({country.currency})
+                    </h2>
+                    <p className="sl-card-desc">{selectedItem.title}</p>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span>Subtotal</span>
+                      <strong>{formatCountryMoney(effectiveSubtotalUsd, country)}</strong>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span>Courier / envío</span>
+                      <strong>{formatCountryMoney(shippingUsd, country)}</strong>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12,
+                        color: "var(--muted)",
+                      }}
+                    >
+                      <span>
+                        Comisión referencial (
+                        {
+                          checkoutLegalPreview.financialBreakdownUsd
+                            .platformCommissionPercent
+                        }
+                        %)
+                      </span>
+                      <span>
+                        {formatCountryMoney(
+                          checkoutLegalPreview.financialBreakdownUsd
+                            .platformCommissionUsd,
+                          country
+                        )}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12,
+                        color: "var(--muted)",
+                      }}
+                    >
+                      <span>
+                        {checkoutLegalPreview.financialBreakdownUsd.taxLabel} estimado (
+                        {checkoutLegalPreview.financialBreakdownUsd.taxRatePercent}%)
+                      </span>
+                      <span>
+                        {formatCountryMoney(
+                          checkoutLegalPreview.financialBreakdownUsd.estimatedTaxUsd,
+                          country
+                        )}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 15,
+                        fontWeight: 900,
+                        borderTop: "1px solid var(--line)",
+                        paddingTop: 10,
+                      }}
+                    >
+                      <span>Total en {country.currency}</span>
+                      <span style={{ color: "var(--brand)" }}>
+                        {formatCountryMoney(computedTotalUsd, country)}
+                      </span>
+                    </div>
+
+                    {lastLegalConsent?.consentHash && acceptedPolicies && (
+                      <div
+                        className="sl-card-meta"
+                        style={{ fontSize: 11, wordBreak: "break-all" }}
+                      >
+                        Consentimiento registrado SHA-256:{" "}
+                        <code>{lastLegalConsent.consentHash.slice(0, 20)}...</code>
+                      </div>
+                    )}
+
+                    {checkoutError && (
+                      <div
+                        className="sl-panel"
+                        style={{
+                          padding: 10,
+                          background: "#fff1f2",
+                          borderColor: "#fecdd3",
+                          color: "#9f1239",
+                          fontSize: 12,
+                        }}
+                      >
+                        {checkoutError}
+                      </div>
+                    )}
+
+                    {paymentSuccess ? (
+                      <div
+                        className="sl-panel"
+                        style={{
+                          padding: 12,
+                          background: "#ecfdf5",
+                          borderColor: "#a7f3d0",
+                          color: "#065f46",
+                          fontSize: 12,
+                        }}
+                      >
+                        <CheckCircle2 size={15} /> Pago capturado con PayPal en{" "}
+                        {country.currency}.
+                      </div>
+                    ) : checkoutPaymentMethod === "PAYPAL" ? (
+                      <button
+                        type="submit"
+                        disabled={isProcessingPayPal}
+                        className="sl-btn sl-btn-primary"
+                      >
+                        <Wallet size={15} />
+                        {isProcessingPayPal
+                          ? "Conectando con PayPal..."
+                          : "Pagar ahora con PayPal"}
+                      </button>
+                    ) : (
+                      <div
+                        className="sl-panel"
+                        style={{
+                          padding: 10,
+                          background: "#f8fafc",
+                          fontSize: 12,
+                          color: "#475569",
+                        }}
+                      >
+                        Completa el pago con el método local seleccionado arriba, o cambia
+                        a <strong>PayPal LIVE</strong> si prefieres pagar en USD con PayPal.
+                      </div>
+                    )}
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
+      </main>
+
+      <LiveWonModal
+        open={Boolean(wonModalData && selectedItem)}
+        onClose={() => setWonModalData(null)}
+        item={selectedItem}
+        winnerLabel={wonModalData?.winnerLabel || "Ganador"}
+        captureId={wonModalData?.captureId || ""}
+        chargeStatus={wonModalData?.chargeStatus || ""}
+        formattedAmount={formatCountryMoney(currentBidUsd, country)}
+        formattedShipping={formatCountryMoney(shippingUsd, country)}
+        formattedTotal={formatCountryMoney(currentBidUsd + shippingUsd, country)}
+        countryCode={country.code}
+        planId={activePlanId}
+        categoryId={checkoutCategoryId}
+        operationType={checkoutOperationType}
+        grossAmountUsd={currentBidUsd}
+        shippingUsd={shippingUsd}
+        proofHash={wonModalData?.proofHash || ""}
+        consentHash={lastLegalConsent?.consentHash || ""}
+        settledAt={wonModalData?.settledAt || ""}
+        onRetryCheckout={() =>
+          openCheckoutForItem(selectedItem, currentBidUsd + shippingUsd)
         }
+        onPrintReceipt={() => {
+          setWonModalData(null);
+          setView("live");
+          window.print();
+        }}
+        onGoToPurchases={() => setView("purchases")}
+      />
 
-        await writeLog({
-          eventType: `PAYPAL_${eventType}`,
-          actor: resource.subscriber?.email_address || "PayPal Webhook",
-          detail: `Suscripción ${subId} actualizada a ${mappedStatus}.`,
-        });
-      }
-    }
+      <footer className="sl-footer">
+        <div className="sl-container sl-footer-inner">
+          <div>
+            <strong style={{ color: "#ffffff" }}>SubastaLatam</strong> · México,
+            Centroamérica, el Caribe y Sudamérica · Pagos con PayPal en moneda local.
+          </div>
+          <div className="sl-footer-links">
+            <button type="button" onClick={() => setView("subscriptions")}>
+              Suscripciones
+            </button>
+            <button type="button" onClick={() => setView("creators")}>
+              Creadores / Afiliados
+            </button>
+            <button type="button" onClick={() => setView("high_value")}>
+              Live Casas y Vehículos
+            </button>
+            <button type="button" onClick={() => setView("analytics")}>
+              Analítica IA
+            </button>
+            <button type="button" onClick={() => setView("purchases")}>
+              Mis compras
+            </button>
+            <button type="button" onClick={() => setView("carriers")}>
+              Registro de Couriers
+            </button>
+            <button type="button" onClick={() => setView("support")}>
+              Soporte y Bitácoras
+            </button>
+            <button type="button" onClick={() => setView("admin")}>
+              Administración
+            </button>
+            <button type="button" onClick={() => setShowTermsModal(true)}>
+              Términos y Condiciones
+            </button>
+            <button type="button" onClick={() => setShowCookieSettings(true)}>
+              Cookies y Privacidad
+            </button>
+          </div>
+        </div>
+      </footer>
 
-    return res.status(200).json({ received: true });
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
-});
+      {feedbackTargetOrder && (
+        <FeedbackModal
+          order={feedbackTargetOrder}
+          apiUrl={API_URL}
+          onClose={() => setFeedbackTargetOrder(null)}
+          onSubmitted={() => {
+            addLog({
+              type: "FEEDBACK_PUBLICADO",
+              actor: activeActorEmail,
+              detail: `Reseña verificada publicada para la orden #${feedbackTargetOrder.id}.`,
+            });
+            setFeedbackTargetOrder(null);
+          }}
+        />
+      )}
 
-// Rutas Marketplace real, Wasabi fotos, PayPal Orders v2, Analítica CSV/JSON, Reporte IA Admin, Feedback, Strikes y Sesiones Live
-app.use(
-  createMarketplaceOrdersRouter({
-    pool,
-    loadUserContext,
-    requireApprovedAccess,
-    requireCanBuy,
-    requireAdmin,
-    isAdminUser,
-    getPayPalAccessToken,
-    paypalApiBase: PAYPAL_API_BASE,
-    writeLog,
-  })
-);
+      {showTermsModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15,23,42,0.65)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+            zIndex: 9999,
+          }}
+        >
+          <div
+            className="sl-panel sl-stack"
+            style={{ maxWidth: 640, width: "100%", maxHeight: "82vh", overflowY: "auto", gap: 12 }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
+                Términos y Condiciones de SubastaLatam
+              </h2>
+              <button
+                type="button"
+                className="sl-btn sl-btn-light"
+                onClick={() => setShowTermsModal(false)}
+              >
+                <X size={14} /> Cerrar
+              </button>
+            </div>
+            {PLATFORM_POLICIES.map((pol) => (
+              <div
+                key={pol.id}
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  background: "var(--surface-soft)",
+                  border: "1px solid var(--line)",
+                  fontSize: 12.5,
+                }}
+              >
+                <strong>{pol.title}</strong>
+                <p className="sl-card-desc" style={{ margin: "4px 0 0" }}>
+                  {pol.summary}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
-app.use(
-  createAiExtensionsRouter({
-    pool,
-    loadUserContext,
-    requireApprovedAccess,
-    isAdminUser,
-    callGeminiJson,
-    writeLog,
-  })
-);
-
-// Contraofertas exclusivas del Marketplace (con precio mínimo del vendedor)
-app.use(
-  createCounterOffersRouter({
-    pool,
-    loadUserContext,
-    requireApprovedAccess,
-    isAdminUser,
-    writeLog,
-  })
-);
-
-// Subastas sin Live en el Marketplace (6 días por defecto, comprador con tarjeta sin suscripción, inalterables)
-app.use(
-  createMarketplaceAuctionsRouter({
-    pool,
-    loadUserContext,
-    requireApprovedAccess,
-    isAdminUser,
-    writeLog,
-  })
-);
-
-// Programa de Creadores / Influencers, Referidos (?ref=), Privacidad ARCO y Telemetría First-Party ML
-app.use(
-  createAffiliatesRouter({
-    pool,
-    loadUserContext,
-    requireAdmin,
-    writeLog,
-    frontendBaseUrl:
-      process.env.FRONTEND_URL || "https://subastalatam.onrender.com",
-  })
-);
-
-// Pagos Locales (Transferencia Bancaria GTQ con Gemini IA, Billetera Poder de Puja Live, Validación DPI + Tarjeta y Conector Visa/Mastercard Recurrente) — PayPal LIVE intacto
-app.use(
-  createLocalPaymentsRouter({
-    pool,
-    loadUserContext,
-    requireApprovedAccess,
-    requireCanBuy,
-    requireAdmin,
-    isAdminUser,
-    writeLog,
-    geminiApiKey: GEMINI_API_KEY,
-    geminiModel: GEMINI_MODEL,
-  })
-);
-
-// Feedback verificado tipo eBay para subastas en vivo (tabla public.live_feedback en Supabase)
-app.use(
-  "/api/feedback",
-  createFeedbackRouter({ pool, requireAuth: loadUserContext })
-);
-
-// Logística US -> Miami Hub (UPS, FedEx, USPS + Registro API CPX/QuickBox/TráeloYa)
-app.use(createUsMiamiShippingRouter({ pool, writeLog }));
-
-// Tickets de soporte persistentes (colas por rol + escalamiento ACCOUNT_RECOVERY)
-app.use(
-  createSupportRouter({
-    pool,
-    loadUserContext,
-    requireAdmin,
-    isAdminUser,
-    writeLog,
-  })
-);
-
-// Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
-app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
-
-// Servidor HTTP + WebSockets Socket.IO en tiempo real para SubastaLatam Live
-const httpServer = http.createServer(app);
-
-const ioInstance = attachLiveRealtimeSocket({
-  httpServer,
-  pool,
-  verifyAuthJwt,
-  isAdminUser,
-  allowedOrigins,
-  writeLog,
-});
-if (ioInstance) {
-  app.set("io", ioInstance);
+      <CookieConsentBanner
+        forceOpen={showCookieSettings}
+        onCloseForceOpen={() => setShowCookieSettings(false)}
+        onConsentUpdated={(consent) =>
+          addLog({
+            type: "PRIVACIDAD_COOKIES",
+            actor: activeActorEmail,
+            detail: `Preferencias guardadas (${consent.version}): analítica=${
+              consent.analytics ? "Sí" : "No"
+            }, marketing=${consent.marketing ? "Sí" : "No"}.`,
+          })
+        }
+      />
+    </div>
+  );
 }
-
-ensureAuthSchemaAndAdminBootstrap().finally(() => {
-  httpServer.listen(PORT, () => {
-    console.log(
-      `SubastaLatam API + WebSockets Live + Seguridad Producción escuchando en puerto ${PORT}`
-    );
-  });
-});
