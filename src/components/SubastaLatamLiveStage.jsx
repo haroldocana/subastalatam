@@ -172,13 +172,28 @@ export default function SubastaLatamLiveStage({
   const [wsChatMessages, setWsChatMessages] = useState([]);
   const [remoteHostVideoLive, setRemoteHostVideoLive] = useState(false);
 
-  const activeRoomId = useMemo(
+  // Regla de país: cada país ve únicamente su Live, excepto US que transmite para todos
+  const activeCountryCode = useMemo(
     () =>
-      currentSession?.id
-        ? `session-${currentSession.id}`
-        : `country-${country?.code || "GT"}`,
-    [currentSession?.id, country?.code]
+      String(
+        currentSession?.country_code ||
+          currentUser?.country_code ||
+          country?.code ||
+          "GT"
+      )
+        .trim()
+        .toUpperCase(),
+    [currentSession?.country_code, currentUser?.country_code, country?.code]
   );
+
+  const activeRoomId = useMemo(() => {
+    if (currentSession?.id) {
+      return `session-${currentSession.id}`;
+    }
+    return activeCountryCode === "US"
+      ? "country-US-global"
+      : `country-${activeCountryCode}`;
+  }, [currentSession?.id, activeCountryCode]);
 
   // Seguidores y espectadores REALES
   const [followingSeller, setFollowingSeller] = useState(false);
@@ -480,7 +495,11 @@ export default function SubastaLatamLiveStage({
 
     socket.on("connect", () => {
       setWsConnected(true);
-      socket.emit("live:join", { roomId: activeRoomId }, (ack) => {
+      socket.emit("live:join", { roomId: activeRoomId, countryCode: activeCountryCode }, (ack) => {
+        if (ack && ack.ok === false) {
+          setSessionError(ack.error || "No tienes acceso al Live de este país.");
+          return;
+        }
         if (ack?.state?.sfuEnabled && !showSellerConsole) {
           socket.emit(
             "live:request_sfu_token",
@@ -492,8 +511,16 @@ export default function SubastaLatamLiveStage({
             }
           );
         }
-        if (!showSellerConsole) {
-          socket.emit("live:webrtc_viewer_ready", { roomId: activeRoomId });
+        if (showSellerConsole && cameraActive) {
+          socket.emit("live:webrtc_host_start", {
+            roomId: activeRoomId,
+            countryCode: activeCountryCode,
+          });
+        } else if (!showSellerConsole) {
+          socket.emit("live:webrtc_viewer_ready", {
+            roomId: activeRoomId,
+            countryCode: activeCountryCode,
+          });
         }
       });
     });
@@ -793,6 +820,12 @@ export default function SubastaLatamLiveStage({
     setLocalStreamState(null);
     setCameraActive(false);
     setRecordingProof(false);
+    if (socketRef.current?.connected) {
+      socketRef.current.emit("live:webrtc_host_stop", {
+        roomId: activeRoomId,
+        countryCode: activeCountryCode,
+      });
+    }
   }
 
   async function startCameraWithDevice(deviceIdOverride = "") {
@@ -875,6 +908,12 @@ export default function SubastaLatamLiveStage({
     mediaStreamRef.current = stream;
     setLocalStreamState(stream);
     setCameraActive(true);
+    if (socketRef.current?.connected) {
+      socketRef.current.emit("live:webrtc_host_start", {
+        roomId: activeRoomId,
+        countryCode: activeCountryCode,
+      });
+    }
     if (!audioWarning) setMicEnabled(stream.getAudioTracks().length > 0);
     if (audioWarning) setBannerNotice(audioWarning);
 
@@ -942,7 +981,17 @@ export default function SubastaLatamLiveStage({
       const res = await fetch(`${apiUrl}/api/live/sessions/active`);
       if (!res.ok) return;
       const data = await res.json();
-      const list = data.sessions || [];
+      const rawList = data.sessions || [];
+      const userCountry = String(currentUser?.country_code || country?.code || "GT")
+        .trim()
+        .toUpperCase();
+      const isAdminRole = String(currentUser?.role_type || "").toUpperCase() === "ADMIN";
+      const list = isAdminRole
+        ? rawList
+        : rawList.filter((s) => {
+            const sc = String(s.country_code || "GT").trim().toUpperCase();
+            return sc === userCountry || sc === "US";
+          });
       setActiveSessions(list);
       const mine = currentUser?.id
         ? list.find((s) => Number(s.host_user_id) === Number(currentUser.id))
@@ -1870,7 +1919,7 @@ export default function SubastaLatamLiveStage({
           >
             {wsConnected ? <Wifi size={12} /> : <WifiOff size={12} />}
             {wsConnected
-              ? `Tiempo real (${viewersCount} en sala)`
+              ? `${activeCountryCode === "US" ? "🌎 US Global" : activeCountryCode} · ${viewersCount} en sala`
               : "Conectando..."}
           </span>
           {rtcState === "BROADCASTING" && (
