@@ -20,11 +20,11 @@ import { buildTransactionClauses } from "../data/legalClausesByCountry";
 
 function escapeHtml(text) {
   return String(text ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """)
+    .replace(/'/g, "'");
 }
 
 function formatSettledTimestamp(settledAt) {
@@ -41,6 +41,7 @@ export default function LiveWonModal({
   winnerLabel = "Ganador confirmado",
   captureId = "",
   chargeStatus = "", // "PAID" | "PROCESSING" | "FAILED" | "PREVIEW"
+  fallbackMode = "PAYPAL_ORDERS_V2",
   formattedAmount = "",
   formattedShipping = "",
   formattedTotal = "",
@@ -61,6 +62,7 @@ export default function LiveWonModal({
   onPrintReceipt,
   onGoToPurchases,
   onRetryCheckout,
+  onOpenWalletFallback,
 }) {
   const [copiedField, setCopiedField] = useState("");
   const [showLegalDetails, setShowLegalDetails] = useState(false);
@@ -142,7 +144,7 @@ export default function LiveWonModal({
           badge: "PRECOBRO RECHAZADO · RIESGO UNPAID",
           title: "Pago pendiente de confirmación",
           subtitle:
-            "El precobro automático no pudo completarse. Reintenta el pago para evitar un registro Unpaid (más de 2 unpaid generan sanción automática y bloqueo del vendedor).",
+            "No hay token de Vault activo para el cobro automático. Puedes completar el pago con PayPal Orders v2 o usar tu Billetera Live para evitar un registro Unpaid.",
           border: "rgba(248, 113, 113, 0.65)",
           badgeBg: "rgba(239, 68, 68, 0.24)",
           badgeColor: "#fca5a5",
@@ -300,15 +302,15 @@ export default function LiveWonModal({
       await port.open({ baudRate: 9600 });
 
       const lines = [
-        "\x1B\x40", // Initialize ESC/POS
-        "\x1B\x61\x01", // Center
-        "\x1B\x45\x01", // Bold ON
+        "\x1B\x40",
+        "\x1B\x61\x01",
+        "\x1B\x45\x01",
         "SUBASTALATAM LIVE\n",
         "*** WINNER / GANADOR ***\n",
-        "\x1B\x45\x00", // Bold OFF
+        "\x1B\x45\x00",
         `${formattedDate} (${countryCode})\n`,
         "--------------------------------\n",
-        "\x1B\x61\x00", // Left
+        "\x1B\x61\x00",
         `Ganador: ${winnerLabel}\n`,
         `Lote: #${item.id || "LIVE"}\n`,
         `Item: ${(item.title || "Subasta").slice(0, 32)}\n`,
@@ -325,7 +327,7 @@ export default function LiveWonModal({
         "\x1B\x61\x01",
         "Escrow + Video Prueba Activo\n",
         "GRACIAS POR SU COMPRA\n\n\n\n",
-        "\x1D\x56\x41\x10", // Partial cut
+        "\x1D\x56\x41\x10",
       ]
         .filter(Boolean)
         .join("");
@@ -441,7 +443,6 @@ export default function LiveWonModal({
           <X size={16} />
         </button>
 
-        {/* Banner WINNER con coronas y globos */}
         {statusMeta.showCelebration ? (
           <div
             style={{
@@ -570,7 +571,6 @@ export default function LiveWonModal({
           </div>
         )}
 
-        {/* Resumen del artículo y montos */}
         <div
           style={{
             background: "rgba(255,255,255,0.06)",
@@ -702,7 +702,6 @@ export default function LiveWonModal({
           )}
         </div>
 
-        {/* Referencias verificables: Captura PayPal, SHA-256 video prueba, Consentimiento */}
         {(captureId || proofHash || consentHash || settledAt) && (
           <div
             style={{
@@ -741,7 +740,12 @@ export default function LiveWonModal({
                   <span style={{ color: "rgba(255,255,255,0.65)" }}>
                     Captura:{" "}
                   </span>
-                  <code style={{ color: "#e2e8f0", background: "rgba(255,255,255,0.1)" }}>
+                  <code
+                    style={{
+                      color: "#e2e8f0",
+                      background: "rgba(255,255,255,0.1)",
+                    }}
+                  >
                     {captureId}
                   </code>
                 </span>
@@ -788,7 +792,12 @@ export default function LiveWonModal({
                   <span style={{ color: "rgba(255,255,255,0.65)" }}>
                     Video SHA-256:{" "}
                   </span>
-                  <code style={{ color: "#a7f3d0", background: "rgba(16,185,129,0.15)" }}>
+                  <code
+                    style={{
+                      color: "#a7f3d0",
+                      background: "rgba(16,185,129,0.15)",
+                    }}
+                  >
                     {proofHash.slice(0, 20)}...
                   </code>
                 </span>
@@ -835,7 +844,12 @@ export default function LiveWonModal({
                   <span style={{ color: "rgba(255,255,255,0.65)" }}>
                     Consentimiento:{" "}
                   </span>
-                  <code style={{ color: "#e2e8f0", background: "rgba(255,255,255,0.1)" }}>
+                  <code
+                    style={{
+                      color: "#e2e8f0",
+                      background: "rgba(255,255,255,0.1)",
+                    }}
+                  >
                     {consentHash.slice(0, 18)}...
                   </code>
                 </span>
@@ -875,7 +889,6 @@ export default function LiveWonModal({
           </div>
         )}
 
-        {/* Detalle legal y comisiones desplegable */}
         {legalPack && (
           <div
             style={{
@@ -902,9 +915,7 @@ export default function LiveWonModal({
                 fontWeight: 700,
               }}
             >
-              <span>
-                Detalle legal, comisiones y respaldo ({countryCode})
-              </span>
+              <span>Detalle legal, comisiones y respaldo ({countryCode})</span>
               {showLegalDetails ? (
                 <ChevronUp size={15} />
               ) : (
@@ -924,13 +935,7 @@ export default function LiveWonModal({
                 }}
               >
                 {breakdown && (
-                  <div
-                    style={{
-                      display: "grid",
-                      gap: 4,
-                      paddingTop: 8,
-                    }}
-                  >
+                  <div style={{ display: "grid", gap: 4, paddingTop: 8 }}>
                     <div
                       style={{
                         display: "flex",
@@ -989,91 +994,77 @@ export default function LiveWonModal({
           </div>
         )}
 
+        {/* Acciones de respaldo cuando el precobro automático falla (sin Vault) */}
+        {statusMeta.isFailed && (
+          <div style={{ display: "grid", gap: 8 }}>
+            {onRetryCheckout && (
+              <button
+                type="button"
+                onClick={onRetryCheckout}
+                className="sl-btn sl-btn-primary"
+                style={{ width: "100%" }}
+              >
+                <Wallet size={15} />
+                {fallbackMode === "PAYPAL_ORDERS_V2"
+                  ? "Pagar ahora con PayPal Orders v2"
+                  : "Reintentar pago"}
+              </button>
+            )}
+            {onOpenWalletFallback && (
+              <button
+                type="button"
+                onClick={onOpenWalletFallback}
+                className="sl-btn sl-btn-light"
+                style={{ width: "100%" }}
+              >
+                <Wallet size={15} />
+                Usar Billetera Live
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Impresión POS y navegación */}
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: 8,
+          }}
+        >
+          <button
+            type="button"
+            onClick={handlePrintThermal80mm}
+            className="sl-btn sl-btn-light"
+          >
+            <Printer size={14} />
+            Ticket POS 80mm
+          </button>
+
+          <button
+            type="button"
+            disabled={printingUsb}
+            onClick={handlePrintEscPosUsb}
+            className="sl-btn sl-btn-light"
+          >
+            <Usb size={14} />
+            {printingUsb ? "Imprimiendo..." : "POS USB"}
+          </button>
+        </div>
+
         {posPrintStatus && (
           <div
             style={{
-              fontSize: 12,
-              padding: "8px 10px",
-              borderRadius: 10,
-              background: "rgba(59, 130, 246, 0.16)",
-              border: "1px solid rgba(96, 165, 250, 0.35)",
-              color: "#bfdbfe",
+              fontSize: 11.5,
+              color: "#fde68a",
+              textAlign: "center",
             }}
           >
             {posPrintStatus}
           </div>
         )}
 
-        {/* Acciones principales */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-            gap: 8,
-            paddingTop: 2,
-          }}
-        >
-          {statusMeta.isFailed && onRetryCheckout && (
-            <button
-              type="button"
-              onClick={onRetryCheckout}
-              className="sl-btn"
-              style={{
-                background: "#ef4444",
-                color: "#ffffff",
-                border: "none",
-                fontWeight: 800,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-                gridColumn: "1 / -1",
-              }}
-            >
-              <Wallet size={15} />
-              Reintentar precobro (PayPal / Visa / MC)
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handlePrintThermal80mm}
-            className="sl-btn"
-            style={{
-              background: "#facc15",
-              color: "#0f172a",
-              border: "none",
-              fontWeight: 900,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-            }}
-          >
-            <Printer size={15} />
-            Ticket POS 80mm
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePrintEscPosUsb}
-            disabled={printingUsb}
-            className="sl-btn"
-            style={{
-              background: "rgba(255,255,255,0.12)",
-              color: "#ffffff",
-              border: "1px solid rgba(255,255,255,0.22)",
-              fontWeight: 700,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-            }}
-          >
-            <Usb size={15} />
-            {printingUsb ? "Imprimiendo..." : "POS USB directo"}
-          </button>
-
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {onGoToPurchases && (
             <button
               type="button"
@@ -1081,23 +1072,21 @@ export default function LiveWonModal({
                 onClose?.();
                 onGoToPurchases();
               }}
-              className="sl-btn"
-              style={{
-                background: "#10b981",
-                color: "#052e16",
-                border: "none",
-                fontWeight: 900,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-                gridColumn: "1 / -1",
-              }}
+              className="sl-btn sl-btn-dark"
+              style={{ flex: 1 }}
             >
-              <PackageCheck size={16} />
-              Ir a Mis Compras, Tracking y Video Prueba
+              <PackageCheck size={14} />
+              Mis compras
             </button>
           )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="sl-btn sl-btn-primary"
+            style={{ flex: 1 }}
+          >
+            Cerrar
+          </button>
         </div>
       </div>
     </div>
