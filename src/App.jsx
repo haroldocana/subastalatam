@@ -532,6 +532,18 @@ export default function App() {
   const [feedbackTargetOrder, setFeedbackTargetOrder] = useState(null);
 
   const country = COUNTRIES[countryCode] || COUNTRIES.GT;
+
+  const normalizedRole = String(
+    currentUser?.role_type || currentUser?.role || "BUYER"
+  ).toUpperCase();
+  const isBuyerOnly =
+    Boolean(currentUser) &&
+    !isAdminSession &&
+    !["SELLER_BASIC", "SELLER_LIVE_PRO", "SELLER", "LOGISTICS_PROVIDER"].includes(
+      normalizedRole
+    );
+  const isUserRegistered = Boolean(currentUser?.id || currentUser?.email);
+  const [showTermsModal, setShowTermsModal] = useState(false);
   const activeActorEmail = currentUser?.email || subEmail || DEFAULT_ADMIN_EMAIL;
 
   function buildAuthHeaders() {
@@ -2488,7 +2500,7 @@ export default function App() {
       ? parseFloat(offerAmountInput) / country.rate
       : currentBidUsd;
 
-  const navItems = [
+  const allNavItems = [
     { id: "marketplace", label: "Marketplace", icon: null },
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "creators", label: "Creadores", icon: Share2 },
@@ -2504,6 +2516,16 @@ export default function App() {
     { id: "support", label: "Soporte y Bitácoras", icon: Headphones },
     { id: "admin", label: "Admin", icon: LayoutDashboard },
   ];
+
+  const buyerNavItems = [
+    { id: "marketplace", label: "Marketplace", icon: null },
+    { id: "live", label: "Subastas Live", icon: Radio, isLive: true },
+    { id: "high_value", label: "Live Casas y Vehículos", icon: Building2, isLive: true },
+    { id: "purchases", label: "Mis compras y Tracking", icon: PackageCheck },
+    { id: "auth", label: "Mi cuenta", icon: ShieldCheck },
+  ];
+
+  const navItems = isBuyerOnly ? buyerNavItems : allNavItems;
 
   const headerLabel = currentUser
     ? `${getUserDisplayName(currentUser).split(" ")[0] || "Cuenta"}${
@@ -2521,17 +2543,16 @@ export default function App() {
             className="sl-brand"
             style={{ gap: 10 }}
           >
-         <img
-  src="/logo-subastalatam.gif?v=1"
-  alt="SubastaLatam"
-  style={{
-    height: 36,
-    width: "auto",
-    objectFit: "contain",
-    display: "block",
-  }}
-/>
-
+            <img
+              src="/logo-subastalatam.gif?v=1"
+              alt="SubastaLatam"
+              style={{
+                height: 36,
+                width: "auto",
+                objectFit: "contain",
+                display: "block",
+              }}
+            />
             <span className="sl-currency-pill">
               <Globe size={13} />
               {country.currency}
@@ -2594,14 +2615,16 @@ export default function App() {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setView("subscriptions")}
-              className="sl-btn sl-btn-primary"
-            >
-              <Wallet size={14} />
-              <span>Suscribirse</span>
-            </button>
+            {!isBuyerOnly && (
+              <button
+                type="button"
+                onClick={() => setView("subscriptions")}
+                className="sl-btn sl-btn-primary"
+              >
+                <Wallet size={14} />
+                <span>Suscribirse</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -3659,7 +3682,63 @@ export default function App() {
             </div>
           )}
 
-          {view === "live" && (
+          {isBuyerOnly &&
+            ["admin", "publish", "carriers", "subscriptions", "creators", "wallet", "analytics"].includes(
+              view
+            ) && (
+              <div className="sl-panel sl-stack" style={{ gap: 12 }}>
+                <h1 className="sl-section-title">Acceso restringido a tu cuenta de comprador</h1>
+                <p className="sl-card-desc">
+                  Como comprador solo puedes navegar el Marketplace, buscar lotes, entrar a
+                  subastas Live (estando registrado), consultar Mis compras y tracking, y
+                  administrar tu cuenta.
+                </p>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => setView("marketplace")}
+                    className="sl-btn sl-btn-primary"
+                  >
+                    Ir al Marketplace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setView("purchases")}
+                    className="sl-btn sl-btn-light"
+                  >
+                    Mis compras y tracking
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {view === "live" && !isUserRegistered && (
+            <div className="sl-panel sl-stack" style={{ gap: 12 }}>
+              <h1 className="sl-section-title">Registro requerido para entrar a Subastas Live</h1>
+              <p className="sl-card-desc">
+                Debes iniciar sesión o crear tu cuenta de comprador para entrar a las salas
+                en vivo, pujar y comprar.
+              </p>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => setView("auth")}
+                  className="sl-btn sl-btn-primary"
+                >
+                  Iniciar sesión / Registrarse
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("marketplace")}
+                  className="sl-btn sl-btn-light"
+                >
+                  Seguir explorando Marketplace
+                </button>
+              </div>
+            </div>
+          )}
+
+          {view === "live" && (!isBuyerOnly || isUserRegistered) && (
             <SubastaLatamLiveStage
               country={country}
               listings={listings}
@@ -4645,7 +4724,7 @@ export default function App() {
             />
           )}
 
-          {view === "admin" && (
+          {view === "admin" && !isBuyerOnly && (
             <div className="sl-stack">
               <div className="sl-panel sl-section-head" style={{ marginBottom: 0 }}>
                 <div>
@@ -5554,6 +5633,9 @@ export default function App() {
             <button type="button" onClick={() => setView("admin")}>
               Administración
             </button>
+            <button type="button" onClick={() => setShowTermsModal(true)}>
+              Términos y Condiciones
+            </button>
             <button type="button" onClick={() => setShowCookieSettings(true)}>
               Cookies y Privacidad
             </button>
@@ -5575,6 +5657,56 @@ export default function App() {
             setFeedbackTargetOrder(null);
           }}
         />
+      )}
+
+      {showTermsModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15,23,42,0.65)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+            zIndex: 9999,
+          }}
+        >
+          <div
+            className="sl-panel sl-stack"
+            style={{ maxWidth: 640, width: "100%", maxHeight: "82vh", overflowY: "auto", gap: 12 }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 900 }}>
+                Términos y Condiciones de SubastaLatam
+              </h2>
+              <button
+                type="button"
+                className="sl-btn sl-btn-light"
+                onClick={() => setShowTermsModal(false)}
+              >
+                <X size={14} /> Cerrar
+              </button>
+            </div>
+            {PLATFORM_POLICIES.map((pol) => (
+              <div
+                key={pol.id}
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  background: "var(--surface-soft)",
+                  border: "1px solid var(--line)",
+                  fontSize: 12.5,
+                }}
+              >
+                <strong>{pol.title}</strong>
+                <p className="sl-card-desc" style={{ margin: "4px 0 0" }}>
+                  {pol.summary}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       <CookieConsentBanner
