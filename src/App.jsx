@@ -1631,6 +1631,8 @@ export default function App() {
           winnerLabel,
           captureId: "",
           chargeStatus: "FAILED",
+          fallbackMode: "PAYPAL_ORDERS_V2",
+          winningBidUsd: bidUsd,
           proofHash: proofMeta?.sha256 || proofMeta?.proofHash || "",
           settledAt,
         });
@@ -2474,6 +2476,23 @@ export default function App() {
     setUploadedImageSha("");
     setAcceptedPublishLegal(false);
     setAiDraftResult(null);
+  }
+
+  function handleLiveWinnerPaymentFallback(item, usdAmount, method = "PAYPAL") {
+    const targetItem = item || selectedItem;
+    if (!targetItem) return;
+    setWonModalData(null);
+    if (method === "WALLET") {
+      setView("wallet");
+      return;
+    }
+    setCheckoutPaymentMethod("PAYPAL");
+    const fallbackTotal =
+      Number(usdAmount) > 0
+        ? Number(usdAmount)
+        : (activeBidByItem[targetItem.id] || targetItem.basePriceUsd || 0) +
+          (targetItem.shippingUsd || activeCarrier.baseRateUsd || 0);
+    openCheckoutForItem(targetItem, fallbackTotal);
   }
 
   function openCheckoutForItem(item, customUsdTotal = null) {
@@ -3966,7 +3985,7 @@ export default function App() {
                 handleLiveBidUsd(item, usdVal, localVal)
               }
               onSettleWinner={handleSettleLiveWinnerFromStage}
-              onCheckoutRetry={(item, usd) => openCheckoutForItem(item, usd)}
+              onCheckoutRetry={(item, usd) => handleLiveWinnerPaymentFallback(item, usd, "PAYPAL")}
               currentUser={currentUser}
               captionsEnabled={captionsEnabled}
               onToggleCaptions={() => setCaptionsEnabled((v) => !v)}
@@ -5605,14 +5624,32 @@ export default function App() {
                         className="sl-panel"
                         style={{ background: "#eff6ff", borderColor: "#93c5fd" }}
                       >
-                        <strong style={{ fontSize: 13 }}>
-                          PayPal Orders v2 (
-                          {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
-                        </strong>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 8,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <strong style={{ fontSize: 13 }}>
+                            PayPal Orders v2 (
+                            {runtimeConfig.paypalEnv === "live" ? "LIVE" : "SANDBOX"})
+                          </strong>
+                          <button
+                            type="button"
+                            className="sl-btn sl-btn-light"
+                            style={{ padding: "4px 10px", fontSize: 11.5 }}
+                            onClick={() => setView("wallet")}
+                          >
+                            O usar Billetera Live
+                          </button>
+                        </div>
                         <p className="sl-card-meta" style={{ marginTop: 4 }}>
-                          Serás redirigido a la página oficial de PayPal para aprobar el pago
-                          con saldo PayPal, Visa o Mastercard. Al regresar, se confirma la
-                          orden y se genera tu guía de tracking automáticamente.
+                          Cobro por orden sin depender de Vault v3: serás redirigido a
+                          PayPal para aprobar el pago y, al regresar, se confirma la orden y
+                          se genera tu guía de tracking automáticamente.
                         </p>
                       </div>
                     )}
@@ -5930,8 +5967,16 @@ export default function App() {
         proofHash={wonModalData?.proofHash || ""}
         consentHash={lastLegalConsent?.consentHash || ""}
         settledAt={wonModalData?.settledAt || ""}
+        fallbackMode={wonModalData?.fallbackMode || "PAYPAL_ORDERS_V2"}
         onRetryCheckout={() =>
-          openCheckoutForItem(selectedItem, currentBidUsd + shippingUsd)
+          handleLiveWinnerPaymentFallback(
+            selectedItem,
+            wonModalData?.winningBidUsd || currentBidUsd + shippingUsd,
+            "PAYPAL"
+          )
+        }
+        onOpenWalletFallback={() =>
+          handleLiveWinnerPaymentFallback(selectedItem, null, "WALLET")
         }
         onPrintReceipt={() => {
           setWonModalData(null);
