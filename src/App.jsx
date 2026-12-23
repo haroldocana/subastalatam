@@ -51,7 +51,6 @@ import LiveWonModal from "./components/LiveWonModal";
 import AdminTrackingConsole from "./components/AdminTrackingConsole";
 import BuyerPurchasesTracking from "./components/BuyerPurchasesTracking";
 import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
-import HighValueLiveStage from "./components/HighValueLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
 import SecurityAccountPanel from "./components/SecurityAccountPanel";
@@ -60,6 +59,9 @@ import WalletPowerPanel from "./components/WalletPowerPanel";
 import AdminLocalPaymentsConsole from "./components/AdminLocalPaymentsConsole";
 import LocalPaymentsCheckoutBox from "./components/LocalPaymentsCheckoutBox";
 import CookieConsentBanner from "./components/CookieConsentBanner";
+import UsToMiamiShippingSelector from "./components/UsToMiamiShippingSelector";
+import DualLegOrderPanorama from "./components/DualLegOrderPanorama";
+import FeedbackModal from "./components/FeedbackModal";
 import {
   getCookieConsent,
   trackMarketingEvent,
@@ -521,6 +523,12 @@ export default function App() {
   // Soporte y bitácoras (limpios en producción)
   const [tickets, setTickets] = useState([]);
   const [logs, setLogs] = useState([]);
+  // Envío US -> Miami Hub (33166) -> País destino & Tracking Dual-Leg
+  const [usMiamiShipping, setUsMiamiShipping] = useState(null);
+  const [ordersDualLeg, setOrdersDualLeg] = useState([]);
+  const [orderRoleView, setOrderRoleView] = useState("BUYER");
+  const [trackingByOrderId, setTrackingByOrderId] = useState({});
+  const [feedbackTargetOrder, setFeedbackTargetOrder] = useState(null);
 
   const country = COUNTRIES[countryCode] || COUNTRIES.GT;
   const activeActorEmail = currentUser?.email || subEmail || DEFAULT_ADMIN_EMAIL;
@@ -716,6 +724,9 @@ export default function App() {
     setOffersList([]);
     setActiveOfferTimeline(null);
     setApplications([]);
+    setTickets([]);
+    setOrdersDualLeg([]);
+    setTrackingByOrderId({});
     setAuthError("");
     setAuthMessage(noticeText);
     addLog({
@@ -1192,6 +1203,87 @@ export default function App() {
       loadMyOffers();
     }
   }, [currentUser?.email]);
+
+  // Cargar tickets persistentes de soporte desde /api/support/tickets
+  useEffect(() => {
+    if (!API_URL || !getAuthToken() || !currentUser?.id) return;
+    fetch(`${API_URL}/api/support/tickets`, {
+      headers: buildJwtHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.tickets)) {
+          setTickets(data.tickets);
+        }
+      })
+      .catch(() => {});
+  }, [currentUser?.id]);
+
+  // Cargar etiquetas / órdenes con soporte dual-leg desde /api/dispatch-labels
+  useEffect(() => {
+    if (!API_URL || !getAuthToken() || !currentUser?.id) return;
+    fetch(`${API_URL}/api/dispatch-labels`, {
+      headers: buildJwtHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.labels)) {
+          setOrdersDualLeg(data.labels);
+        }
+      })
+      .catch(() => {});
+  }, [currentUser?.id]);
+
+  async function handleRefreshOrderTracking(order) {
+    const trackNum =
+      order?.forwarder_tracking_number ||
+      order?.us_tracking_number ||
+      order?.tracking_number;
+    if (!API_URL || !trackNum) return;
+    const res = await fetch(
+      `${API_URL}/api/tracking/${encodeURIComponent(trackNum)}`
+    );
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (data) {
+      setTrackingByOrderId((prev) => ({ ...prev, [order.id]: data }));
+    }
+  }
+
+  async function handleAssignOrderTracking(
+    order,
+    { usTrackingNumber, forwarderTrackingNumber }
+  ) {
+    if (!API_URL || !order?.id) return;
+    const primaryTrack = forwarderTrackingNumber || usTrackingNumber;
+    if (!primaryTrack) return;
+    const res = await fetch(
+      `${API_URL}/api/dispatch-labels/${order.id}/tracking`,
+      {
+        method: "PATCH",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          trackingNumber: primaryTrack,
+          carrierName: order.carrier_name || "Dual-Leg US/Miami",
+          usTrackingNumber,
+          forwarderTrackingNumber,
+        }),
+      }
+    );
+    if (res.ok) {
+      addLog({
+        type: "TRACKING_ASIGNADO",
+        actor: activeActorEmail,
+        detail: `Guías guardadas para orden #${order.id} (US: ${usTrackingNumber || "N/A"} / Fwd: ${forwarderTrackingNumber || "N/A"}).`,
+      });
+      await handleRefreshOrderTracking({
+        ...order,
+        us_tracking_number: usTrackingNumber || order.us_tracking_number,
+        forwarder_tracking_number:
+          forwarderTrackingNumber || order.forwarder_tracking_number,
+      });
+    }
+  }
 
   useEffect(() => {
     if (view === "admin" && isAdminSession) {
@@ -2400,7 +2492,6 @@ export default function App() {
     { id: "subscriptions", label: "Suscripciones", icon: Crown },
     { id: "creators", label: "Creadores", icon: Share2 },
     { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
-    { id: "high-value-live", label: "Live Casas y Autos", icon: Building2 },
     { id: "analytics", label: "Analítica IA", icon: BarChart3 },
     { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
     { id: "purchases", label: "Mis compras", icon: PackageCheck },
@@ -3498,7 +3589,64 @@ export default function App() {
           )}
 
           {view === "purchases" && (
-            <BuyerPurchasesTracking currentUser={currentUser} />
+            <div className="sl-stack" style={{ gap: 16 }}>
+              <BuyerPurchasesTracking currentUser={currentUser} />
+
+              {ordersDualLeg.length > 0 && (
+                <div className="sl-stack" style={{ gap: 12 }}>
+                  <div
+                    className="sl-panel"
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 10,
+                    }}
+                  >
+                    <strong style={{ fontSize: 15 }}>
+                      Seguimiento Dual-Leg (EE. UU. → Miami Hub → {country.code})
+                    </strong>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() => setOrderRoleView("BUYER")}
+                        className={`sl-btn ${
+                          orderRoleView === "BUYER"
+                            ? "sl-btn-primary"
+                            : "sl-btn-light"
+                        }`}
+                      >
+                        Vista Comprador
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOrderRoleView("SELLER")}
+                        className={`sl-btn ${
+                          orderRoleView === "SELLER"
+                            ? "sl-btn-dark"
+                            : "sl-btn-light"
+                        }`}
+                      >
+                        Vista Vendedor
+                      </button>
+                    </div>
+                  </div>
+
+                  {ordersDualLeg.map((order) => (
+                    <DualLegOrderPanorama
+                      key={order.id}
+                      roleView={orderRoleView}
+                      order={order}
+                      trackingData={trackingByOrderId[order.id]}
+                      onRefreshTracking={handleRefreshOrderTracking}
+                      onOpenFeedback={(ord) => setFeedbackTargetOrder(ord)}
+                      onAssignTracking={handleAssignOrderTracking}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {view === "live" && (
@@ -3559,22 +3707,6 @@ export default function App() {
               onPayPalReserve={(unit, totalUsd) => openCheckoutForItem(unit, totalUsd)}
               onLogEvent={addLog}
               accessState={accessState}
-            />
-          )}
-
-          {view === "high-value-live" && (
-            <HighValueLiveStage
-              country={country}
-              listings={listings}
-              currentUser={currentUser}
-              apiUrl={API_URL}
-              onGoToAuth={() => {
-                setAuthMessage("");
-                setAuthError("");
-                setView("auth");
-              }}
-              onReserveDeposit={(unit, totalUsd) => openCheckoutForItem(unit, totalUsd)}
-              onLogEvent={addLog}
             />
           )}
 
@@ -5060,6 +5192,55 @@ export default function App() {
                       />
                     </div>
 
+                    {/* Regla logística: origen US -> Miami Hub (33166) -> país destino; bloquea cruce directo LatAm */}
+                    {(() => {
+                      const origin = String(
+                        selectedItem?.originCountry ||
+                          selectedItem?.origin_country_code ||
+                          selectedItem?.countryCode ||
+                          country.code
+                      ).toUpperCase();
+                      const dest = String(country.code || "GT").toUpperCase();
+                      const isUsOrigin = origin === "US";
+                      const isCrossBorderLatamDirect =
+                        !isUsOrigin && origin && origin !== dest;
+
+                      if (isCrossBorderLatamDirect) {
+                        return (
+                          <div
+                            className="sl-panel"
+                            style={{
+                              padding: 12,
+                              background: "#fff1f2",
+                              borderColor: "#fecdd3",
+                              color: "#9f1239",
+                              fontSize: 12.5,
+                            }}
+                          >
+                            Este lote pertenece a <strong>{origin}</strong> y no
+                            admite envío directo hacia <strong>{dest}</strong>.
+                            Cambia de país o elige un lote con origen{" "}
+                            <strong>US</strong> vía Miami Hub (33166).
+                          </div>
+                        );
+                      }
+
+                      if (isUsOrigin) {
+                        return (
+                          <UsToMiamiShippingSelector
+                            originZip={selectedItem?.originZip || "10001"}
+                            destinationCountry={dest}
+                            weightLb={Number(selectedItem?.weightLb || 2)}
+                            onSelectShipping={(quote) =>
+                              setUsMiamiShipping(quote)
+                            }
+                          />
+                        );
+                      }
+
+                      return null;
+                    })()}
+
                     {countryCarriers.length > 0 && (
                       <div>
                         <label
@@ -5352,6 +5533,22 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {feedbackTargetOrder && (
+        <FeedbackModal
+          order={feedbackTargetOrder}
+          apiUrl={API_URL}
+          onClose={() => setFeedbackTargetOrder(null)}
+          onSubmitted={() => {
+            addLog({
+              type: "FEEDBACK_PUBLICADO",
+              actor: activeActorEmail,
+              detail: `Reseña verificada publicada para la orden #${feedbackTargetOrder.id}.`,
+            });
+            setFeedbackTargetOrder(null);
+          }}
+        />
+      )}
 
       <CookieConsentBanner
         forceOpen={showCookieSettings}
