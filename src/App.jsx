@@ -2519,11 +2519,18 @@ export default function App() {
             type="button"
             onClick={() => setView("marketplace")}
             className="sl-brand"
+            style={{ gap: 10 }}
           >
-            <span className="sl-logo-badge">SL</span>
-            <span className="sl-brand-name">
-              Subasta<span>Latam</span>
-            </span>
+            <img
+              src="/logo-subastalatam.png"
+              alt="SubastaLatam"
+              style={{
+                height: 36,
+                width: "auto",
+                objectFit: "contain",
+                display: "block",
+              }}
+            />
             <span className="sl-currency-pill">
               <Globe size={13} />
               {country.currency}
