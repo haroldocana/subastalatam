@@ -438,6 +438,8 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [isAdminSession, setIsAdminSession] = useState(false);
   const [accessState, setAccessState] = useState(INITIAL_ACCESS_STATE);
+  const [paymentMethods, setPaymentMethods] = useState([]);
+  const hasPaymentMethod = isAdminSession || paymentMethods.length > 0;
 
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -734,6 +736,7 @@ export default function App() {
     setCurrentUser(null);
     setIsAdminSession(false);
     setAccessState(INITIAL_ACCESS_STATE);
+    setPaymentMethods([]);
     setOffersList([]);
     setActiveOfferTimeline(null);
     setApplications([]);
@@ -766,6 +769,9 @@ export default function App() {
       const data = await res.json();
       if (data.authenticated && data.user) {
         applyAuthenticatedSession(data.user, data.isAdmin);
+        if (Array.isArray(data.paymentMethods)) {
+          setPaymentMethods(data.paymentMethods);
+        }
         return data;
       }
       return null;
@@ -956,6 +962,9 @@ export default function App() {
       const data = await res.json();
       if (data.authenticated && data.user) {
         applyAuthenticatedSession(data.user, data.isAdmin);
+        if (Array.isArray(data.paymentMethods)) {
+          setPaymentMethods(data.paymentMethods);
+        }
       }
       return data;
     } catch {
@@ -1866,6 +1875,9 @@ export default function App() {
         return;
       }
       setPaymentRefInput("");
+      if (data.paymentMethod) {
+        setPaymentMethods((prev) => [data.paymentMethod, ...prev.filter((m) => m.id !== data.paymentMethod.id)]);
+      }
       setAuthMessage(
         `Método ${data.paymentMethod?.provider} guardado para cobros automáticos en subastas/Live.`
       );
@@ -2602,6 +2614,26 @@ export default function App() {
               )}
               <span>{headerLabel}</span>
             </button>
+
+            {currentUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMessage("");
+                  setAuthError("");
+                  setView("auth");
+                }}
+                className="sl-btn sl-btn-light"
+                title="Ver o configurar tu forma de pago"
+                style={{
+                  borderColor: hasPaymentMethod ? "#10b981" : "#f59e0b",
+                  color: hasPaymentMethod ? "#065f46" : "#92400e",
+                }}
+              >
+                <Wallet size={14} />
+                <span>{hasPaymentMethod ? "Pago listo" : "Forma de pago"}</span>
+              </button>
+            )}
 
             {currentUser && (
               <button
@@ -3759,6 +3791,12 @@ export default function App() {
               proofStatusText={proofStatusText}
               apiUrl={API_URL}
               onOpenAnalytics={() => setView("analytics")}
+              hasPaymentMethod={hasPaymentMethod}
+              onRequirePaymentMethod={() => {
+                setAuthMessage("");
+                setAuthError("Debes registrar una forma de pago activa antes de pujar o comprar en Subastas Live.");
+                setView("auth");
+              }}
             />
           )}
 
