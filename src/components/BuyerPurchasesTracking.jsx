@@ -19,13 +19,10 @@ import {
   RotateCcw,
   CreditCard,
   Navigation,
-  ThumbsUp,
-  ThumbsDown,
-  Minus,
   Star,
-  MessageSquare,
   Radio,
 } from "lucide-react";
+import FeedbackModal from "./FeedbackModal";
 
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
@@ -39,6 +36,9 @@ const DELIVERY_STEPS = [
 
 function buildUserHeaders(currentUser) {
   const headers = {};
+  const token =
+    localStorage.getItem("sl_token") || localStorage.getItem("token") || "";
+  if (token) headers["Authorization"] = `Bearer ${token}`;
   if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
   if (currentUser?.email) headers["x-user-email"] = String(currentUser.email);
   return headers;
@@ -186,15 +186,9 @@ export default function BuyerPurchasesTracking({ currentUser }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
 
-  // Feedback al vendedor por compra
-  const [openFeedbackId, setOpenFeedbackId] = useState(null);
-  const [feedbackDraft, setFeedbackDraft] = useState({
-    sentiment: "POSITIVE",
-    rating: 5,
-    comment: "",
-  });
+  // Feedback verificado tipo eBay (FeedbackModal -> POST /api/feedback)
+  const [feedbackModalOrder, setFeedbackModalOrder] = useState(null);
   const [feedbackSentMap, setFeedbackSentMap] = useState({});
-  const [feedbackBusyId, setFeedbackBusyId] = useState(null);
 
   const videoRefs = useRef({});
 
@@ -469,60 +463,6 @@ export default function BuyerPurchasesTracking({ currentUser }) {
       }));
     } finally {
       setBusyKey("");
-    }
-  }
-
-  async function handleSubmitFeedback(lbl) {
-    if (!lbl.seller_user_id) {
-      setItemErrors((prev) => ({
-        ...prev,
-        [lbl.id]: "No se encontró el vendedor asociado a esta orden.",
-      }));
-      return;
-    }
-
-    setFeedbackBusyId(lbl.id);
-    setItemErrors((prev) => ({ ...prev, [lbl.id]: "" }));
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/sellers/${encodeURIComponent(lbl.seller_user_id)}/feedback`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...userHeaders,
-          },
-          body: JSON.stringify({
-            sentiment: feedbackDraft.sentiment,
-            rating: feedbackDraft.rating,
-            comment: feedbackDraft.comment.trim(),
-            listingId: lbl.listing_id || null,
-            orderId: lbl.order_id || null,
-            countryCode: lbl.country_code || "GT",
-          }),
-        }
-      );
-      const data = await parseSafeJson(res);
-      if (!res.ok) {
-        throw new Error(data.error || "No se pudo guardar tu calificación.");
-      }
-
-      setFeedbackSentMap((prev) => ({
-        ...prev,
-        [lbl.id]: {
-          sentiment: feedbackDraft.sentiment,
-          rating: feedbackDraft.rating,
-        },
-      }));
-      setOpenFeedbackId(null);
-      setFeedbackDraft({ sentiment: "POSITIVE", rating: 5, comment: "" });
-    } catch (err) {
-      setItemErrors((prev) => ({
-        ...prev,
-        [lbl.id]: err.message || "Error enviando calificación al vendedor.",
-      }));
-    } finally {
-      setFeedbackBusyId(null);
     }
   }
 
@@ -1063,14 +1003,19 @@ export default function BuyerPurchasesTracking({ currentUser }) {
                       <button
                         type="button"
                         onClick={() =>
-                          setOpenFeedbackId((prev) =>
-                            prev === lbl.id ? null : lbl.id
-                          )
+                          setFeedbackModalOrder({
+                            id: lbl.order_id || lbl.id,
+                            row_key: lbl.id,
+                            listing_id: lbl.listing_id,
+                            live_session_id: lbl.live_session_id || null,
+                            seller_user_id: lbl.seller_user_id,
+                            country_code: lbl.country_code || "GT",
+                          })
                         }
                         className="sl-btn sl-btn-light"
                       >
                         <Star size={14} color="#d97706" />
-                        Calificar vendedor
+                        Calificar vendedor / Live
                       </button>
                     )}
                   </div>
@@ -1163,149 +1108,6 @@ export default function BuyerPurchasesTracking({ currentUser }) {
                     )}
                   </div>
                 </div>
-
-                {/* Formulario inline de calificación al vendedor */}
-                {openFeedbackId === lbl.id && !feedbackSent && (
-                  <div
-                    style={{
-                      padding: 12,
-                      borderRadius: 12,
-                      background: "#f8fafc",
-                      border: "1px solid #cbd5e1",
-                      display: "grid",
-                      gap: 10,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        fontSize: 13,
-                        fontWeight: 800,
-                      }}
-                    >
-                      <MessageSquare size={14} color="var(--brand)" />
-                      Califica tu experiencia con el vendedor
-                    </div>
-
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFeedbackDraft((d) => ({
-                            ...d,
-                            sentiment: "POSITIVE",
-                            rating: 5,
-                          }))
-                        }
-                        className={`sl-btn ${
-                          feedbackDraft.sentiment === "POSITIVE"
-                            ? "sl-btn-primary"
-                            : "sl-btn-light"
-                        }`}
-                        style={{ minHeight: 32, fontSize: 12 }}
-                      >
-                        <ThumbsUp size={13} /> Positivo
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFeedbackDraft((d) => ({
-                            ...d,
-                            sentiment: "NEUTRAL",
-                            rating: 3,
-                          }))
-                        }
-                        className={`sl-btn ${
-                          feedbackDraft.sentiment === "NEUTRAL"
-                            ? "sl-btn-dark"
-                            : "sl-btn-light"
-                        }`}
-                        style={{ minHeight: 32, fontSize: 12 }}
-                      >
-                        <Minus size={13} /> Neutral
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setFeedbackDraft((d) => ({
-                            ...d,
-                            sentiment: "NEGATIVE",
-                            rating: 1,
-                          }))
-                        }
-                        className="sl-btn"
-                        style={{
-                          minHeight: 32,
-                          fontSize: 12,
-                          background:
-                            feedbackDraft.sentiment === "NEGATIVE"
-                              ? "#dc2626"
-                              : "#fff",
-                          color:
-                            feedbackDraft.sentiment === "NEGATIVE"
-                              ? "#fff"
-                              : "#991b1b",
-                          border: "1px solid #fecaca",
-                        }}
-                      >
-                        <ThumbsDown size={13} /> Negativo
-                      </button>
-
-                      <select
-                        value={feedbackDraft.rating}
-                        onChange={(e) =>
-                          setFeedbackDraft((d) => ({
-                            ...d,
-                            rating: Number(e.target.value),
-                          }))
-                        }
-                        className="sl-select"
-                        style={{ width: "auto", minHeight: 32 }}
-                      >
-                        <option value={5}>5 estrellas</option>
-                        <option value={4}>4 estrellas</option>
-                        <option value={3}>3 estrellas</option>
-                        <option value={2}>2 estrellas</option>
-                        <option value={1}>1 estrella</option>
-                      </select>
-                    </div>
-
-                    <input
-                      type="text"
-                      value={feedbackDraft.comment}
-                      onChange={(e) =>
-                        setFeedbackDraft((d) => ({
-                          ...d,
-                          comment: e.target.value,
-                        }))
-                      }
-                      placeholder="Ej: Producto idéntico al del Live, empaque excelente y entrega a tiempo..."
-                      className="sl-input"
-                    />
-
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <button
-                        type="button"
-                        disabled={feedbackBusyId === lbl.id}
-                        onClick={() => handleSubmitFeedback(lbl)}
-                        className="sl-btn sl-btn-primary"
-                      >
-                        {feedbackBusyId === lbl.id
-                          ? "Guardando..."
-                          : "Publicar feedback"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setOpenFeedbackId(null)}
-                        className="sl-btn sl-btn-light"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  </div>
-                )}
 
                 {feedbackSent && (
                   <div className="sl-alert sl-alert-ok" style={{ fontSize: 12 }}>
@@ -1573,6 +1375,26 @@ export default function BuyerPurchasesTracking({ currentUser }) {
           })}
         </>
       )}
+
+      <FeedbackModal
+        open={Boolean(feedbackModalOrder)}
+        order={feedbackModalOrder}
+        apiUrl={API_BASE}
+        onClose={() => setFeedbackModalOrder(null)}
+        onSubmitted={(saved) => {
+          const key = feedbackModalOrder?.row_key || feedbackModalOrder?.id;
+          if (key) {
+            setFeedbackSentMap((prev) => ({
+              ...prev,
+              [key]: {
+                sentiment: saved?.rating || "POSITIVE",
+                rating: saved?.accuracy_stars || 5,
+              },
+            }));
+          }
+          setFeedbackModalOrder(null);
+        }}
+      />
     </section>
   );
 }
