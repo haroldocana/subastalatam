@@ -188,6 +188,12 @@ function toPublicRoomSnapshot(room, livekitEnabled) {
   };
 }
 
+
+function isCourierSocketUser(user) {
+  const role = String(user?.role_type || "").toUpperCase();
+  return role === "COURIER" || role === "CARRIER" || role === "TRANSPORTISTA";
+}
+
 export default function attachLiveRealtimeSocket({
   httpServer,
   pool,
