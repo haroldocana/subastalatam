@@ -165,6 +165,8 @@ export default function SubastaLatamLiveStage({
   const [streamEmbedInput, setStreamEmbedInput] = useState("");
   const [fallbackStreamUrl, setFallbackStreamUrl] = useState("");
   const [forceFallbackVideo, setForceFallbackVideo] = useState(false);
+  const [showLobby, setShowLobby] = useState(true);
+  const [autoFallbackTriggered, setAutoFallbackTriggered] = useState(false);
   const [sessionError, setSessionError] = useState("");
   const [sessionBusy, setSessionBusy] = useState(false);
 
@@ -674,6 +676,19 @@ export default function SubastaLatamLiveStage({
       String(Math.max(0, Math.round((selectedItem.shippingUsd || 8) * rate)))
     );
   }, [selectedItem?.id, rate]);
+
+
+  // Respaldo automático en 7s si el comprador no recibe video en vivo
+  useEffect(() => {
+    if (showLobby || showSellerConsole || hasLiveVideoStream || forceFallbackVideo) {
+      return undefined;
+    }
+    setAutoFallbackTriggered(false);
+    const t = setTimeout(() => {
+      setAutoFallbackTriggered(true);
+    }, 7000);
+    return () => clearTimeout(t);
+  }, [showLobby, showSellerConsole, hasLiveVideoStream, forceFallbackVideo, activeRoomId, videoRetryNonce]);
 
   // ENLACE CORRECTO DEL VIDEO (HOST LOCAL O STREAM WEBRTC REMOTO PARA COMPRADORES)
   useEffect(() => {
@@ -1920,6 +1935,22 @@ export default function SubastaLatamLiveStage({
               country?.eventTitle ||
               "Subasta En Vivo SubastaLatam"}
           </h1>
+          <button
+            type="button"
+            onClick={() => setShowLobby((v) => !v)}
+            style={{
+              background: showLobby ? "#2563eb" : "rgba(255,255,255,0.12)",
+              color: "#fff",
+              border: "1px solid rgba(255,255,255,0.22)",
+              borderRadius: 999,
+              padding: "4px 11px",
+              fontSize: 11,
+              fontWeight: 800,
+              cursor: "pointer",
+            }}
+          >
+            {showLobby ? "Ver sala activa" : `Salas (${Math.max(1, activeSessions.length)})`}
+          </button>
           <span
             style={{
               display: "inline-flex",
@@ -2240,7 +2271,142 @@ export default function SubastaLatamLiveStage({
         </div>
       )}
 
+      {/* LOBBY TIPO EBAY LIVE (MÚLTIPLES SUBASTAS SIMULTÁNEAS) */}
+      {showLobby && (
+        <div
+          style={{
+            background: "rgba(255,255,255,0.03)",
+            border: "1px solid rgba(255,255,255,0.1)",
+            borderRadius: 16,
+            padding: 14,
+            display: "grid",
+            gap: 12,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 900 }}>
+                Subastas en vivo ahora ({Math.max(1, activeSessions.length)})
+              </div>
+              <div style={{ fontSize: 12, color: "#94a3b8" }}>
+                Elige la transmisión de cualquier vendedor para entrar a su sala aislada.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLobby(false)}
+              style={{
+                background: "#4ade80",
+                color: "#052e16",
+                border: "none",
+                borderRadius: 999,
+                padding: "7px 14px",
+                fontWeight: 900,
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+            >
+              Entrar a la sala actual
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {(activeSessions.length > 0
+              ? activeSessions
+              : [
+                  {
+                    id: currentSession?.id || "default",
+                    host_name: sellerName,
+                    country_code: activeCountryCode,
+                    title: liveTitleInput,
+                    viewers_count: viewersCount,
+                  },
+                ]
+            ).map((sess) => {
+              const isCurrent = String(currentSession?.id || "default") === String(sess.id);
+              const cover = stageItem?.image || "";
+              return (
+                <button
+                  key={sess.id}
+                  type="button"
+                  onClick={() => {
+                    if (sess.id !== "default") {
+                      setCurrentSession(sess);
+                      if (sess.stream_banner_text) setStreamBannerText(sess.stream_banner_text);
+                    }
+                    setShowLobby(false);
+                  }}
+                  style={{
+                    textAlign: "left",
+                    background: "#111622",
+                    border: isCurrent ? "2px solid #4ade80" : "1px solid rgba(255,255,255,0.14)",
+                    borderRadius: 14,
+                    overflow: "hidden",
+                    color: "#fff",
+                    cursor: "pointer",
+                    display: "flex",
+                    flexDirection: "column",
+                    padding: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      position: "relative",
+                      aspectRatio: "4 / 5",
+                      background: "linear-gradient(160deg, #1e293b, #090b10)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {cover ? (
+                      <img
+                        src={cover}
+                        alt={sess.title || "Sala Live"}
+                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                      />
+                    ) : (
+                      <Radio size={28} color="#f43f5e" />
+                    )}
+                    <span
+                      style={{
+                        position: "absolute",
+                        top: 8,
+                        left: 8,
+                        background: "#e11d48",
+                        color: "#fff",
+                        borderRadius: 999,
+                        padding: "3px 8px",
+                        fontSize: 10.5,
+                        fontWeight: 900,
+                      }}
+                    >
+                      LIVE · {sess.country_code || activeCountryCode}
+                    </span>
+                  </div>
+                  <div style={{ padding: 10, display: "grid", gap: 4 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {sess.title || "Subasta En Vivo"}
+                    </div>
+                    <div style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {sess.host_name || sellerName}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* ESCENARIO 3 COLUMNAS */}
+      {!showLobby && (
       <div className="sl-live-cinema-grid">
         {/* COLUMNA 1: ACERCA DEL VENDEDOR */}
         <aside
@@ -3410,7 +3576,7 @@ export default function SubastaLatamLiveStage({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    Puja máx
+                    Máx
                   </button>
 
                   {lotState === "PAYMENT_FAILED" && onCheckoutRetry ? (
@@ -3467,7 +3633,7 @@ export default function SubastaLatamLiveStage({
                         ? "Subasta terminada"
                         : timerRunning && lotState === "LIVE"
                         ? `Pujar ${formatLocalAmount(nextBidLocal, country)}`
-                        : "Esperando inicio del vendedor"}
+                        : "En espera"}
                     </button>
                   )}
                 </div>
@@ -4568,6 +4734,7 @@ export default function SubastaLatamLiveStage({
           )}
         </div>
       </div>
+      )}
     </section>
   );
 }
