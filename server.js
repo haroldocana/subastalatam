@@ -74,13 +74,9 @@ const pool = new Pool({
       : false,
 });
 
-function normalizeOrigin(raw) {
-  return String(raw || "").trim().replace(/\/+$/, "").toLowerCase();
-}
-
 const allowedOrigins = (process.env.FRONTEND_URL || "")
   .split(",")
-  .map((origin) => normalizeOrigin(origin))
+  .map((origin) => origin.trim())
   .filter(Boolean);
 
 app.use(
@@ -93,31 +89,13 @@ app.use(
       ) {
         return callback(null, true);
       }
-      const normalizedOrigin = normalizeOrigin(origin);
-      if (allowedOrigins.includes(normalizedOrigin)) {
+      if (allowedOrigins.includes(origin)) {
         return callback(null, true);
       }
-      console.error("[CORS_BLOCKED]", {
-        origin,
-        normalizedOrigin,
-        allowedOrigins,
-      });
       return callback(new Error("Origen no permitido por CORS."));
     },
-    credentials: true,
   })
 );
-
-app.use((err, req, res, next) => {
-  if (err && err.message === "Origen no permitido por CORS.") {
-    return res.status(403).json({
-      code: "CORS_ORIGIN_DENIED",
-      error: "Origen no permitido por CORS.",
-      origin: req.headers?.origin || null,
-    });
-  }
-  return next(err);
-});
 
 app.use(
   express.json({
@@ -129,14 +107,17 @@ app.use(
 );
 
 // Seguridad de producción, cabeceras HTTP, rate limiting, recuperación de contraseña, verificación de correo y worker 60s de subastas
-app.use(
-  createProductionSecurityRouter({
-    pool,
-    loadUserContext,
-    requireAdmin,
-    writeLog,
-  })
-);
+app.use((req, res, next) => {
+  if (!app.locals.productionSecurityMiddleware) {
+    app.locals.productionSecurityMiddleware = createProductionSecurityRouter({
+      pool,
+      loadUserContext: (r, s, n) => loadUserContext(r, s, n),
+      requireAdmin: (r, s, n) => requireAdmin(r, s, n),
+      writeLog: (entry) => writeLog(entry),
+    });
+  }
+  return app.locals.productionSecurityMiddleware(req, res, next);
+});
 
 function sha256Hex(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
@@ -3854,3 +3835,13 @@ ensureAuthSchemaAndAdminBootstrap().finally(() => {
     );
   });
 });
+
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => {
+    console.log(`[SHUTDOWN] Recibido ${sig}, cerrando servidor...`);
+    try { ioInstance?.close(); } catch {}
+    httpServer.close(() => {
+      pool.end().catch(() => {}).finally(() => process.exit(0));
+    });
+  });
+}
