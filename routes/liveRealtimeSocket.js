@@ -730,23 +730,15 @@ export default function attachLiveRealtimeSocket({
       }
 
       const livekitNow = getLiveKitConfig().enabled;
-      if (livekitNow) {
-        return ack?.({
-          ok: true,
-          sfuEnabled: true,
-          hostSocketId: room.hostSocketId,
-        });
-      }
-
       io.to(room.hostSocketId).emit("live:webrtc_viewer_joined", {
         roomId: room.roomId,
         viewerSocketId: socket.id,
       });
-      ack?.({ ok: true, sfuEnabled: false, hostSocketId: room.hostSocketId });
+      ack?.({ ok: true, sfuEnabled: livekitNow, hostSocketId: room.hostSocketId });
     });
 
     socket.on("live:webrtc_offer", ({ targetSocketId, roomId, sdp } = {}) => {
-      if (!targetSocketId || !sdp || getLiveKitConfig().enabled) return;
+      if (!targetSocketId || !sdp) return;
       io.to(targetSocketId).emit("live:webrtc_offer", {
         fromSocketId: socket.id,
         roomId: roomId || socket.currentLiveRoom,
@@ -755,7 +747,7 @@ export default function attachLiveRealtimeSocket({
     });
 
     socket.on("live:webrtc_answer", ({ targetSocketId, roomId, sdp } = {}) => {
-      if (!targetSocketId || !sdp || getLiveKitConfig().enabled) return;
+      if (!targetSocketId || !sdp) return;
       io.to(targetSocketId).emit("live:webrtc_answer", {
         fromSocketId: socket.id,
         roomId: roomId || socket.currentLiveRoom,
@@ -764,7 +756,7 @@ export default function attachLiveRealtimeSocket({
     });
 
     socket.on("live:webrtc_ice", ({ targetSocketId, roomId, candidate } = {}) => {
-      if (!targetSocketId || !candidate || getLiveKitConfig().enabled) return;
+      if (!targetSocketId || !candidate) return;
       io.to(targetSocketId).emit("live:webrtc_ice", {
         fromSocketId: socket.id,
         roomId: roomId || socket.currentLiveRoom,
