@@ -102,6 +102,8 @@ function createInitialRoomState(roomId) {
     hostName: "Vendedor SubastaLatam",
     auctionOverlayVisible: false,
     activeItem: null,
+    fallbackStreamUrl: "",
+    preferFallback: false,
     streamBannerText:
       "ENVÍO COMBINADO DISPONIBLE · VENDEDOR VERIFICADO · + ENVÍO · SIGUE PARA MÁS OFERTAS",
     minAuctionPriceLocal: 10,
@@ -150,6 +152,8 @@ function toPublicRoomSnapshot(room, livekitEnabled) {
     hostName: room.hostName,
     auctionOverlayVisible: room.auctionOverlayVisible,
     activeItem: room.activeItem,
+    fallbackStreamUrl: room.fallbackStreamUrl || "",
+    preferFallback: Boolean(room.preferFallback),
     streamBannerText: room.streamBannerText,
     minAuctionPriceLocal: room.minAuctionPriceLocal,
     bidIncrementLocal: room.bidIncrementLocal,
@@ -843,6 +847,27 @@ export default function attachLiveRealtimeSocket({
       room.auctionOverlayVisible = Boolean(payload.visible);
       broadcastRoomState(room);
       ack?.({ ok: true });
+    });
+
+    socket.on("live:stream-config", (payload = {}, ack) => {
+      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
+      if (!canControlRoom(socket.user, room)) {
+        return ack?.({ ok: false, error: "No autorizado para configurar el stream de respaldo." });
+      }
+      if (typeof payload.fallbackStreamUrl === "string") {
+        room.fallbackStreamUrl = payload.fallbackStreamUrl.trim().slice(0, 500);
+      }
+      if (typeof payload.preferFallback === "boolean") {
+        room.preferFallback = payload.preferFallback;
+      }
+      io.to(`live:${room.roomId}`).emit("live:stream-config", {
+        roomId: room.roomId,
+        roomName: room.roomId,
+        fallbackStreamUrl: room.fallbackStreamUrl,
+        preferFallback: room.preferFallback,
+      });
+      broadcastRoomState(room);
+      ack?.({ ok: true, fallbackStreamUrl: room.fallbackStreamUrl, preferFallback: room.preferFallback });
     });
 
     socket.on("live:host_update_banner", (payload = {}, ack) => {
