@@ -74,9 +74,13 @@ const pool = new Pool({
       : false,
 });
 
+function normalizeOrigin(raw) {
+  return String(raw || "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
 const allowedOrigins = (process.env.FRONTEND_URL || "")
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => normalizeOrigin(origin))
   .filter(Boolean);
 
 app.use(
@@ -89,13 +93,31 @@ app.use(
       ) {
         return callback(null, true);
       }
-      if (allowedOrigins.includes(origin)) {
+      const normalizedOrigin = normalizeOrigin(origin);
+      if (allowedOrigins.includes(normalizedOrigin)) {
         return callback(null, true);
       }
+      console.error("[CORS_BLOCKED]", {
+        origin,
+        normalizedOrigin,
+        allowedOrigins,
+      });
       return callback(new Error("Origen no permitido por CORS."));
     },
+    credentials: true,
   })
 );
+
+app.use((err, req, res, next) => {
+  if (err && err.message === "Origen no permitido por CORS.") {
+    return res.status(403).json({
+      code: "CORS_ORIGIN_DENIED",
+      error: "Origen no permitido por CORS.",
+      origin: req.headers?.origin || null,
+    });
+  }
+  return next(err);
+});
 
 app.use(
   express.json({
