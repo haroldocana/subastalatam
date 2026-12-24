@@ -163,6 +163,8 @@ export default function SubastaLatamLiveStage({
     "ENVÍO COMBINADO DISPONIBLE · VENDEDOR VERIFICADO · + ENVÍO · SIGUE PARA MÁS OFERTAS"
   );
   const [streamEmbedInput, setStreamEmbedInput] = useState("");
+  const [fallbackStreamUrl, setFallbackStreamUrl] = useState("");
+  const [forceFallbackVideo, setForceFallbackVideo] = useState(false);
   const [sessionError, setSessionError] = useState("");
   const [sessionBusy, setSessionBusy] = useState(false);
 
@@ -396,6 +398,12 @@ export default function SubastaLatamLiveStage({
     if (typeof state.streamBannerText === "string") {
       setStreamBannerText(state.streamBannerText);
     }
+    if (typeof state.fallbackStreamUrl === "string" && state.fallbackStreamUrl) {
+      setFallbackStreamUrl(state.fallbackStreamUrl);
+    }
+    if (typeof state.preferFallback === "boolean") {
+      setForceFallbackVideo(state.preferFallback);
+    }
     if (Number.isFinite(Number(state.minAuctionPriceLocal))) {
       setMinAuctionPriceLocal(Number(state.minAuctionPriceLocal));
     }
@@ -582,6 +590,16 @@ export default function SubastaLatamLiveStage({
       spawnFloatingEmoji(payload.emoji || "❤️");
       if (typeof payload.likesCount === "number") {
         setLikesCount(payload.likesCount);
+      }
+    });
+
+    socket.on("live:stream-config", (payload) => {
+      if (payload?.roomId && payload.roomId !== activeRoomId) return;
+      if (typeof payload?.fallbackStreamUrl === "string") {
+        setFallbackStreamUrl(payload.fallbackStreamUrl.trim());
+      }
+      if (typeof payload?.preferFallback === "boolean") {
+        setForceFallbackVideo(payload.preferFallback);
       }
     });
 
@@ -1779,7 +1797,7 @@ export default function SubastaLatamLiveStage({
   }
 
   const embedUrl = buildEmbedUrl(
-    currentSession?.stream_embed_url || streamEmbedInput
+    fallbackStreamUrl || currentSession?.stream_embed_url || streamEmbedInput
   );
   const sellerName =
     currentSession?.host_name ||
@@ -3646,13 +3664,44 @@ export default function SubastaLatamLiveStage({
                   </select>
                 )}
 
-                <input
-                  type="text"
-                  value={streamEmbedInput}
-                  onChange={(e) => setStreamEmbedInput(e.target.value)}
-                  placeholder="Opcional: URL de YouTube Live / stream externo"
-                  style={darkInputStyle}
-                />
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    value={streamEmbedInput}
+                    onChange={(e) => setStreamEmbedInput(e.target.value)}
+                    placeholder="Opcional: URL de YouTube Live / stream externo"
+                    style={{ ...darkInputStyle, flex: 1, minWidth: 160 }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = streamEmbedInput.trim();
+                      setFallbackStreamUrl(clean);
+                      setForceFallbackVideo(Boolean(clean));
+                      if (socketRef.current?.connected) {
+                        socketRef.current.emit("live:stream-config", {
+                          roomId: activeRoomId,
+                          fallbackStreamUrl: clean,
+                          preferFallback: Boolean(clean),
+                        });
+                      }
+                      setBannerNotice(clean ? "URL de respaldo enviada a todos los compradores." : "Respaldo desactivado.");
+                    }}
+                    style={{
+                      padding: "6px 10px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(255,255,255,0.2)",
+                      background: "rgba(37,99,235,0.3)",
+                      color: "#fff",
+                      fontSize: 11,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Enviar URL
+                  </button>
+                </div>
               </div>
 
               {/* 2. Producto + Precio mínimo + Incremento (+1) */}
