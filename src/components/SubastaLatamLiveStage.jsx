@@ -102,6 +102,20 @@ function formatLocalAmount(amount, country) {
   return `${symbol} ${formatted}`;
 }
 
+
+// Cargador seguro de livekit-client (soporta paquete instalado o CDN fallback sin romper Vite/Rollup)
+async function loadLiveKitClient() {
+  try {
+    const mod = await import("livekit-client");
+    return mod;
+  } catch {
+    if (typeof window !== "undefined" && window.LivekitClient) {
+      return window.LivekitClient;
+    }
+    return null;
+  }
+}
+
 export default function SubastaLatamLiveStage({
   country,
   listings = [],
@@ -236,6 +250,11 @@ export default function SubastaLatamLiveStage({
 
   const [videoRetryNonce, setVideoRetryNonce] = useState(0);
   const [sfuSession, setSfuSession] = useState(null);
+  const lkRoomRef = useRef(null);
+  const lkRemoteAudioContainerRef = useRef(null);
+  const [sfuConnected, setSfuConnected] = useState(false);
+  const [sfuRemoteVideoStream, setSfuRemoteVideoStream] = useState(null);
+  const [sfuStatusText, setSfuStatusText] = useState("IDLE");
 
   // Hook WebRTC multiusuario: transmite video + audio del Vendedor a todos los Compradores
   const { remoteStream, connectedPeersCount, rtcState } = useLiveWebRtc({
@@ -346,8 +365,10 @@ export default function SubastaLatamLiveStage({
   const rate = Math.max(0.01, Number(country?.rate || 1));
   const stageItem = activeStageItem || selectedItem;
 
-  const activeVideoStream = cameraActive ? localStreamState : remoteStream;
-  const hasLiveVideoStream = Boolean(activeVideoStream);
+  const activeVideoStream = cameraActive
+    ? localStreamState
+    : sfuRemoteVideoStream || remoteStream;
+  const hasLiveVideoStream = Boolean(activeVideoStream || sfuConnected);
 
   const displayedPriceLocal = useMemo(() => {
     if (wsConnected) return serverCurrentPriceLocal;
@@ -689,6 +710,176 @@ export default function SubastaLatamLiveStage({
     }, 7000);
     return () => clearTimeout(t);
   }, [showLobby, showSellerConsole, hasLiveVideoStream, forceFallbackVideo, activeRoomId, videoRetryNonce]);
+
+
+  // =========================================================================
+  // CONEXIÓN REAL A LIVEKIT SFU (PUBLICADOR HOST + SUSCRIPTOR COMPRADOR)
+  // =========================================================================
+  useEffect(() => {
+    let cancelled = false;
+
+    async function cleanupLiveKit() {
+      const room = lkRoomRef.current;
+      lkRoomRef.current = null;
+      setSfuConnected(false);
+      setSfuRemoteVideoStream(null);
+      if (lkRemoteAudioContainerRef.current) {
+        lkRemoteAudioContainerRef.current.innerHTML = "";
+      }
+      if (room) {
+        try {
+          await room.disconnect(true);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    async function connectLiveKitSfu() {
+      const socket = socketRef.current;
+      if (!socket || !wsConnected || !activeRoomId) {
+        await cleanupLiveKit();
+        return;
+      }
+
+      const shouldHostPublish = Boolean(showSellerConsole && cameraActive && localStreamState);
+      const shouldViewerSubscribe = Boolean(!showSellerConsole && remoteHostVideoLive);
+
+      if (!shouldHostPublish && !shouldViewerSubscribe) {
+        await cleanupLiveKit();
+        setSfuStatusText("STANDBY");
+        return;
+      }
+
+      const role = shouldHostPublish ? "host" : "viewer";
+      setSfuStatusText(shouldHostPublish ? "SFU_PUBLISHING..." : "SFU_CONNECTING...");
+
+      const tokenRes = await new Promise((resolve) => {
+        socket.emit(
+          "live:request_sfu_token",
+          { roomId: activeRoomId, role },
+          (res) => resolve(res || null)
+        );
+      });
+
+      if (cancelled) return;
+
+      if (!tokenRes?.ok || !tokenRes.url || !tokenRes.token) {
+        setSfuStatusText("FALLBACK_P2P");
+        return;
+      }
+
+      setSfuSession(tokenRes);
+
+      const lkMod = await loadLiveKitClient();
+      if (!lkMod?.Room || !lkMod?.RoomEvent) {
+        setSfuStatusText("NO_CLIENT_PKG_P2P");
+        return;
+      }
+
+      await cleanupLiveKit();
+
+      const room = new lkMod.Room({
+        adaptiveStream: true,
+        dynacast: true,
+      });
+      lkRoomRef.current = room;
+
+      const remoteTracks = new Set();
+
+      const rebuildRemoteStream = () => {
+        const tracks = Array.from(remoteTracks);
+        if (tracks.length === 0) {
+          setSfuRemoteVideoStream(null);
+          return;
+        }
+        setSfuRemoteVideoStream(new MediaStream(tracks));
+      };
+
+      room.on(lkMod.RoomEvent.TrackSubscribed, (track, _pub, participant) => {
+        if (cancelled) return;
+        if (track.kind === lkMod.Track?.Kind?.Video || track.kind === "video") {
+          const mediaTrack = track.mediaStreamTrack;
+          if (mediaTrack) {
+            remoteTracks.add(mediaTrack);
+            rebuildRemoteStream();
+          }
+        } else if (track.kind === lkMod.Track?.Kind?.Audio || track.kind === "audio") {
+          const audioEl = track.attach();
+          audioEl.autoplay = true;
+          audioEl.playsInline = true;
+          audioEl.muted = !soundEnabled || viewerAutoplayMuted;
+          if (lkRemoteAudioContainerRef.current) {
+            lkRemoteAudioContainerRef.current.appendChild(audioEl);
+          }
+        }
+        setSfuStatusText(`SFU_LIVE (${participant?.identity || "host"})`);
+      });
+
+      room.on(lkMod.RoomEvent.TrackUnsubscribed, (track) => {
+        if (track.mediaStreamTrack) {
+          remoteTracks.delete(track.mediaStreamTrack);
+          rebuildRemoteStream();
+        }
+        track.detach().forEach((el) => el.remove());
+      });
+
+      room.on(lkMod.RoomEvent.Disconnected, () => {
+        if (cancelled) return;
+        setSfuConnected(false);
+        setSfuRemoteVideoStream(null);
+        setSfuStatusText("SFU_DISCONNECTED");
+      });
+
+      try {
+        await room.connect(tokenRes.url, tokenRes.token);
+        if (cancelled) {
+          await room.disconnect(true);
+          return;
+        }
+        setSfuConnected(true);
+
+        if (shouldHostPublish) {
+          const videoTrack = localStreamState.getVideoTracks()[0];
+          const audioTrack = localStreamState.getAudioTracks()[0];
+          if (videoTrack) {
+            await room.localParticipant.publishTrack(videoTrack, {
+              name: "camera",
+              simulcast: true,
+            });
+          }
+          if (audioTrack && micEnabled) {
+            await room.localParticipant.publishTrack(audioTrack, {
+              name: "microphone",
+            });
+          }
+          setSfuStatusText("SFU_HOST_LIVE");
+        } else {
+          setSfuStatusText("SFU_VIEWER_CONNECTED");
+        }
+      } catch (err) {
+        console.warn("[LIVEKIT-SFU] Error conectando, usando respaldo P2P/URL:", err?.message || err);
+        setSfuConnected(false);
+        setSfuStatusText("SFU_FALLBACK");
+      }
+    }
+
+    connectLiveKitSfu();
+
+    return () => {
+      cancelled = true;
+      cleanupLiveKit();
+    };
+  }, [
+    wsConnected,
+    activeRoomId,
+    showSellerConsole,
+    cameraActive,
+    localStreamState,
+    remoteHostVideoLive,
+    micEnabled,
+    videoRetryNonce,
+  ]);
 
   // ENLACE CORRECTO DEL VIDEO (HOST LOCAL O STREAM WEBRTC REMOTO PARA COMPRADORES)
   useEffect(() => {
