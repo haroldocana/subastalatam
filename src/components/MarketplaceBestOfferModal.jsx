@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { getAuthToken } from "../utils/authSession";
 
 export function MarketplaceBestOfferModal({
   isOpen,
@@ -47,7 +48,7 @@ export function MarketplaceBestOfferModal({
 
     setSubmitting(true);
     try {
-      const token = localStorage.getItem("token") || "";
+      const token = getAuthToken() || "";
       const res = await fetch(
         `${apiUrl}/api/marketplace/listings/${listing.id}/offers`,
         {
@@ -231,7 +232,7 @@ export function SellerOffersInbox({ apiUrl, onOfferResponded }) {
     if (!apiUrl) return;
     setLoading(true);
     try {
-      const token = localStorage.getItem("token") || "";
+      const token = getAuthToken() || "";
       const res = await fetch(`${apiUrl}/api/marketplace/offers/seller`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
@@ -248,7 +249,7 @@ export function SellerOffersInbox({ apiUrl, onOfferResponded }) {
 
   async function respondOffer(offerId, action) {
     setStatusMsg("");
-    const token = localStorage.getItem("token") || "";
+    const token = getAuthToken() || "";
     const body = {
       action,
       message: (replyById[offerId] || "").trim(),
