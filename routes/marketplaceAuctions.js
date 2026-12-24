@@ -176,6 +176,9 @@ export default function createMarketplaceAuctionsRouter({
     return updated[0] || listing;
   }
 
+  // =========================================================================
+  // 1. COMPRADOR: Validar tarjeta / PayPal (SIN suscripción, igual que eBay)
+  // =========================================================================
   router.get("/api/buyer/payment-method", loadUserContext, async (req, res) => {
     try {
       await ensureAuctionsSchema();
@@ -207,7 +210,8 @@ export default function createMarketplaceAuctionsRouter({
       await ensureAuctionsSchema();
       if (!req.currentUser?.id) {
         return res.status(401).json({
-          error: "Debes estar registrado e iniciar sesión para validar tu tarjeta.",
+          error:
+            "Debes estar registrado e iniciar sesión para validar tu tarjeta.",
         });
       }
       if (isCourierRole(req.currentUser) && !isAdminUser(req.currentUser)) {
@@ -251,7 +255,8 @@ export default function createMarketplaceAuctionsRouter({
           !passesLuhnCheck(digits)
         ) {
           return res.status(400).json({
-            error: "Número de tarjeta inválido. Verifica los dígitos (Visa / Mastercard).",
+            error:
+              "Número de tarjeta inválido. Verifica los dígitos (Visa / Mastercard).",
           });
         }
         if (!Number.isInteger(expMonth) || expMonth < 1 || expMonth > 12) {
@@ -289,7 +294,13 @@ export default function createMarketplaceAuctionsRouter({
          WHERE id = $5
          RETURNING id, email, payment_method_verified, payment_card_brand,
                    payment_card_last4, payment_card_exp, payment_card_holder, payment_verified_at`,
-        [brand, last4, expStr, holderName || req.currentUser.email, req.currentUser.id]
+        [
+          brand,
+          last4,
+          expStr,
+          holderName || req.currentUser.email,
+          req.currentUser.id,
+        ]
       );
 
       await writeLog({
@@ -308,6 +319,9 @@ export default function createMarketplaceAuctionsRouter({
     }
   });
 
+  // =========================================================================
+  // 2. VENDEDOR: Configurar subasta (días/horas/minutos -> INALTERABLE) + límites Best Offer
+  // =========================================================================
   router.post(
     "/api/marketplace/auctions/:id/configure",
     loadUserContext,
@@ -334,10 +348,12 @@ export default function createMarketplaceAuctionsRouter({
           !isAdminUser(req.currentUser)
         ) {
           return res.status(403).json({
-            error: "Solo el vendedor dueño del producto puede configurar su subasta.",
+            error:
+              "Solo el vendedor dueño del producto puede configurar su subasta.",
           });
         }
 
+        // REGLA ESTRICTA: una subasta ya activa NO puede ser alterada
         if (listing.auction_locked || listing.auction_ends_at) {
           return res.status(403).json({
             code: "AUCTION_IMMUTABLE",
@@ -441,6 +457,9 @@ export default function createMarketplaceAuctionsRouter({
     }
   );
 
+  // =========================================================================
+  // 3. CONSULTAR ESTADO EN TIEMPO REAL + HISTORIAL DE PUJAS
+  // =========================================================================
   router.get("/api/marketplace/auctions/:id", async (req, res) => {
     const client = await pool.connect();
     try {
@@ -491,6 +510,9 @@ export default function createMarketplaceAuctionsRouter({
     }
   });
 
+  // =========================================================================
+  // 4. COMPRADOR: PUJAR EN SUBASTA SIN LIVE (requiere registro + tarjeta, NO suscripción)
+  // =========================================================================
   router.post(
     "/api/marketplace/auctions/:id/bid",
     loadUserContext,
@@ -692,7 +714,13 @@ export default function createMarketplaceAuctionsRouter({
                auction_locked = TRUE
            WHERE id = $5
            RETURNING *`,
-          [finalPrice, finalBidderId, finalBidderName, finalMaxStored, listingId]
+          [
+            finalPrice,
+            finalBidderId,
+            finalBidderName,
+            finalMaxStored,
+            listingId,
+          ]
         );
 
         await client.query("COMMIT");
@@ -720,6 +748,9 @@ export default function createMarketplaceAuctionsRouter({
     }
   );
 
+  // =========================================================================
+  // 5. MEJOR OFERTA (BEST OFFER): Comprador envía / Vendedor responde
+  // =========================================================================
   router.post(
     "/api/marketplace/listings/:id/offers",
     loadUserContext,
@@ -827,7 +858,7 @@ export default function createMarketplaceAuctionsRouter({
         }
 
         await writeLog({
-          eventType: "MEJOR_OFERTA_ENVIADA",
+          eventType: "MEJOR_OFERDA_ENVIADA",
           actor: req.currentUser.email,
           countryCode: listing.country_code || "GT",
           detail: `Oferta ronda #${nextRound} de ${listing.currency_code || "GTQ"} ${offerAmount.toFixed(2)} en "${listing.title}" (${status}).`,
@@ -986,6 +1017,9 @@ export default function createMarketplaceAuctionsRouter({
     }
   );
 
+  // =========================================================================
+  // 6. VENDEDOR: ÚNICA FORMA DE DETENER UNA SUBASTA -> ELIMINAR EL PRODUCTO
+  // =========================================================================
   router.delete(
     "/api/marketplace/auctions/:id",
     loadUserContext,
@@ -1012,7 +1046,8 @@ export default function createMarketplaceAuctionsRouter({
           !isAdminUser(req.currentUser)
         ) {
           return res.status(403).json({
-            error: "Solo el vendedor dueño del producto puede eliminarlo para detener la subasta.",
+            error:
+              "Solo el vendedor dueño del producto puede eliminarlo para detener la subasta.",
           });
         }
 
