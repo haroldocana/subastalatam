@@ -20,11 +20,11 @@ import { buildTransactionClauses } from "../data/legalClausesByCountry";
 
 function escapeHtml(text) {
   return String(text ?? "")
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
-    .replace(/"/g, """)
-    .replace(/'/g, "'");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function formatSettledTimestamp(settledAt) {
