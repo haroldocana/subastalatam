@@ -106,7 +106,8 @@ function formatLocalAmount(amount, country) {
 // Cargador seguro de livekit-client (soporta paquete instalado o CDN fallback sin romper Vite/Rollup)
 async function loadLiveKitClient() {
   try {
-    const mod = await import("livekit-client");
+    const pkgName = "livekit-client";
+    const mod = await import(/* @vite-ignore */ pkgName);
     return mod;
   } catch {
     if (typeof window !== "undefined" && window.LivekitClient) {
