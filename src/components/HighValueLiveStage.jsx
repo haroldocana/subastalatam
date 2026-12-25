@@ -13,6 +13,7 @@ import {
   Wifi,
   WifiOff,
   Lock,
+  RefreshCw,
 } from "lucide-react";
 import { getAuthToken } from "../utils/authSession";
 import { getLegalConfig } from "../data/legalClausesByCountry";
@@ -27,6 +28,13 @@ const TOUR_STAGES = [
   "Motor / Interior / Llantas",
   "Papeles y enganche",
 ];
+
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ],
+};
 
 function formatMoney(amount, country) {
   const num = Number(amount || 0);
@@ -84,7 +92,6 @@ export default function HighValueLiveStage({
     );
   }, [currentUser]);
 
-  // Los compradores puros siempre quedan en BUYER. Vendedores/Admin pueden alternar.
   const [viewRole, setViewRole] = useState(isHostCapable ? "SELLER" : "BUYER");
   const isSellerMode = isHostCapable && viewRole === "SELLER";
 
@@ -110,7 +117,6 @@ export default function HighValueLiveStage({
     [eligibleAssets, selectedAssetId]
   );
 
-  // Reputación verificada del vendedor (live_feedback)
   const [sellerRep, setSellerRep] = useState({
     positivePercent: 100,
     totalCount: 0,
@@ -132,8 +138,7 @@ export default function HighValueLiveStage({
       .catch(() => {});
   }, [activeAsset?.seller_user_id, apiUrl]);
 
-  // Configuración del vendedor en vivo
-  const [depositMode, setDepositMode] = useState("PERCENT"); // PERCENT | FIXED
+  const [depositMode, setDepositMode] = useState("PERCENT");
   const [depositPercent, setDepositPercent] = useState(15);
   const [depositFixedLocal, setDepositFixedLocal] = useState(5000);
   const [tourStage, setTourStage] = useState(TOUR_STAGES[0]);
@@ -141,11 +146,9 @@ export default function HighValueLiveStage({
     "Transferencia bancaria verificada · Referencia obligatoria en 48h"
   );
 
-  // Gate KYC + T&C del comprador
   const [termsAccepted, setTermsAccepted] = useState(false);
   const kyc = useMemo(() => validateKycGate(currentUser, termsAccepted), [currentUser, termsAccepted]);
 
-  // Estado de puja / adjudicación 48h / 72h
   const rate = Math.max(0.01, Number(country?.rate || 1));
   const baseLocal = Math.max(100, Math.round((activeAsset?.basePriceUsd || 25000) * rate));
   const [currentOfferLocal, setCurrentOfferLocal] = useState(baseLocal);
@@ -154,16 +157,21 @@ export default function HighValueLiveStage({
   const [transferRefInput, setTransferRefInput] = useState("");
   const [statusNotice, setStatusNotice] = useState("");
 
-  // Cámara local y chat WebSocket
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const socketRef = useRef(null);
+  const peerConnectionsRef = useRef(new Map());
+  const buyerPcRef = useRef(null);
+  const isSellerModeRef = useRef(isSellerMode);
+  isSellerModeRef.current = isSellerMode;
+
   const [cameraOn, setCameraOn] = useState(false);
+  const [remoteStreamActive, setRemoteStreamActive] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [messages, setMessages] = useState([]);
 
-  const roomId = `hv-${country?.code || "GT"}`;
+  const roomId = `hv-${country?.code || "GT"}-${activeAsset?.id || "default"}`;
 
   useEffect(() => {
     setCurrentOfferLocal(baseLocal);
@@ -171,8 +179,72 @@ export default function HighValueLiveStage({
     setShowReviews(false);
   }, [activeAsset?.id, baseLocal]);
 
+  function cleanupPeerConnections() {
+    peerConnectionsRef.current.forEach((pc) => {
+      try {
+        pc.close();
+      } catch {}
+    });
+    peerConnectionsRef.current.clear();
+    if (buyerPcRef.current) {
+      try {
+        buyerPcRef.current.close();
+      } catch {}
+      buyerPcRef.current = null;
+    }
+    setRemoteStreamActive(false);
+  }
+
+  async function createHostOfferForViewer(targetSocketId) {
+    const socket = socketRef.current;
+    const stream = streamRef.current;
+    if (!socket || !stream || !targetSocketId) return;
+
+    const existing = peerConnectionsRef.current.get(targetSocketId);
+    if (existing) {
+      try {
+        existing.close();
+      } catch {}
+    }
+
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    peerConnectionsRef.current.set(targetSocketId, pc);
+
+    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        socket.emit("live:webrtc_ice", {
+          roomId,
+          targetSocketId,
+          candidate: event.candidate,
+        });
+      }
+    };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    socket.emit("live:webrtc_offer", {
+      roomId,
+      targetSocketId,
+      sdp: pc.localDescription,
+      tourStage,
+    });
+  }
+
+  function requestStreamFromHost() {
+    if (!socketRef.current?.connected) {
+      setStatusNotice("Reconectando con la sala en vivo...");
+      return;
+    }
+    setRemoteStreamActive(false);
+    socketRef.current.emit("live:webrtc_ready", { roomId });
+  }
+
   useEffect(() => {
     if (!apiUrl) return undefined;
+    cleanupPeerConnections();
+
     const socket = io(apiUrl, {
       auth: { token: getAuthToken() || "" },
       transports: ["websocket", "polling"],
@@ -182,20 +254,128 @@ export default function HighValueLiveStage({
     socket.on("connect", () => {
       setWsConnected(true);
       socket.emit("live:join", { roomId });
+      if (!isSellerModeRef.current) {
+        socket.emit("live:webrtc_ready", { roomId });
+      }
     });
-    socket.on("disconnect", () => setWsConnected(false));
+    socket.on("disconnect", () => {
+      setWsConnected(false);
+      setRemoteStreamActive(false);
+    });
+
     socket.on("live:chat_message", (payload) => {
       if (payload?.roomId === roomId && payload?.message) {
         setMessages((prev) => [...prev.slice(-49), payload.message]);
       }
     });
 
+    socket.on("live:stage_update", (payload) => {
+      if (payload?.roomId === roomId && payload?.tourStage) {
+        setTourStage(payload.tourStage);
+      }
+    });
+
+    socket.on("live:webrtc_ready", async (payload) => {
+      if (!isSellerModeRef.current || !streamRef.current) return;
+      const viewerId = payload?.senderSocketId;
+      if (!viewerId) return;
+      await createHostOfferForViewer(viewerId);
+    });
+
+    socket.on("live:webrtc_offer", async (payload) => {
+      if (isSellerModeRef.current || !payload?.sdp) return;
+      if (payload?.tourStage) setTourStage(payload.tourStage);
+
+      if (buyerPcRef.current) {
+        try {
+          buyerPcRef.current.close();
+        } catch {}
+      }
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      buyerPcRef.current = pc;
+
+      pc.ontrack = (event) => {
+        const remoteStream = event.streams?.[0] || new MediaStream([event.track]);
+        if (videoRef.current) {
+          videoRef.current.srcObject = remoteStream;
+          videoRef.current.play().catch(() => {});
+        }
+        setRemoteStreamActive(true);
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && payload?.senderSocketId) {
+          socket.emit("live:webrtc_ice", {
+            roomId,
+            targetSocketId: payload.senderSocketId,
+            candidate: event.candidate,
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+          setRemoteStreamActive(false);
+        }
+      };
+
+      await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      socket.emit("live:webrtc_answer", {
+        roomId,
+        targetSocketId: payload.senderSocketId,
+        sdp: pc.localDescription,
+      });
+    });
+
+    socket.on("live:webrtc_answer", async (payload) => {
+      if (!isSellerModeRef.current || !payload?.sdp || !payload?.senderSocketId) return;
+      const pc = peerConnectionsRef.current.get(payload.senderSocketId);
+      if (pc) {
+        await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp)).catch(() => {});
+      }
+    });
+
+    socket.on("live:webrtc_ice", async (payload) => {
+      if (!payload?.candidate) return;
+      try {
+        if (isSellerModeRef.current && payload?.senderSocketId) {
+          const pc = peerConnectionsRef.current.get(payload.senderSocketId);
+          if (pc) await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } else if (!isSellerModeRef.current && buyerPcRef.current) {
+          await buyerPcRef.current.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        }
+      } catch {}
+    });
+
     return () => {
       socket.emit("live:leave", { roomId });
+      cleanupPeerConnections();
       socket.disconnect();
       socketRef.current = null;
     };
   }, [apiUrl, roomId]);
+
+  useEffect(() => {
+    if (!isSellerMode && cameraOn) {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      if (videoRef.current) videoRef.current.srcObject = null;
+      setCameraOn(false);
+      cleanupPeerConnections();
+    } else if (!isSellerMode && wsConnected) {
+      requestStreamFromHost();
+    }
+  }, [isSellerMode]);
+
+  function handleSelectStage(nextStage) {
+    setTourStage(nextStage);
+    if (socketRef.current?.connected) {
+      socketRef.current.emit("live:stage_update", { roomId, tourStage: nextStage });
+    }
+  }
 
   const depositLocal = useMemo(() => {
     if (depositMode === "FIXED") return Math.max(1, Number(depositFixedLocal) || 0);
@@ -210,6 +390,7 @@ export default function HighValueLiveStage({
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       if (videoRef.current) videoRef.current.srcObject = null;
+      cleanupPeerConnections();
       setCameraOn(false);
       return;
     }
@@ -225,6 +406,7 @@ export default function HighValueLiveStage({
         await videoRef.current.play().catch(() => {});
       }
       setCameraOn(true);
+      socketRef.current?.emit("live:webrtc_ready", { roomId, isHostBroadcast: true });
     } catch (err) {
       setStatusNotice(`No se pudo activar la cámara: ${err.message}`);
     }
@@ -314,9 +496,10 @@ export default function HighValueLiveStage({
     setChatInput("");
   }
 
+  const showVideoElement = isSellerMode ? cameraOn : remoteStreamActive;
+
   return (
     <section className="sl-stack" style={{ gap: 16 }}>
-      {/* Selector de vista exclusivo para Vendedores y Administradores */}
       {isHostCapable && (
         <div
           className="sl-panel"
@@ -355,7 +538,6 @@ export default function HighValueLiveStage({
         </div>
       )}
 
-      {/* Encabezado del modo dedicado */}
       <div className="sl-panel sl-stack" style={{ gap: 10 }}>
         <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
           <div>
@@ -378,12 +560,19 @@ export default function HighValueLiveStage({
             />
             <span className="sl-currency-pill">
               {wsConnected ? <Wifi size={13} /> : <WifiOff size={13} />}
-              {wsConnected ? "Sala sincronizada" : "Modo local"}
+              {wsConnected
+                ? isSellerMode
+                  ? cameraOn
+                    ? "Transmitiendo P2P"
+                    : "Sala lista"
+                  : remoteStreamActive
+                  ? "Video en vivo"
+                  : "Conectado · sin video"
+                : "Modo local"}
             </span>
           </div>
         </div>
 
-        {/* Desplegable de reseñas verificadas del vendedor */}
         {showReviews && (
           <div
             className="sl-stack"
@@ -439,7 +628,6 @@ export default function HighValueLiveStage({
           </div>
         )}
 
-        {/* Candado KYC obligatorio */}
         {!kyc.ok && !isSellerMode && (
           <div className="sl-alert sl-alert-warn" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -477,16 +665,19 @@ export default function HighValueLiveStage({
         )}
       </div>
 
-      {/* Grid principal: Video + Controles + Cierre 48h/72h */}
       <div className="sl-grid-2" style={{ gap: 16, alignItems: "start" }}>
-        {/* Columna izquierda: Recorrido en video + etiquetas de ambiente */}
         <div className="sl-panel sl-stack" style={{ gap: 12, background: "#0b1120", color: "#f8fafc" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span className="sl-badge sl-badge-live">Ambiente: {tourStage}</span>
-            {isSellerMode && (
+            {isSellerMode ? (
               <button type="button" onClick={toggleCamera} className="sl-btn sl-btn-primary">
                 {cameraOn ? <VideoOff size={14} /> : <Video size={14} />}
                 {cameraOn ? "Apagar cámara" : "Transmitir recorrido"}
+              </button>
+            ) : (
+              <button type="button" onClick={requestStreamFromHost} className="sl-btn sl-btn-light">
+                <RefreshCw size={14} />
+                Reintentar señal
               </button>
             )}
           </div>
@@ -496,10 +687,10 @@ export default function HighValueLiveStage({
               ref={videoRef}
               autoPlay
               playsInline
-              muted
-              style={{ width: "100%", height: "100%", objectFit: "cover", display: cameraOn ? "block" : "none" }}
+              muted={isSellerMode}
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: showVideoElement ? "block" : "none" }}
             />
-            {!cameraOn && (
+            {!showVideoElement && (
               <div style={{ height: "100%", display: "grid", placeItems: "center", padding: 20, textAlign: "center", color: "#94a3b8" }}>
                 <div>
                   {activeAsset?.category?.toLowerCase().includes("veh") ? <Car size={34} /> : <Building2 size={34} />}
@@ -522,7 +713,7 @@ export default function HighValueLiveStage({
                 <button
                   key={st}
                   type="button"
-                  onClick={() => setTourStage(st)}
+                  onClick={() => handleSelectStage(st)}
                   className={`sl-cat-btn ${tourStage === st ? "is-active" : ""}`}
                   style={{ fontSize: 11, padding: "4px 9px" }}
                 >
@@ -532,7 +723,6 @@ export default function HighValueLiveStage({
             </div>
           )}
 
-          {/* Chat del Live */}
           <div style={{ display: "grid", gap: 8 }}>
             <div style={{ maxHeight: 130, overflowY: "auto", display: "grid", gap: 4, fontSize: 12 }}>
               {messages.map((m) => (
@@ -556,7 +746,6 @@ export default function HighValueLiveStage({
           </div>
         </div>
 
-        {/* Columna derecha: Enganche, Oferta, Cierre 48h/72h y Redes */}
         <div className="sl-stack" style={{ gap: 14 }}>
           <div className="sl-panel sl-stack" style={{ gap: 10 }}>
             <label className="sl-card-meta" style={{ fontWeight: 700 }}>
