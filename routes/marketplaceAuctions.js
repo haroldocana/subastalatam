@@ -35,6 +35,23 @@ function maskDisplayName(name, email) {
   return `${base.slice(0, 2)}***${base.slice(-2)}`;
 }
 
+
+function isVehicleListing(listingOrBody) {
+  const raw = String(
+    listingOrBody?.category_slug ||
+      listingOrBody?.categorySlug ||
+      listingOrBody?.category ||
+      ""
+  ).toLowerCase();
+  return /(vehic|auto|carro|car|moto|truck|camion|suv|pickup)/.test(raw);
+}
+
+function getBidIncrement(listing) {
+  if (!isVehicleListing(listing)) return 1;
+  const currency = String(listing?.currency_code || "GTQ").toUpperCase();
+  return currency === "USD" ? 100 : 1000;
+}
+
 function isCourierRole(user) {
   const role = String(user?.role_type || "").toUpperCase();
   return role === "COURIER" || role === "CARRIER" || role === "TRANSPORTISTA";
@@ -79,7 +96,18 @@ export default function createMarketplaceAuctionsRouter({
             ADD COLUMN IF NOT EXISTS best_offer_enabled BOOLEAN NOT NULL DEFAULT TRUE,
             ADD COLUMN IF NOT EXISTS best_offer_min_amount NUMERIC(14, 2),
             ADD COLUMN IF NOT EXISTS best_offer_auto_accept_amount NUMERIC(14, 2),
-            ADD COLUMN IF NOT EXISTS best_offer_max_rounds INT NOT NULL DEFAULT 5;
+            ADD COLUMN IF NOT EXISTS best_offer_max_rounds INT NOT NULL DEFAULT 5,
+            ADD COLUMN IF NOT EXISTS bid_increment NUMERIC(14, 2) NOT NULL DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS hidden_reserve_price NUMERIC(14, 2),
+            ADD COLUMN IF NOT EXISTS origin_country TEXT,
+            ADD COLUMN IF NOT EXISTS destination_country TEXT,
+            ADD COLUMN IF NOT EXISTS vehicle_vin TEXT,
+            ADD COLUMN IF NOT EXISTS vehicle_year INT,
+            ADD COLUMN IF NOT EXISTS vehicle_make TEXT,
+            ADD COLUMN IF NOT EXISTS vehicle_model TEXT,
+            ADD COLUMN IF NOT EXISTS title_status TEXT,
+            ADD COLUMN IF NOT EXISTS customs_mode TEXT DEFAULT 'REGISTERED_COMPANY',
+            ADD COLUMN IF NOT EXISTS assigned_carrier_id BIGINT;
         `);
 
         await pool.query(`
@@ -149,7 +177,14 @@ export default function createMarketplaceAuctionsRouter({
 
     const hasBids =
       Number(listing.bids_count || 0) > 0 && listing.current_bidder_id;
-    const newStatus = hasBids ? "SOLD" : "ENDED_NO_BIDS";
+    const reservePrice = Number(listing.hidden_reserve_price || 0);
+    const currentAmount = Number(listing.current_bid_amount || 0);
+    const reserveMet = !(reservePrice > 0 && currentAmount < reservePrice);
+    const newStatus = !hasBids
+      ? "ENDED_NO_BIDS"
+      : reserveMet
+        ? "SOLD"
+        : "RESERVE_NOT_MET";
 
     const { rows: updated } = await client.query(
       `UPDATE public.listings
@@ -159,7 +194,7 @@ export default function createMarketplaceAuctionsRouter({
            winning_amount = CASE WHEN $2::boolean THEN current_bid_amount ELSE NULL END
        WHERE id = $3
        RETURNING *`,
-      [newStatus, Boolean(hasBids), listing.id]
+      [newStatus, Boolean(hasBids && reserveMet), listing.id]
     );
 
     await writeLog({
@@ -176,9 +211,6 @@ export default function createMarketplaceAuctionsRouter({
     return updated[0] || listing;
   }
 
-  // =========================================================================
-  // 1. COMPRADOR: Validar tarjeta / PayPal (SIN suscripción, igual que eBay)
-  // =========================================================================
   router.get("/api/buyer/payment-method", loadUserContext, async (req, res) => {
     try {
       await ensureAuctionsSchema();
@@ -210,8 +242,7 @@ export default function createMarketplaceAuctionsRouter({
       await ensureAuctionsSchema();
       if (!req.currentUser?.id) {
         return res.status(401).json({
-          error:
-            "Debes estar registrado e iniciar sesión para validar tu tarjeta.",
+          error: "Debes estar registrado e iniciar sesión para validar tu tarjeta.",
         });
       }
       if (isCourierRole(req.currentUser) && !isAdminUser(req.currentUser)) {
@@ -255,8 +286,7 @@ export default function createMarketplaceAuctionsRouter({
           !passesLuhnCheck(digits)
         ) {
           return res.status(400).json({
-            error:
-              "Número de tarjeta inválido. Verifica los dígitos (Visa / Mastercard).",
+            error: "Número de tarjeta inválido. Verifica los dígitos (Visa / Mastercard).",
           });
         }
         if (!Number.isInteger(expMonth) || expMonth < 1 || expMonth > 12) {
@@ -294,13 +324,7 @@ export default function createMarketplaceAuctionsRouter({
          WHERE id = $5
          RETURNING id, email, payment_method_verified, payment_card_brand,
                    payment_card_last4, payment_card_exp, payment_card_holder, payment_verified_at`,
-        [
-          brand,
-          last4,
-          expStr,
-          holderName || req.currentUser.email,
-          req.currentUser.id,
-        ]
+        [brand, last4, expStr, holderName || req.currentUser.email, req.currentUser.id]
       );
 
       await writeLog({
@@ -319,9 +343,6 @@ export default function createMarketplaceAuctionsRouter({
     }
   });
 
-  // =========================================================================
-  // 2. VENDEDOR: Configurar subasta (días/horas/minutos -> INALTERABLE) + límites Best Offer
-  // =========================================================================
   router.post(
     "/api/marketplace/auctions/:id/configure",
     loadUserContext,
@@ -348,12 +369,10 @@ export default function createMarketplaceAuctionsRouter({
           !isAdminUser(req.currentUser)
         ) {
           return res.status(403).json({
-            error:
-              "Solo el vendedor dueño del producto puede configurar su subasta.",
+            error: "Solo el vendedor dueño del producto puede configurar su subasta.",
           });
         }
 
-        // REGLA ESTRICTA: una subasta ya activa NO puede ser alterada
         if (listing.auction_locked || listing.auction_ends_at) {
           return res.status(403).json({
             code: "AUCTION_IMMUTABLE",
@@ -410,6 +429,34 @@ export default function createMarketplaceAuctionsRouter({
           Math.max(1, Math.round(Number(req.body?.bestOfferMaxRounds) || 5))
         );
 
+        const isVehicle = isVehicleListing(listing) || isVehicleListing(req.body);
+        const currency = String(listing.currency_code || req.body?.currencyCode || "GTQ").toUpperCase();
+        const originCountry = String(req.body?.originCountry || listing.origin_country || listing.country_code || "GT").toUpperCase();
+        const destinationCountry = String(req.body?.destinationCountry || listing.destination_country || "GT").toUpperCase();
+        const bidIncrement = isVehicle
+          ? currency === "USD"
+            ? 100
+            : 1000
+          : 1;
+
+        const hiddenReserveRaw =
+          req.body?.hiddenReservePrice != null && req.body?.hiddenReservePrice !== ""
+            ? Number(req.body.hiddenReservePrice)
+            : null;
+
+        if (isVehicle && originCountry === "US" && destinationCountry === "GT") {
+          const minReserveRequired = currency === "USD" ? 500 : 3850;
+          if (!Number.isFinite(hiddenReserveRaw) || hiddenReserveRaw < minReserveRequired) {
+            return res.status(400).json({
+              code: "VEHICLE_RESERVE_TOO_LOW",
+              error:
+                currency === "USD"
+                  ? "En vehículos importados de EE. UU. a Guatemala el precio mínimo oculto debe ser al menos $500 USD."
+                  : `En vehículos importados de EE. UU. a Guatemala el precio mínimo oculto debe ser equivalente a al menos $500 USD (>= Q${minReserveRequired}).`,
+            });
+          }
+        }
+
         const cleanMin = Number(minBidRaw.toFixed(2));
         const { rows: updated } = await pool.query(
           `UPDATE public.listings
@@ -420,13 +467,17 @@ export default function createMarketplaceAuctionsRouter({
                auction_ends_at = now() + ($3::int || ' minutes')::interval,
                auction_locked = TRUE,
                is_live_auction = FALSE,
-               mode_label = 'Subasta Marketplace',
+               mode_label = CASE WHEN $12::boolean THEN 'Subasta Vehículos' ELSE 'Subasta Marketplace' END,
                status = 'ACTIVE',
                best_offer_enabled = $4,
                best_offer_min_amount = $5,
                best_offer_auto_accept_amount = $6,
-               best_offer_max_rounds = $7
-           WHERE id = $8
+               best_offer_max_rounds = $7,
+               bid_increment = $8,
+               hidden_reserve_price = $9,
+               origin_country = $10,
+               destination_country = $11
+           WHERE id = $13
            RETURNING *`,
           [
             cleanMin,
@@ -436,6 +487,11 @@ export default function createMarketplaceAuctionsRouter({
             bestOfferMin,
             bestOfferAutoAccept,
             bestOfferMaxRounds,
+            bidIncrement,
+            hiddenReserveRaw,
+            originCountry,
+            destinationCountry,
+            isVehicle,
             listingId,
           ]
         );
@@ -457,9 +513,6 @@ export default function createMarketplaceAuctionsRouter({
     }
   );
 
-  // =========================================================================
-  // 3. CONSULTAR ESTADO EN TIEMPO REAL + HISTORIAL DE PUJAS
-  // =========================================================================
   router.get("/api/marketplace/auctions/:id", async (req, res) => {
     const client = await pool.connect();
     try {
@@ -510,9 +563,6 @@ export default function createMarketplaceAuctionsRouter({
     }
   });
 
-  // =========================================================================
-  // 4. COMPRADOR: PUJAR EN SUBASTA SIN LIVE (requiere registro + tarjeta, NO suscripción)
-  // =========================================================================
   router.post(
     "/api/marketplace/auctions/:id/bid",
     loadUserContext,
@@ -627,10 +677,14 @@ export default function createMarketplaceAuctionsRouter({
         const currentBidsCount = Number(listing.bids_count || 0);
         const minStart = Number(listing.starting_bid || listing.price || 1);
         const currentPrice = Number(listing.current_bid_amount || minStart);
+        const bidIncrement =
+          Number(listing.bid_increment) > 0
+            ? Number(listing.bid_increment)
+            : getBidIncrement(listing);
         const minNextBid =
           currentBidsCount === 0
             ? minStart
-            : Number((currentPrice + 1).toFixed(2));
+            : Number((currentPrice + bidIncrement).toFixed(2));
 
         const bidAmount = Number(req.body?.bidAmount);
         const maxBidInput = req.body?.maxBidAmount
@@ -667,7 +721,7 @@ export default function createMarketplaceAuctionsRouter({
         ) {
           finalPrice = Math.min(
             existingMax,
-            Number((effectiveMax + 1).toFixed(2))
+            Number((effectiveMax + bidIncrement).toFixed(2))
           );
           finalBidderId = listing.current_bidder_id;
           finalBidderName = listing.current_bidder_name;
@@ -681,7 +735,7 @@ export default function createMarketplaceAuctionsRouter({
         ) {
           finalPrice = Math.min(
             effectiveMax,
-            Number((existingMax + 1).toFixed(2))
+            Number((existingMax + bidIncrement).toFixed(2))
           );
         } else if (req.body?.maxBidAmount == null) {
           finalPrice = Number(bidAmount.toFixed(2));
@@ -714,13 +768,7 @@ export default function createMarketplaceAuctionsRouter({
                auction_locked = TRUE
            WHERE id = $5
            RETURNING *`,
-          [
-            finalPrice,
-            finalBidderId,
-            finalBidderName,
-            finalMaxStored,
-            listingId,
-          ]
+          [finalPrice, finalBidderId, finalBidderName, finalMaxStored, listingId]
         );
 
         await client.query("COMMIT");
@@ -748,9 +796,6 @@ export default function createMarketplaceAuctionsRouter({
     }
   );
 
-  // =========================================================================
-  // 5. MEJOR OFERTA (BEST OFFER): Comprador envía / Vendedor responde
-  // =========================================================================
   router.post(
     "/api/marketplace/listings/:id/offers",
     loadUserContext,
@@ -858,7 +903,7 @@ export default function createMarketplaceAuctionsRouter({
         }
 
         await writeLog({
-          eventType: "MEJOR_OFERDA_ENVIADA",
+          eventType: "MEJOR_OFERTA_ENVIADA",
           actor: req.currentUser.email,
           countryCode: listing.country_code || "GT",
           detail: `Oferta ronda #${nextRound} de ${listing.currency_code || "GTQ"} ${offerAmount.toFixed(2)} en "${listing.title}" (${status}).`,
@@ -1017,9 +1062,6 @@ export default function createMarketplaceAuctionsRouter({
     }
   );
 
-  // =========================================================================
-  // 6. VENDEDOR: ÚNICA FORMA DE DETENER UNA SUBASTA -> ELIMINAR EL PRODUCTO
-  // =========================================================================
   router.delete(
     "/api/marketplace/auctions/:id",
     loadUserContext,
@@ -1046,8 +1088,7 @@ export default function createMarketplaceAuctionsRouter({
           !isAdminUser(req.currentUser)
         ) {
           return res.status(403).json({
-            error:
-              "Solo el vendedor dueño del producto puede eliminarlo para detener la subasta.",
+            error: "Solo el vendedor dueño del producto puede eliminarlo para detener la subasta.",
           });
         }
 
