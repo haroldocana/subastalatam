@@ -208,7 +208,6 @@ export function useLiveWebRtc({
     };
   }, [socket, roomId, createHostOfferForViewer, onStageSync, videoRef, cleanupPeerConnections]);
 
-  // Si el host activa o cambia de cámara, notifica a los espectadores en la sala
   useEffect(() => {
     if (!isHost || !localStream || !socket?.connected || !roomId) return;
     socket.emit("live:webrtc_ready", { roomId, isHostBroadcast: true });
