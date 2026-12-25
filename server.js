@@ -1985,7 +1985,7 @@ app.get(
   }
 );
 
-// Panel Admin: generar API key y secreto HMAC de webhook para un transportista (SOLO EMPRESAS LEGALMENTE CONSTITUIDAS)
+// Panel Admin: generar API key y secreto HMAC de webhook para un transportista
 app.post(
   "/api/admin/carriers",
   loadUserContext,
@@ -1997,38 +1997,11 @@ app.post(
         countryCode = "GT",
         providerUserId = null,
         withWebhookSecret = true,
-        entityType = "COMPANY",
-        taxId = "",
-        yearsExperience = 0,
-        corporateEmail = "",
       } = req.body || {};
-
-      if (String(entityType || "").toUpperCase() !== "COMPANY" && String(entityType || "").toUpperCase() !== "LEGAL_ENTITY") {
-        return res.status(403).json({
-          code: "COMPANY_ONLY_API",
-          error: "El acceso a la API de logística y aduanas está restringido exclusivamente a empresas legalmente constituidas. No se autorizan personas individuales.",
-        });
-      }
 
       const cleanName = String(carrierName || "").trim();
       if (!cleanName) {
         return res.status(400).json({ error: "carrierName es obligatorio." });
-      }
-
-      const cleanTaxId = String(taxId || "").trim();
-      const expYears = Number(yearsExperience) || 0;
-      const cleanCorpEmail = String(corporateEmail || "").trim().toLowerCase();
-      if (cleanTaxId.length < 4) {
-        return res.status(400).json({
-          code: "TAX_ID_REQUIRED",
-          error: "Debes registrar el número fiscal/tributario de la empresa (EIN, USDOT, MC, RTU o equivalente).",
-        });
-      }
-      if (expYears < 1) {
-        return res.status(400).json({
-          code: "EXPERIENCE_REQUIRED",
-          error: "La empresa debe acreditar al menos 1 año de experiencia comprobada en transporte, carga o agenciamiento aduanal.",
-        });
       }
 
       const cleanCountry = String(countryCode || "GT").trim().toUpperCase();
