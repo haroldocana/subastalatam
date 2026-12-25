@@ -23,6 +23,7 @@ import createAffiliatesRouter, {
 import { createFeedbackRouter } from "./routes/feedback.js";
 import { createUsMiamiShippingRouter } from "./routes/usMiamiShipping.js";
 import { createSupportRouter } from "./routes/support.js";
+import createVehicleLogisticsRouter from "./routes/vehicleLogisticsRouter.js";
 
 const { Pool } = pg;
 const app = express();
@@ -1985,7 +1986,7 @@ app.get(
   }
 );
 
-// Panel Admin: generar API key y secreto HMAC de webhook para un transportista
+// Panel Admin: generar API key y secreto HMAC de webhook para un transportista (SOLO EMPRESAS LEGALMENTE CONSTITUIDAS)
 app.post(
   "/api/admin/carriers",
   loadUserContext,
@@ -1997,11 +1998,38 @@ app.post(
         countryCode = "GT",
         providerUserId = null,
         withWebhookSecret = true,
+        entityType = "COMPANY",
+        taxId = "",
+        yearsExperience = 0,
+        corporateEmail = "",
       } = req.body || {};
+
+      if (String(entityType || "").toUpperCase() !== "COMPANY" && String(entityType || "").toUpperCase() !== "LEGAL_ENTITY") {
+        return res.status(403).json({
+          code: "COMPANY_ONLY_API",
+          error: "El acceso a la API de logística y aduanas está restringido exclusivamente a empresas legalmente constituidas. No se autorizan personas individuales.",
+        });
+      }
 
       const cleanName = String(carrierName || "").trim();
       if (!cleanName) {
         return res.status(400).json({ error: "carrierName es obligatorio." });
+      }
+
+      const cleanTaxId = String(taxId || "").trim();
+      const expYears = Number(yearsExperience) || 0;
+      const cleanCorpEmail = String(corporateEmail || "").trim().toLowerCase();
+      if (cleanTaxId.length < 4) {
+        return res.status(400).json({
+          code: "TAX_ID_REQUIRED",
+          error: "Debes registrar el número fiscal/tributario de la empresa (EIN, USDOT, MC, RTU o equivalente).",
+        });
+      }
+      if (expYears < 1) {
+        return res.status(400).json({
+          code: "EXPERIENCE_REQUIRED",
+          error: "La empresa debe acreditar al menos 1 año de experiencia comprobada en transporte, carga o agenciamiento aduanal.",
+        });
       }
 
       const cleanCountry = String(countryCode || "GT").trim().toUpperCase();
@@ -3798,6 +3826,16 @@ app.use(
 
 // Logística US -> Miami Hub (UPS, FedEx, USPS + Registro API CPX/QuickBox/TráeloYa)
 app.use(createUsMiamiShippingRouter({ pool, writeLog }));
+
+// Logística multi-tramo por VIN para vehículos importados (EE. UU. -> Guatemala) y consola Admin
+app.use(
+  createVehicleLogisticsRouter({
+    pool,
+    loadUserContext,
+    requireAdmin,
+    writeLog,
+  })
+);
 
 // Tickets de soporte persistentes (colas por rol + escalamiento ACCOUNT_RECOVERY)
 app.use(
