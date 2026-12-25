@@ -63,6 +63,8 @@ import CookieConsentBanner from "./components/CookieConsentBanner";
 import UsToMiamiShippingSelector from "./components/UsToMiamiShippingSelector";
 import DualLegOrderPanorama from "./components/DualLegOrderPanorama";
 import FeedbackModal from "./components/FeedbackModal";
+import { AdminVehicleExpedientsPanel } from "./components/AdminVehicleExpedientsPanel";
+import { VehicleImportTermsModal } from "./components/VehicleImportTermsModal";
 import {
   getCookieConsent,
   trackMarketingEvent,
@@ -555,6 +557,16 @@ export default function App() {
     );
   const isUserRegistered = Boolean(currentUser?.id || currentUser?.email);
   const [showTermsModal, setShowTermsModal] = useState(false);
+  const [showVehicleImportModal, setShowVehicleImportModal] = useState(false);
+  const [vehicleImporterVerified, setVehicleImporterVerified] = useState(() => {
+    try {
+      const saved = localStorage.getItem("subastalatam_vehicle_importer_v1");
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [pendingVehicleCheckoutItem, setPendingVehicleCheckoutItem] = useState(null);
   const activeActorEmail = currentUser?.email || subEmail || DEFAULT_ADMIN_EMAIL;
 
   function buildAuthHeaders() {
@@ -2495,8 +2507,19 @@ export default function App() {
     openCheckoutForItem(targetItem, fallbackTotal);
   }
 
+  function isVehicleItemClient(item) {
+    if (!item) return false;
+    const raw = `${item.category || ""} ${item.title || ""} ${item.mode || ""}`.toLowerCase();
+    return /veh[ií]culo|auto|carro|car|moto|truck|cami[oó]n|suv|pickup/.test(raw);
+  }
+
   function openCheckoutForItem(item, customUsdTotal = null) {
     if (!item) return;
+    if (isVehicleItemClient(item) && !vehicleImporterVerified?.consentHash) {
+      setPendingVehicleCheckoutItem({ item, customUsdTotal });
+      setShowVehicleImportModal(true);
+      return;
+    }
     setSelectedItemId(item.id);
     const fallbackTotal =
       (activeBidByItem[item.id] || item.basePriceUsd) +
@@ -3620,6 +3643,24 @@ export default function App() {
                         >
                           Entrar a SubastaLatam Live
                         </button>
+                        {isVehicleItemClient(selectedItem) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingVehicleCheckoutItem({ item: selectedItem, customUsdTotal: null });
+                              setShowVehicleImportModal(true);
+                            }}
+                            className="sl-btn sl-btn-light"
+                            style={{
+                              borderColor: vehicleImporterVerified?.consentHash ? "#10b981" : "#f59e0b",
+                              color: vehicleImporterVerified?.consentHash ? "#065f46" : "#92400e",
+                            }}
+                          >
+                            {vehicleImporterVerified?.consentHash
+                              ? "Empresa importadora verificada"
+                              : "Habilitar empresa importadora"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openCheckoutForItem(selectedItem, null)}
@@ -5172,6 +5213,10 @@ export default function App() {
 
               <AdminTrackingConsole currentUser={currentUser} />
 
+              <div className="sl-panel">
+                <AdminVehicleExpedientsPanel apiUrl={API_URL} />
+              </div>
+
               {adminFeedback && (
                 <div
                   className="sl-panel"
@@ -6092,6 +6137,51 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <VehicleImportTermsModal
+        isOpen={showVehicleImportModal}
+        onClose={() => {
+          setShowVehicleImportModal(false);
+          setPendingVehicleCheckoutItem(null);
+        }}
+        apiUrl={API_URL}
+        listing={pendingVehicleCheckoutItem?.item || selectedItem}
+        defaultCountry={country.code}
+        onVerified={(info) => {
+          setVehicleImporterVerified(info);
+          try {
+            localStorage.setItem("subastalatam_vehicle_importer_v1", JSON.stringify(info));
+          } catch {
+            // ignore
+          }
+          addLog({
+            type: "EMPRESA_IMPORTADORA_HABILITADA",
+            actor: activeActorEmail,
+            countryCode: info?.countryCode || country.code,
+            detail: `Empresa importadora habilitada (${info?.companyName || "Empresa"} · ${info?.taxId || ""}).`,
+          });
+          setShowVehicleImportModal(false);
+          const pending = pendingVehicleCheckoutItem;
+          setPendingVehicleCheckoutItem(null);
+          if (pending?.item) {
+            setSelectedItemId(pending.item.id);
+            const fallbackTotal =
+              (activeBidByItem[pending.item.id] || pending.item.basePriceUsd) +
+              (pending.item.shippingUsd || activeCarrier.baseRateUsd || 0);
+            setCheckoutAmountUsd(
+              pending.customUsdTotal !== null ? pending.customUsdTotal : fallbackTotal
+            );
+            setCheckoutShippingAddress(
+              currentUser?.address || currentUser?.address_line || country.shippingAddress || ""
+            );
+            setAcceptedPolicies(false);
+            setCheckoutError("");
+            setPaymentSuccess(false);
+            setPaypalReceipt(null);
+            setView("checkout");
+          }
+        }}
+      />
 
       <CookieConsentBanner
         forceOpen={showCookieSettings}
