@@ -55,6 +55,7 @@ function validateKycGate(user, termsAccepted) {
   const address = String(user?.address || user?.address_line || "").trim();
   const hasPayment = Boolean(
     user?.has_payment_method ||
+      user?.payment_method_verified ||
       user?.paypal_account ||
       user?.paypalAccount ||
       user?.bank_account_verified
@@ -101,12 +102,12 @@ export default function HighValueLiveStage({
 
   const eligibleAssets = useMemo(() => {
     return (listings || []).filter((item) => {
-      const cat = String(item?.category || "").toLowerCase();
-      const mode = String(item?.mode || "").toLowerCase();
+      const cat = String(item?.category || item?.category_slug || "").toLowerCase();
+      const mode = String(item?.mode || item?.mode_label || "").toLowerCase();
       return (
-        /casa|inmueble|propiedad|playa|veh[ií]culo|auto|moto|lote/.test(cat) ||
+        /casa|inmueble|propiedad|playa|veh[ií]culo|auto|carro|moto|truck|camion|suv|pickup|lote/.test(cat) ||
         mode.includes("alquiler") ||
-        mode.includes("subasta")
+        mode.includes("veh")
       );
     });
   }, [listings]);
