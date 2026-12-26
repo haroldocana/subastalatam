@@ -115,19 +115,7 @@ function formatLocalAmount(amount, country) {
 }
 
 
-// Cargador seguro de livekit-client (soporta paquete instalado o CDN fallback sin romper Vite/Rollup)
-async function loadLiveKitClient() {
-  try {
-    const pkgName = "livekit-client";
-    const mod = await import(/* @vite-ignore */ pkgName);
-    return mod;
-  } catch {
-    if (typeof window !== "undefined" && window.LivekitClient) {
-      return window.LivekitClient;
-    }
-    return null;
-  }
-}
+import * as LiveKitClient from "livekit-client";
 
 export default function SubastaLatamLiveStage({
   country,
@@ -791,6 +779,8 @@ export default function SubastaLatamLiveStage({
         );
       });
 
+      console.log("[SFU] respuesta token:", tokenRes);
+
       if (cancelled) return;
 
       if (!tokenRes?.ok || !tokenRes.url || !tokenRes.token) {
@@ -800,7 +790,8 @@ export default function SubastaLatamLiveStage({
 
       setSfuSession(tokenRes);
 
-      const lkMod = await loadLiveKitClient();
+      const lkMod = LiveKitClient;
+      console.log("[SFU] solicitando token...", { roomId: activeRoomId, role });
       if (!lkMod?.Room || !lkMod?.RoomEvent) {
         setSfuStatusText("NO_CLIENT_PKG_P2P");
         return;
