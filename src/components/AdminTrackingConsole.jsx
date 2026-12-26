@@ -3,10 +3,28 @@ import React, { useEffect, useState } from "react";
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
 function buildUserHeaders(currentUser) {
+  const token =
+    typeof localStorage !== "undefined"
+      ? localStorage.getItem("subastalatam_auth_token") ||
+        localStorage.getItem("sl_token") ||
+        localStorage.getItem("token") ||
+        ""
+      : "";
   const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
   if (currentUser?.id) headers["x-user-id"] = String(currentUser.id);
   if (currentUser?.email) headers["x-user-email"] = String(currentUser.email);
   return headers;
+}
+
+async function parseSafeJson(res) {
+  const text = await res.text().catch(() => "");
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { error: `Respuesta inesperada del servidor (HTTP ${res.status}).` };
+  }
 }
 
 export default function AdminTrackingConsole({ currentUser }) {
@@ -38,8 +56,8 @@ export default function AdminTrackingConsole({ currentUser }) {
         fetch(`${API_BASE}/api/dispatch-labels`, { headers }),
       ]);
 
-      const carriersData = await carriersRes.json();
-      const labelsData = await labelsRes.json();
+      const carriersData = await parseSafeJson(carriersRes);
+      const labelsData = await parseSafeJson(labelsRes);
 
       if (!carriersRes.ok) {
         throw new Error(carriersData.error || "No se pudieron cargar transportistas.");
@@ -102,7 +120,7 @@ export default function AdminTrackingConsole({ currentUser }) {
           withWebhookSecret,
         }),
       });
-      const data = await res.json();
+      const data = await parseSafeJson(res);
       if (!res.ok) throw new Error(data.error || "Error creando API key.");
 
       setIssuedCredentials({
@@ -129,7 +147,7 @@ export default function AdminTrackingConsole({ currentUser }) {
         method: "PATCH",
         headers: buildUserHeaders(currentUser),
       });
-      const data = await res.json();
+      const data = await parseSafeJson(res);
       if (!res.ok) throw new Error(data.error || "No se pudo revocar.");
       setStatusMsg(`API key ${data.carrier.key_prefix}... revocada.`);
       await loadAll();
@@ -159,7 +177,7 @@ export default function AdminTrackingConsole({ currentUser }) {
           carrierName: (draft.carrierName || "").trim(),
         }),
       });
-      const data = await res.json();
+      const data = await parseSafeJson(res);
       if (!res.ok) throw new Error(data.error || "No se pudo asignar guía.");
       setStatusMsg(`Guía ${data.label.tracking_number} asignada a etiqueta #${labelId}.`);
       await loadAll();
@@ -182,7 +200,7 @@ export default function AdminTrackingConsole({ currentUser }) {
       const res = await fetch(`${API_BASE}/api/dispatch-labels/${labelId}/tracking`, {
         headers: buildUserHeaders(currentUser),
       });
-      const data = await res.json();
+      const data = await parseSafeJson(res);
       if (!res.ok) throw new Error(data.error || "No se pudo cargar tracking.");
       setTrackingDetail(data);
       return data.events || [];
@@ -208,7 +226,7 @@ export default function AdminTrackingConsole({ currentUser }) {
             headers: buildUserHeaders(currentUser),
           });
           if (resTl.ok) {
-            const tlData = await resTl.json();
+            const tlData = await parseSafeJson(resTl);
             eventsToAudit = tlData.events || [];
           } else {
             eventsToAudit = [];
@@ -229,7 +247,7 @@ export default function AdminTrackingConsole({ currentUser }) {
           },
         }),
       });
-      const data = await res.json();
+      const data = await parseSafeJson(res);
       if (!res.ok) throw new Error(data.error || "Error en auditoría IA.");
       setAiAudit({ labelId: label.id, ...data.result });
     } catch (err) {
