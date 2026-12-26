@@ -1782,15 +1782,14 @@ export default function SubastaLatamLiveStage({
   }
 
   function handleSendGesture(gesture) {
+    spawnFloatingEmoji(gesture.emoji);
+    if (gesture.id === "heart") setLikesCount((c) => c + 1);
     if (socketRef.current?.connected) {
-      socketRef.current.emit("live:send_reaction", {
+      socketRef.current.emit("live:reaction", {
         roomId: activeRoomId,
         icon: gesture.id,
         emoji: gesture.emoji,
       });
-    } else {
-      spawnFloatingEmoji(gesture.emoji);
-      if (gesture.id === "heart") setLikesCount((c) => c + 1);
     }
 
     if (apiUrl && currentSession?.id) {
@@ -2964,14 +2963,16 @@ export default function SubastaLatamLiveStage({
                 position: "absolute",
                 inset: 0,
                 background:
-                  "radial-gradient(circle at 50% 35%, #1e293b 0%, #090b10 75%)",
+                  "radial-gradient(circle at 50% 25%, #1e293b 0%, #090b10 75%)",
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
-                justifyContent: "center",
-                padding: 24,
+                justifyContent: "flex-start",
+                padding: "76px 24px 250px",
                 textAlign: "center",
-                gap: 12,
+                gap: 10,
+                pointerEvents: "auto",
+                zIndex: 5,
               }}
             >
               <div
@@ -3022,17 +3023,18 @@ export default function SubastaLatamLiveStage({
                     }
                   }}
                   style={{
-                    background: "rgba(255,255,255,0.14)",
+                    background: "rgba(37,99,235,0.35)",
                     color: "#fff",
-                    border: "1px solid rgba(255,255,255,0.28)",
+                    border: "1px solid rgba(96,165,250,0.5)",
                     borderRadius: 999,
-                    padding: "8px 16px",
+                    padding: "7px 14px",
                     fontWeight: 800,
                     fontSize: 12,
                     cursor: "pointer",
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 6,
+                    marginTop: 4,
                   }}
                 >
                   <RotateCcw size={13} /> Reconectar video
