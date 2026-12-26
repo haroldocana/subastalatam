@@ -91,6 +91,18 @@ function formatClock(sec) {
   return `${mm}:${ss}`;
 }
 
+function isHighValuePropertyOrVehicle(item) {
+  const cat = String(
+    item?.category || item?.category_slug || item?.categorySlug || ""
+  ).toLowerCase();
+  const mode = String(item?.mode || item?.mode_label || "").toLowerCase();
+  return (
+    /casa|inmueble|propiedad|playa|veh[ií]culo|auto|carro|moto|truck|camion|suv|pickup|lote/.test(cat) ||
+    mode.includes("alquiler") ||
+    mode.includes("veh")
+  );
+}
+
 function formatLocalAmount(amount, country) {
   const num = Number(amount || 0);
   const symbol = country?.symbol || "$";
@@ -151,9 +163,11 @@ export default function SubastaLatamLiveStage({
   const [previewAsBuyer, setPreviewAsBuyer] = useState(false);
   const showSellerConsole = isHostCapable && !previewAsBuyer;
 
-  // Productos del vendedor publicados en el Marketplace
+  // Productos de mercado general para Subastas Live (excluye vehículos, casas y lotes)
   const sellerListings = useMemo(() => {
-    const all = Array.isArray(listings) ? listings : [];
+    const all = (Array.isArray(listings) ? listings : []).filter(
+      (item) => !isHighValuePropertyOrVehicle(item)
+    );
     const role = String(currentUser?.role_type || "").toUpperCase();
     if (!currentUser?.id || role === "ADMIN") return all;
     const mine = all.filter(
@@ -171,9 +185,15 @@ export default function SubastaLatamLiveStage({
   const [activeSessions, setActiveSessions] = useState([]);
   const [currentSession, setCurrentSession] = useState(null);
   const [myLiveSession, setMyLiveSession] = useState(null);
-  const [liveTitleInput] = useState(
+  const [liveTitleInput, setLiveTitleInput] = useState(
     country?.eventTitle || "Subasta En Vivo SubastaLatam"
   );
+  const [liveCoverUrl, setLiveCoverUrl] = useState("");
+  const [livePromoBadge, setLivePromoBadge] = useState("ENVÍO COMBINADO");
+  const [liveCategoryFilter, setLiveCategoryFilter] = useState("ALL");
+  const [liveSearchQuery, setLiveSearchQuery] = useState("");
+  const [coverOverridesBySession, setCoverOverridesBySession] = useState({});
+  const [showCoverEditor, setShowCoverEditor] = useState(false);
   const [streamBannerText, setStreamBannerText] = useState(
     "ENVÍO COMBINADO DISPONIBLE · VENDEDOR VERIFICADO · + ENVÍO · SIGUE PARA MÁS OFERTAS"
   );
@@ -364,7 +384,15 @@ export default function SubastaLatamLiveStage({
     1;
 
   const rate = Math.max(0.01, Number(country?.rate || 1));
-  const stageItem = activeStageItem || selectedItem;
+  const safeSelectedItem =
+    selectedItem && !isHighValuePropertyOrVehicle(selectedItem)
+      ? selectedItem
+      : sellerListings[0] || null;
+  const safeActiveStageItem =
+    activeStageItem && !isHighValuePropertyOrVehicle(activeStageItem)
+      ? activeStageItem
+      : null;
+  const stageItem = safeActiveStageItem || safeSelectedItem;
 
   const activeVideoStream = cameraActive
     ? localStreamState
@@ -1385,8 +1413,10 @@ export default function SubastaLatamLiveStage({
           title: liveTitleInput.trim() || "Subasta En Vivo SubastaLatam",
           countryCode: country?.code || "GT",
           streamBannerText: streamBannerText.trim(),
-          activeListingId: selectedItem?.dbId || null,
+          activeListingId: safeSelectedItem?.dbId || null,
           streamEmbedUrl: streamEmbedInput.trim(),
+          coverUrl: liveCoverUrl.trim() || null,
+          promoBadge: livePromoBadge.trim() || null,
           defaultTimerSeconds: defaultDuration,
         }),
       });
@@ -1394,6 +1424,17 @@ export default function SubastaLatamLiveStage({
       if (!res.ok) {
         setSessionError(data.error || "No se pudo abrir la sala Live.");
         return;
+      }
+      const sid = String(data.session?.id || "default");
+      if (liveCoverUrl.trim() || liveTitleInput.trim() || livePromoBadge.trim()) {
+        setCoverOverridesBySession((prev) => ({
+          ...prev,
+          [sid]: {
+            title: liveTitleInput.trim() || data.session?.title,
+            coverUrl: liveCoverUrl.trim() || prev[sid]?.coverUrl || "",
+            promoBadge: livePromoBadge.trim() || prev[sid]?.promoBadge || "LIVE",
+          },
+        }));
       }
       setMyLiveSession(data.session);
       setCurrentSession(data.session);
@@ -2462,7 +2503,7 @@ export default function SubastaLatamLiveStage({
         </div>
       )}
 
-      {/* LOBBY TIPO EBAY LIVE (MÚLTIPLES SUBASTAS SIMULTÁNEAS) */}
+      {/* LOBBY TIPO EBAY LIVE (PORTADAS, CATEGORÍAS, BUSCADOR Y EDITOR) */}
       {showLobby && (
         <div
           style={{
@@ -2474,37 +2515,208 @@ export default function SubastaLatamLiveStage({
             gap: 12,
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
             <div>
-              <div style={{ fontSize: 16, fontWeight: 900 }}>
-                Subastas en vivo ahora ({Math.max(1, activeSessions.length)})
+              <div style={{ fontSize: 18, fontWeight: 900, letterSpacing: "-0.01em" }}>
+                SubastaLatam Live · Salas en vivo ({Math.max(1, activeSessions.length)})
               </div>
               <div style={{ fontSize: 12, color: "#94a3b8" }}>
-                Elige la transmisión de cualquier vendedor para entrar a su sala aislada.
+                Portadas editables, categorías y salas aisladas (sin mezclar vehículos ni casas).
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowLobby(false)}
-              style={{
-                background: "#4ade80",
-                color: "#052e16",
-                border: "none",
-                borderRadius: 999,
-                padding: "7px 14px",
-                fontWeight: 900,
-                fontSize: 12,
-                cursor: "pointer",
-              }}
-            >
-              Entrar a la sala actual
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              {showSellerConsole && (
+                <button
+                  type="button"
+                  onClick={() => setShowCoverEditor((v) => !v)}
+                  style={{
+                    background: showCoverEditor ? "#facc15" : "rgba(255,255,255,0.12)",
+                    color: showCoverEditor ? "#0f172a" : "#fff",
+                    border: "1px solid rgba(255,255,255,0.22)",
+                    borderRadius: 999,
+                    padding: "7px 13px",
+                    fontWeight: 800,
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                >
+                  {showCoverEditor ? "Cerrar editor de portada" : "Editar portada / título"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowLobby(false)}
+                style={{
+                  background: "#4ade80",
+                  color: "#052e16",
+                  border: "none",
+                  borderRadius: 999,
+                  padding: "7px 15px",
+                  fontWeight: 900,
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+              >
+                Entrar a la sala actual
+              </button>
+            </div>
           </div>
 
+          {/* Buscador + chips de categorías estilo eBay Live */}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              type="text"
+              value={liveSearchQuery}
+              onChange={(e) => setLiveSearchQuery(e.target.value)}
+              placeholder="Buscar en SubastaLatam Live (vendedor, título, país)..."
+              style={{ ...darkInputStyle, maxWidth: 320, borderRadius: 999, padding: "7px 14px" }}
+            />
+            {[
+              { id: "ALL", label: "Explorar" },
+              { id: "FOLLOWING", label: "Siguiendo" },
+              { id: "CLOTHING", label: "Ropa y Moda" },
+              { id: "TECH", label: "Electrónica" },
+              { id: "COLLECTIBLES", label: "Coleccionables" },
+              { id: "DEALS", label: "Ofertas" },
+            ].map((chip) => {
+              const active = liveCategoryFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setLiveCategoryFilter(chip.id)}
+                  style={{
+                    borderRadius: 999,
+                    border: active ? "1.5px solid #4ade80" : "1px solid rgba(255,255,255,0.16)",
+                    background: active ? "rgba(74,222,128,0.18)" : "rgba(255,255,255,0.06)",
+                    color: active ? "#86efac" : "#e2e8f0",
+                    padding: "6px 12px",
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Editor de portada, título y etiqueta promo */}
+          {showCoverEditor && showSellerConsole && (
+            <div
+              style={{
+                background: "rgba(15,23,42,0.85)",
+                border: "1px solid rgba(250,204,21,0.45)",
+                borderRadius: 14,
+                padding: 12,
+                display: "grid",
+                gap: 10,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 900, color: "#fde047" }}>
+                Personalizar portada de tu sala Live (estilo eBay Live)
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 8 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: "#cbd5e1" }}>
+                  Título del Live
+                  <input
+                    type="text"
+                    value={liveTitleInput}
+                    onChange={(e) => setLiveTitleInput(e.target.value)}
+                    style={darkInputStyle}
+                  />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: "#cbd5e1" }}>
+                  URL de imagen de portada (banner / cover)
+                  <input
+                    type="url"
+                    value={liveCoverUrl}
+                    onChange={(e) => setLiveCoverUrl(e.target.value)}
+                    placeholder="https://... (opcional)"
+                    style={darkInputStyle}
+                  />
+                </label>
+                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: "#cbd5e1" }}>
+                  Etiqueta promocional
+                  <input
+                    type="text"
+                    value={livePromoBadge}
+                    onChange={(e) => setLivePromoBadge(e.target.value)}
+                    placeholder="Ej. $1 Starts · Envío combinado"
+                    style={darkInputStyle}
+                  />
+                </label>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = String(currentSession?.id || myLiveSession?.id || "default");
+                    setCoverOverridesBySession((prev) => ({
+                      ...prev,
+                      [targetId]: {
+                        title: liveTitleInput.trim() || currentSession?.title || "Subasta En Vivo",
+                        coverUrl: liveCoverUrl.trim(),
+                        promoBadge: livePromoBadge.trim() || "LIVE",
+                      },
+                    }));
+                    if (apiUrl && (currentSession?.id || myLiveSession?.id)) {
+                      const sid = currentSession?.id || myLiveSession?.id;
+                      fetch(`${apiUrl}/api/live/sessions/${sid}`, {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          title: liveTitleInput.trim(),
+                          coverUrl: liveCoverUrl.trim() || null,
+                          promoBadge: livePromoBadge.trim() || null,
+                        }),
+                      }).catch(() => {});
+                    }
+                    setBannerNotice("Portada y título actualizados en el lobby Live.");
+                  }}
+                  style={{
+                    background: "#4ade80",
+                    color: "#052e16",
+                    border: "none",
+                    borderRadius: 10,
+                    padding: "8px 14px",
+                    fontWeight: 900,
+                    fontSize: 12,
+                    cursor: "pointer",
+                  }}
+                >
+                  Guardar portada
+                </button>
+                {sellerListings.slice(0, 3).map((prod) =>
+                  prod.image ? (
+                    <button
+                      key={prod.id}
+                      type="button"
+                      onClick={() => setLiveCoverUrl(prod.image)}
+                      style={{
+                        background: "rgba(255,255,255,0.08)",
+                        color: "#e2e8f0",
+                        border: "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: 10,
+                        padding: "7px 10px",
+                        fontSize: 11,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Usar foto de: {prod.title.slice(0, 22)}
+                    </button>
+                  ) : null
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Grid de tarjetas estilo eBay Live */}
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
               gap: 12,
             }}
           >
@@ -2519,84 +2731,150 @@ export default function SubastaLatamLiveStage({
                     viewers_count: viewersCount,
                   },
                 ]
-            ).map((sess) => {
-              const isCurrent = String(currentSession?.id || "default") === String(sess.id);
-              const cover = stageItem?.image || "";
-              return (
-                <button
-                  key={sess.id}
-                  type="button"
-                  onClick={() => {
-                    if (sess.id !== "default") {
-                      setCurrentSession(sess);
-                      if (sess.stream_banner_text) setStreamBannerText(sess.stream_banner_text);
-                    }
-                    setShowLobby(false);
-                  }}
-                  style={{
-                    textAlign: "left",
-                    background: "#111622",
-                    border: isCurrent ? "2px solid #4ade80" : "1px solid rgba(255,255,255,0.14)",
-                    borderRadius: 14,
-                    overflow: "hidden",
-                    color: "#fff",
-                    cursor: "pointer",
-                    display: "flex",
-                    flexDirection: "column",
-                    padding: 0,
-                  }}
-                >
+            )
+              .filter((sess) => {
+                if (liveCategoryFilter === "FOLLOWING" && !followingSeller) return false;
+                const q = liveSearchQuery.trim().toLowerCase();
+                if (!q) return true;
+                const ov = coverOverridesBySession[String(sess.id)] || {};
+                const hay = `${ov.title || sess.title || ""} ${sess.host_name || ""} ${sess.country_code || ""}`.toLowerCase();
+                return hay.includes(q);
+              })
+              .map((sess) => {
+                const sid = String(sess.id);
+                const ov = coverOverridesBySession[sid] || {};
+                const isCurrent = String(currentSession?.id || "default") === sid;
+                const cover =
+                  ov.coverUrl ||
+                  sess.cover_url ||
+                  sess.coverUrl ||
+                  (stageItem && !isHighValuePropertyOrVehicle(stageItem) ? stageItem.image : "") ||
+                  "";
+                const cardTitle = ov.title || sess.title || "Subasta En Vivo";
+                const cardBadge = ov.promoBadge || sess.promo_badge || "ENVÍO COMBINADO";
+                const cardViewers = Number(sess.viewers_count || viewersCount || 1);
+
+                return (
                   <div
+                    key={sid}
                     style={{
-                      position: "relative",
-                      aspectRatio: "4 / 5",
-                      background: "linear-gradient(160deg, #1e293b, #090b10)",
+                      background: "#111622",
+                      border: isCurrent ? "2px solid #4ade80" : "1px solid rgba(255,255,255,0.14)",
+                      borderRadius: 14,
+                      overflow: "hidden",
+                      color: "#fff",
                       display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
+                      flexDirection: "column",
                     }}
                   >
-                    {cover ? (
-                      <img
-                        src={cover}
-                        alt={sess.title || "Sala Live"}
-                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                      />
-                    ) : (
-                      <Radio size={28} color="#f43f5e" />
-                    )}
-                    <span
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sid !== "default") {
+                          setCurrentSession(sess);
+                          if (sess.stream_banner_text) setStreamBannerText(sess.stream_banner_text);
+                        }
+                        setShowLobby(false);
+                      }}
                       style={{
-                        position: "absolute",
-                        top: 8,
-                        left: 8,
-                        background: "#e11d48",
+                        textAlign: "left",
+                        background: "transparent",
+                        border: "none",
                         color: "#fff",
-                        borderRadius: 999,
-                        padding: "3px 8px",
-                        fontSize: 10.5,
-                        fontWeight: 900,
+                        cursor: "pointer",
+                        display: "flex",
+                        flexDirection: "column",
+                        padding: 0,
+                        flex: 1,
                       }}
                     >
-                      LIVE · {sess.country_code || activeCountryCode}
-                    </span>
+                      <div
+                        style={{
+                          position: "relative",
+                          aspectRatio: "4 / 5",
+                          background: "linear-gradient(155deg, #1d4ed8 0%, #0f172a 55%, #090b10 100%)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        {cover ? (
+                          <img
+                            src={cover}
+                            alt={cardTitle}
+                            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                          />
+                        ) : (
+                          <div style={{ textAlign: "center", padding: 14 }}>
+                            <Radio size={30} color="#f43f5e" />
+                            <div style={{ fontSize: 12, fontWeight: 900, marginTop: 6 }}>
+                              SUBASTALATAM LIVE
+                            </div>
+                          </div>
+                        )}
+                        <span
+                          style={{
+                            position: "absolute",
+                            top: 8,
+                            left: 8,
+                            background: "#e11d48",
+                            color: "#fff",
+                            borderRadius: 999,
+                            padding: "3px 8px",
+                            fontSize: 10.5,
+                            fontWeight: 900,
+                          }}
+                        >
+                          LIVE · {sess.country_code || activeCountryCode}
+                        </span>
+                        <span
+                          style={{
+                            position: "absolute",
+                            top: 8,
+                            right: 8,
+                            background: "rgba(0,0,0,0.72)",
+                            color: "#4ade80",
+                            borderRadius: 999,
+                            padding: "3px 8px",
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                          }}
+                        >
+                          👁 {cardViewers}
+                        </span>
+                        <span
+                          style={{
+                            position: "absolute",
+                            bottom: 8,
+                            left: 8,
+                            background: "rgba(250,204,21,0.92)",
+                            color: "#0f172a",
+                            borderRadius: 6,
+                            padding: "2px 7px",
+                            fontSize: 10,
+                            fontWeight: 900,
+                          }}
+                        >
+                          {cardBadge}
+                        </span>
+                      </div>
+                      <div style={{ padding: 10, display: "grid", gap: 3 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {cardTitle}
+                        </div>
+                        <div style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {sess.host_name || sellerName}
+                        </div>
+                      </div>
+                    </button>
                   </div>
-                  <div style={{ padding: 10, display: "grid", gap: 4 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {sess.title || "Subasta En Vivo"}
-                    </div>
-                    <div style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {sess.host_name || sellerName}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
+                );
+              })}
           </div>
         </div>
       )}
 
-      {/* ESCENARIO 3 COLUMNAS */}
+            {/* ESCENARIO 3 COLUMNAS */}
       {!showLobby && (
       <div className="sl-live-cinema-grid">
         {/* COLUMNA 1: ACERCA DEL VENDEDOR */}
