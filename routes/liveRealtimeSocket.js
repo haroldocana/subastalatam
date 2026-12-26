@@ -385,8 +385,11 @@ export default function attachLiveRealtimeSocket({
           };
         }
       }
-    } catch {
-      // Continúa si la tabla aún no ha sido inicializada
+    } catch (err) {
+      console.warn(
+        "[LIVE-ACCESS] Error verificando permisos/bloqueos de comprador:",
+        err?.message || err
+      );
     }
 
     if (buyerAccessCache.size > 5000) {
@@ -929,6 +932,35 @@ export default function attachLiveRealtimeSocket({
       ack?.({ ok: true });
     });
 
+    // Subtítulos en vivo (CC) del vendedor
+    socket.on("live:host_caption", (payload = {}, ack) => {
+      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
+      if (!canControlRoom(socket.user, room)) {
+        return ack?.({ ok: false, error: "No autorizado." });
+      }
+      const text = String(payload.text || "").trim().slice(0, 220);
+      room.liveCaptionText = text;
+      room.updatedAt = Date.now();
+      io.to(`live:${room.roomId}`).emit("live:caption", {
+        roomId: room.roomId,
+        text,
+      });
+      ack?.({ ok: true });
+    });
+
+    // Cierre manual directo del lote (alias de SETTLE_NOW)
+    socket.on("live:host_close_now", (payload = {}, ack) => {
+      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
+      if (!canControlRoom(socket.user, room)) {
+        return ack?.({ ok: false, error: "No autorizado para cerrar el lote." });
+      }
+      settleRoomLot(room, "HOST_CLOSED");
+      ack?.({
+        ok: true,
+        state: toPublicRoomSnapshot(room, getLiveKitConfig().enabled),
+      });
+    });
+
     function handleSellerResetTimer(room, requestedSeconds) {
       const sec = clampTimerSeconds(
         requestedSeconds,
@@ -1018,9 +1050,17 @@ export default function attachLiveRealtimeSocket({
           room.secondsLeft = sec;
           room.lastBroadcastSec = sec;
         }
-        broadcastRoomState(room);
+      } else if (action === "ANTI_SNIPING") {
+        room.antiSniping = Boolean(payload.enabled);
+        if (payload.resetSeconds) {
+          room.resetSeconds = clampTimerSeconds(payload.resetSeconds, 10, 3, 300);
+        }
       } else if (action === "SETTLE_NOW" || action === "CLOSE") {
         settleRoomLot(room, "HOST_CLOSED");
+        return ack?.({
+          ok: true,
+          state: toPublicRoomSnapshot(room, getLiveKitConfig().enabled),
+        });
       }
 
       broadcastRoomState(room);
@@ -1088,7 +1128,7 @@ export default function attachLiveRealtimeSocket({
       );
     });
 
-    socket.on("live:bid", async (payload = {}, ack) => {
+    async function handlePlaceBid(payload = {}, ack) {
       const now = Date.now();
       if (now - socket.lastBidAt < 350) {
         return ack?.({ ok: false, error: "Demasiadas pujas seguidas." });
@@ -1147,9 +1187,14 @@ export default function attachLiveRealtimeSocket({
       broadcastRoomState(room);
       ack?.({
         ok: true,
+        currentPriceLocal: room.currentPriceLocal,
         state: toPublicRoomSnapshot(room, getLiveKitConfig().enabled),
       });
-    });
+    }
+
+    // Compatible con ambos nombres de evento (live:bid y live:place_bid)
+    socket.on("live:bid", handlePlaceBid);
+    socket.on("live:place_bid", handlePlaceBid);
 
     socket.on("disconnect", () => {
       const key = socket.currentLiveRoom;
