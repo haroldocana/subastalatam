@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { io } from "socket.io-client";
+import * as LiveKitClient from "livekit-client";
 import {
   Building2,
   Car,
@@ -14,6 +15,8 @@ import {
   WifiOff,
   Lock,
   RefreshCw,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { getAuthToken } from "../utils/authSession";
 import { getLegalConfig } from "../data/legalClausesByCountry";
@@ -163,11 +166,21 @@ export default function HighValueLiveStage({
   const socketRef = useRef(null);
   const peerConnectionsRef = useRef(new Map());
   const buyerPcRef = useRef(null);
+  const lkRoomRef = useRef(null);
+  const lkRemoteAudioContainerRef = useRef(null);
   const isSellerModeRef = useRef(isSellerMode);
   isSellerModeRef.current = isSellerMode;
 
   const [cameraOn, setCameraOn] = useState(false);
+  const [localStreamState, setLocalStreamState] = useState(null);
+  const [remoteHostVideoLive, setRemoteHostVideoLive] = useState(false);
   const [remoteStreamActive, setRemoteStreamActive] = useState(false);
+  const [sfuConnected, setSfuConnected] = useState(false);
+  const [sfuRemoteVideoStream, setSfuRemoteVideoStream] = useState(null);
+  const [sfuStatusText, setSfuStatusText] = useState("IDLE");
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [viewerAutoplayMuted, setViewerAutoplayMuted] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [messages, setMessages] = useState([]);
@@ -234,14 +247,35 @@ export default function HighValueLiveStage({
   }
 
   function requestStreamFromHost() {
+    setVideoRetryNonce((n) => n + 1);
     if (!socketRef.current?.connected) {
       setStatusNotice("Reconectando con la sala en vivo...");
       return;
     }
     setRemoteStreamActive(false);
+    socketRef.current.emit("live:join", { roomId });
+    socketRef.current.emit("live:webrtc_viewer_ready", { roomId });
     socketRef.current.emit("live:webrtc_ready", { roomId });
   }
 
+  function handleUnmuteBuyerAudio() {
+    setSoundEnabled(true);
+    setViewerAutoplayMuted(false);
+    if (videoRef.current && !isSellerMode) {
+      videoRef.current.muted = false;
+      videoRef.current.play().catch(() => {});
+    }
+    if (lkRemoteAudioContainerRef.current) {
+      lkRemoteAudioContainerRef.current.querySelectorAll("audio").forEach((el) => {
+        el.muted = false;
+        el.play().catch(() => {});
+      });
+    }
+  }
+
+  // =========================================================================
+  // SOCKET.IO SIGNALING + CHAT + AMBIENTE
+  // =========================================================================
   useEffect(() => {
     if (!apiUrl) return undefined;
     cleanupPeerConnections();
@@ -249,19 +283,51 @@ export default function HighValueLiveStage({
     const socket = io(apiUrl, {
       auth: { token: getAuthToken() || "" },
       transports: ["websocket", "polling"],
+      reconnection: true,
+      reconnectionDelay: 1200,
     });
     socketRef.current = socket;
 
     socket.on("connect", () => {
       setWsConnected(true);
-      socket.emit("live:join", { roomId });
+      socket.emit("live:join", { roomId }, (ack) => {
+        if (ack?.state?.videoBroadcasting) {
+          setRemoteHostVideoLive(true);
+        }
+        if (ack?.state?.tourStage) {
+          setTourStage(ack.state.tourStage);
+        }
+      });
       if (!isSellerModeRef.current) {
+        socket.emit("live:webrtc_viewer_ready", { roomId });
         socket.emit("live:webrtc_ready", { roomId });
       }
     });
+
     socket.on("disconnect", () => {
       setWsConnected(false);
       setRemoteStreamActive(false);
+    });
+
+    socket.on("live:state", (snapshot) => {
+      if (snapshot?.roomId && snapshot.roomId !== roomId) return;
+      setRemoteHostVideoLive(Boolean(snapshot?.videoBroadcasting));
+      if (snapshot?.tourStage) setTourStage(snapshot.tourStage);
+    });
+
+    socket.on("live:webrtc_host_online", (payload) => {
+      if (payload?.roomId !== roomId) return;
+      setRemoteHostVideoLive(true);
+      if (!isSellerModeRef.current) {
+        socket.emit("live:webrtc_viewer_ready", { roomId });
+      }
+    });
+
+    socket.on("live:webrtc_host_offline", (payload) => {
+      if (payload?.roomId !== roomId) return;
+      setRemoteHostVideoLive(false);
+      setRemoteStreamActive(false);
+      setSfuRemoteVideoStream(null);
     });
 
     socket.on("live:chat_message", (payload) => {
@@ -276,15 +342,23 @@ export default function HighValueLiveStage({
       }
     });
 
+    // Fallback WebRTC P2P (solo si LiveKit no está conectado)
+    socket.on("live:webrtc_viewer_joined", async (payload) => {
+      if (!isSellerModeRef.current || !streamRef.current) return;
+      const viewerId = payload?.viewerSocketId || payload?.senderSocketId;
+      if (!viewerId) return;
+      await createHostOfferForViewer(viewerId);
+    });
+
     socket.on("live:webrtc_ready", async (payload) => {
       if (!isSellerModeRef.current || !streamRef.current) return;
-      const viewerId = payload?.senderSocketId;
+      const viewerId = payload?.senderSocketId || payload?.viewerSocketId;
       if (!viewerId) return;
       await createHostOfferForViewer(viewerId);
     });
 
     socket.on("live:webrtc_offer", async (payload) => {
-      if (isSellerModeRef.current || !payload?.sdp) return;
+      if (isSellerModeRef.current || !payload?.sdp || lkRoomRef.current) return;
       if (payload?.tourStage) setTourStage(payload.tourStage);
 
       if (buyerPcRef.current) {
@@ -300,16 +374,21 @@ export default function HighValueLiveStage({
         const remoteStream = event.streams?.[0] || new MediaStream([event.track]);
         if (videoRef.current) {
           videoRef.current.srcObject = remoteStream;
-          videoRef.current.play().catch(() => {});
+          videoRef.current.muted = !soundEnabled || viewerAutoplayMuted;
+          videoRef.current.play().catch(() => {
+            videoRef.current.muted = true;
+            setViewerAutoplayMuted(true);
+            videoRef.current.play().catch(() => {});
+          });
         }
         setRemoteStreamActive(true);
       };
 
       pc.onicecandidate = (event) => {
-        if (event.candidate && payload?.senderSocketId) {
+        if (event.candidate && (payload?.senderSocketId || payload?.fromSocketId)) {
           socket.emit("live:webrtc_ice", {
             roomId,
-            targetSocketId: payload.senderSocketId,
+            targetSocketId: payload.senderSocketId || payload.fromSocketId,
             candidate: event.candidate,
           });
         }
@@ -326,14 +405,15 @@ export default function HighValueLiveStage({
       await pc.setLocalDescription(answer);
       socket.emit("live:webrtc_answer", {
         roomId,
-        targetSocketId: payload.senderSocketId,
+        targetSocketId: payload.senderSocketId || payload.fromSocketId,
         sdp: pc.localDescription,
       });
     });
 
     socket.on("live:webrtc_answer", async (payload) => {
-      if (!isSellerModeRef.current || !payload?.sdp || !payload?.senderSocketId) return;
-      const pc = peerConnectionsRef.current.get(payload.senderSocketId);
+      const peerId = payload?.senderSocketId || payload?.fromSocketId;
+      if (!isSellerModeRef.current || !payload?.sdp || !peerId) return;
+      const pc = peerConnectionsRef.current.get(peerId);
       if (pc) {
         await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp)).catch(() => {});
       }
@@ -341,9 +421,10 @@ export default function HighValueLiveStage({
 
     socket.on("live:webrtc_ice", async (payload) => {
       if (!payload?.candidate) return;
+      const peerId = payload?.senderSocketId || payload?.fromSocketId;
       try {
-        if (isSellerModeRef.current && payload?.senderSocketId) {
-          const pc = peerConnectionsRef.current.get(payload.senderSocketId);
+        if (isSellerModeRef.current && peerId) {
+          const pc = peerConnectionsRef.current.get(peerId);
           if (pc) await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
         } else if (!isSellerModeRef.current && buyerPcRef.current) {
           await buyerPcRef.current.addIceCandidate(new RTCIceCandidate(payload.candidate));
@@ -359,10 +440,171 @@ export default function HighValueLiveStage({
     };
   }, [apiUrl, roomId]);
 
+  // =========================================================================
+  // LIVEKIT SFU (COMPRADORES VEN Y ESCUCHAN EN 4G/LTE; SOLO CHATEAN, SIN MIC)
+  // =========================================================================
+  useEffect(() => {
+    let cancelled = false;
+
+    async function cleanupLiveKit() {
+      const room = lkRoomRef.current;
+      lkRoomRef.current = null;
+      setSfuConnected(false);
+      setSfuRemoteVideoStream(null);
+      if (lkRemoteAudioContainerRef.current) {
+        lkRemoteAudioContainerRef.current.innerHTML = "";
+      }
+      if (room) {
+        try {
+          await room.disconnect(true);
+        } catch {}
+      }
+    }
+
+    async function connectLiveKitSfu() {
+      const socket = socketRef.current;
+      if (!socket || !wsConnected || !roomId) {
+        await cleanupLiveKit();
+        return;
+      }
+
+      const shouldHostPublish = Boolean(isSellerMode && cameraOn && localStreamState);
+      const shouldViewerSubscribe = Boolean(!isSellerMode && remoteHostVideoLive);
+
+      if (!shouldHostPublish && !shouldViewerSubscribe) {
+        await cleanupLiveKit();
+        setSfuStatusText("STANDBY");
+        return;
+      }
+
+      const role = shouldHostPublish ? "host" : "viewer";
+      setSfuStatusText(shouldHostPublish ? "SFU_PUBLISHING..." : "SFU_CONNECTING...");
+
+      const tokenRes = await new Promise((resolve) => {
+        socket.emit("live:request_sfu_token", { roomId, role }, (res) => resolve(res || null));
+      });
+
+      if (cancelled) return;
+
+      if (!tokenRes?.ok || !tokenRes.url || !tokenRes.token) {
+        setSfuStatusText("FALLBACK_P2P");
+        return;
+      }
+
+      await cleanupLiveKit();
+
+      const room = new LiveKitClient.Room({
+        adaptiveStream: true,
+        dynacast: true,
+      });
+      lkRoomRef.current = room;
+
+      const remoteTracks = new Set();
+      const rebuildRemoteStream = () => {
+        const tracks = Array.from(remoteTracks);
+        if (tracks.length === 0) {
+          setSfuRemoteVideoStream(null);
+          return;
+        }
+        const combined = new MediaStream(tracks);
+        setSfuRemoteVideoStream(combined);
+        if (videoRef.current) {
+          videoRef.current.srcObject = combined;
+          videoRef.current.muted = !soundEnabled || viewerAutoplayMuted;
+          videoRef.current.play().catch(() => {
+            videoRef.current.muted = true;
+            setViewerAutoplayMuted(true);
+            videoRef.current.play().catch(() => {});
+          });
+        }
+        setRemoteStreamActive(true);
+      };
+
+      room.on(LiveKitClient.RoomEvent.TrackSubscribed, (track, _pub, participant) => {
+        if (cancelled) return;
+        if (track.kind === LiveKitClient.Track.Kind.Video || track.kind === "video") {
+          if (track.mediaStreamTrack) {
+            remoteTracks.add(track.mediaStreamTrack);
+            rebuildRemoteStream();
+          }
+        } else if (track.kind === LiveKitClient.Track.Kind.Audio || track.kind === "audio") {
+          const audioEl = track.attach();
+          audioEl.autoplay = true;
+          audioEl.playsInline = true;
+          audioEl.muted = !soundEnabled || viewerAutoplayMuted;
+          if (lkRemoteAudioContainerRef.current) {
+            lkRemoteAudioContainerRef.current.appendChild(audioEl);
+          }
+          audioEl.play().catch(() => {
+            audioEl.muted = true;
+            setViewerAutoplayMuted(true);
+          });
+        }
+        setSfuStatusText(`SFU_LIVE (${participant?.identity || "host"})`);
+      });
+
+      room.on(LiveKitClient.RoomEvent.TrackUnsubscribed, (track) => {
+        if (track.mediaStreamTrack) {
+          remoteTracks.delete(track.mediaStreamTrack);
+          rebuildRemoteStream();
+        }
+        track.detach().forEach((el) => el.remove());
+      });
+
+      room.on(LiveKitClient.RoomEvent.Disconnected, () => {
+        if (cancelled) return;
+        setSfuConnected(false);
+        setSfuRemoteVideoStream(null);
+        setRemoteStreamActive(false);
+        setSfuStatusText("SFU_DISCONNECTED");
+      });
+
+      try {
+        await room.connect(tokenRes.url, tokenRes.token);
+        if (cancelled) {
+          await room.disconnect(true);
+          return;
+        }
+        setSfuConnected(true);
+
+        if (shouldHostPublish) {
+          const videoTrack = localStreamState.getVideoTracks()[0];
+          const audioTrack = localStreamState.getAudioTracks()[0];
+          if (videoTrack) {
+            await room.localParticipant.publishTrack(videoTrack, {
+              name: "camera",
+              simulcast: true,
+            });
+          }
+          if (audioTrack) {
+            await room.localParticipant.publishTrack(audioTrack, {
+              name: "microphone",
+            });
+          }
+          setSfuStatusText("SFU_HOST_LIVE");
+        } else {
+          setSfuStatusText("SFU_VIEWER_CONNECTED");
+        }
+      } catch (err) {
+        console.warn("[HV-SFU] Error conectando LiveKit:", err?.message || err);
+        setSfuConnected(false);
+        setSfuStatusText("SFU_FALLBACK");
+      }
+    }
+
+    connectLiveKitSfu();
+
+    return () => {
+      cancelled = true;
+      cleanupLiveKit();
+    };
+  }, [wsConnected, roomId, isSellerMode, cameraOn, localStreamState, remoteHostVideoLive, videoRetryNonce]);
+
   useEffect(() => {
     if (!isSellerMode && cameraOn) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
+      setLocalStreamState(null);
       if (videoRef.current) videoRef.current.srcObject = null;
       setCameraOn(false);
       cleanupPeerConnections();
@@ -390,9 +632,11 @@ export default function HighValueLiveStage({
     if (cameraOn) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
+      setLocalStreamState(null);
       if (videoRef.current) videoRef.current.srcObject = null;
       cleanupPeerConnections();
       setCameraOn(false);
+      socketRef.current?.emit("live:webrtc_host_stop", { roomId });
       return;
     }
     try {
@@ -401,12 +645,14 @@ export default function HighValueLiveStage({
         audio: true,
       });
       streamRef.current = stream;
+      setLocalStreamState(stream);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         videoRef.current.muted = true;
         await videoRef.current.play().catch(() => {});
       }
       setCameraOn(true);
+      socketRef.current?.emit("live:webrtc_host_start", { roomId });
       socketRef.current?.emit("live:webrtc_ready", { roomId, isHostBroadcast: true });
     } catch (err) {
       setStatusNotice(`No se pudo activar la cámara: ${err.message}`);
@@ -497,10 +743,15 @@ export default function HighValueLiveStage({
     setChatInput("");
   }
 
-  const showVideoElement = isSellerMode ? cameraOn : remoteStreamActive;
+  const showVideoElement = isSellerMode
+    ? cameraOn
+    : Boolean(remoteStreamActive || sfuRemoteVideoStream);
 
   return (
     <section className="sl-stack" style={{ gap: 16 }}>
+      {/* Contenedor oculto para pistas de audio LiveKit del host */}
+      <div ref={lkRemoteAudioContainerRef} style={{ display: "none" }} />
+
       {isHostCapable && (
         <div
           className="sl-panel"
@@ -564,10 +815,14 @@ export default function HighValueLiveStage({
               {wsConnected
                 ? isSellerMode
                   ? cameraOn
-                    ? "Transmitiendo P2P"
+                    ? sfuConnected
+                      ? "Transmitiendo SFU"
+                      : "Transmitiendo P2P"
                     : "Sala lista"
-                  : remoteStreamActive
-                  ? "Video en vivo"
+                  : showVideoElement
+                  ? sfuConnected
+                    ? "En vivo SFU"
+                    : "En vivo P2P"
                   : "Conectado · sin video"
                 : "Modo local"}
             </span>
@@ -670,17 +925,37 @@ export default function HighValueLiveStage({
         <div className="sl-panel sl-stack" style={{ gap: 12, background: "#0b1120", color: "#f8fafc" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span className="sl-badge sl-badge-live">Ambiente: {tourStage}</span>
-            {isSellerMode ? (
-              <button type="button" onClick={toggleCamera} className="sl-btn sl-btn-primary">
-                {cameraOn ? <VideoOff size={14} /> : <Video size={14} />}
-                {cameraOn ? "Apagar cámara" : "Transmitir recorrido"}
-              </button>
-            ) : (
-              <button type="button" onClick={requestStreamFromHost} className="sl-btn sl-btn-light">
-                <RefreshCw size={14} />
-                Reintentar señal
-              </button>
-            )}
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {!isSellerMode && showVideoElement && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (viewerAutoplayMuted || !soundEnabled) {
+                      handleUnmuteBuyerAudio();
+                    } else {
+                      setSoundEnabled(false);
+                      if (videoRef.current) videoRef.current.muted = true;
+                    }
+                  }}
+                  className="sl-btn sl-btn-light"
+                  style={{ minHeight: 32, padding: "4px 10px", fontSize: 12 }}
+                >
+                  {soundEnabled && !viewerAutoplayMuted ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                  {soundEnabled && !viewerAutoplayMuted ? "Audio ON" : "Activar sonido"}
+                </button>
+              )}
+              {isSellerMode ? (
+                <button type="button" onClick={toggleCamera} className="sl-btn sl-btn-primary">
+                  {cameraOn ? <VideoOff size={14} /> : <Video size={14} />}
+                  {cameraOn ? "Apagar cámara" : "Transmitir recorrido"}
+                </button>
+              ) : (
+                <button type="button" onClick={requestStreamFromHost} className="sl-btn sl-btn-light">
+                  <RefreshCw size={14} />
+                  Reintentar señal
+                </button>
+              )}
+            </div>
           </div>
 
           <div style={{ position: "relative", borderRadius: 14, overflow: "hidden", aspectRatio: "9 / 12", background: "#020617" }}>
@@ -688,7 +963,7 @@ export default function HighValueLiveStage({
               ref={videoRef}
               autoPlay
               playsInline
-              muted={isSellerMode}
+              muted={isSellerMode || !soundEnabled || viewerAutoplayMuted}
               style={{ width: "100%", height: "100%", objectFit: "cover", display: showVideoElement ? "block" : "none" }}
             />
             {!showVideoElement && (
@@ -701,6 +976,8 @@ export default function HighValueLiveStage({
                   <div style={{ fontSize: 12, marginTop: 4 }}>
                     {isSellerMode
                       ? "Enciende la cámara para mostrar fachada, interiores, motor o documentos en vivo."
+                      : remoteHostVideoLive
+                      ? `Conectando señal de video (${sfuStatusText})...`
                       : "Esperando señal de video del vendedor..."}
                   </div>
                 </div>
