@@ -415,9 +415,16 @@ async function getPayPalAccessToken() {
   return data.access_token;
 }
 
+// Parche: sin bypass silencioso en producción/LIVE cuando falta PAYPAL_WEBHOOK_ID
 async function verifyPayPalWebhookSignature(req) {
   const webhookId = (process.env.PAYPAL_WEBHOOK_ID || "").trim();
-  if (!webhookId) return true;
+  const strictWebhook =
+    process.env.PAYPAL_ENV === "live" ||
+    process.env.NODE_ENV === "production";
+
+  if (!webhookId) {
+    return !strictWebhook;
+  }
 
   const transmissionId = req.headers["paypal-transmission-id"];
   const transmissionTime = req.headers["paypal-transmission-time"];
@@ -2335,6 +2342,22 @@ app.post(
       const label = `${brandClean} •••• ${cleanLast4}${expiryLabel} (${gatewayClean})`;
       const safeRef = `tok_${gatewayClean.toLowerCase()}_${sha256Hex(rawToken).slice(0, 24)}`;
 
+      // Parche: deduplicación por (user_id, provider_reference) antes de insertar
+      const { rows: dupCard } = await pool.query(
+        `SELECT id, user_id, provider, billing_country_code, label, is_default, status, created_at
+         FROM public.buyer_payment_methods
+         WHERE user_id = $1 AND provider_reference = $2 AND status = 'ACTIVE'
+         LIMIT 1`,
+        [req.currentUser.id, safeRef]
+      );
+      if (dupCard.length > 0) {
+        return res.status(200).json({
+          ok: true,
+          paymentMethod: dupCard[0],
+          deduplicated: true,
+        });
+      }
+
       await pool.query(
         "UPDATE public.buyer_payment_methods SET is_default = false WHERE user_id = $1",
         [req.currentUser.id]
@@ -2672,12 +2695,13 @@ app.post(
   }
 );
 
-// Cobro automático al ganar una subasta en el Live
+// Cobro automático al ganar una subasta en el Live (transacción FOR UPDATE + idempotencia)
 app.post(
   "/api/live/settle-winner",
   loadUserContext,
   requireApprovedAccess,
   async (req, res) => {
+    const client = await pool.connect();
     try {
       const {
         listingId,
@@ -2694,11 +2718,21 @@ app.post(
         });
       }
 
-      const { rows: listingRows } = await pool.query(
-        "SELECT * FROM public.listings WHERE id = $1",
+      const amountNum = Number(winningAmount);
+      if (!Number.isFinite(amountNum) || amountNum <= 0) {
+        return res.status(400).json({ error: "Monto ganador inválido." });
+      }
+
+      const cleanCurrency = String(currencyCode || "GTQ").toUpperCase();
+
+      await client.query("BEGIN");
+
+      const { rows: listingRows } = await client.query(
+        "SELECT * FROM public.listings WHERE id = $1 FOR UPDATE",
         [parsedListingId]
       );
       if (listingRows.length === 0) {
+        await client.query("ROLLBACK");
         return res
           .status(404)
           .json({ error: "Lote de subasta no encontrado." });
@@ -2709,13 +2743,31 @@ app.post(
         req.currentUser.id !== listing.seller_user_id &&
         !isAdminUser(req.currentUser)
       ) {
+        await client.query("ROLLBACK");
         return res.status(403).json({
           error:
             "Solo el vendedor dueño del lote o un administrador puede cerrar y cobrar el Live.",
         });
       }
 
-      const { rows: methods } = await pool.query(
+      // Idempotencia: si ya existe un cobro PAID para este lote y ganador, devolverlo sin duplicar
+      const { rows: existingPaid } = await client.query(
+        `SELECT * FROM public.live_settlement_charges
+         WHERE listing_id = $1 AND buyer_user_id = $2 AND status = 'PAID'
+         ORDER BY id DESC
+         LIMIT 1`,
+        [listing.id, parsedWinnerId]
+      );
+      if (existingPaid.length > 0) {
+        await client.query("COMMIT");
+        return res.json({
+          message: "El lote ya contaba con un cobro PAID registrado (idempotente).",
+          charge: existingPaid[0],
+          idempotent: true,
+        });
+      }
+
+      const { rows: methods } = await client.query(
         `SELECT * FROM public.buyer_payment_methods
          WHERE user_id = $1 AND status = 'ACTIVE'
          ORDER BY is_default DESC, id DESC
@@ -2723,15 +2775,8 @@ app.post(
         [parsedWinnerId]
       );
 
-      const amountNum = Number(winningAmount);
-      if (!Number.isFinite(amountNum) || amountNum <= 0) {
-        return res.status(400).json({ error: "Monto ganador inválido." });
-      }
-
-      const cleanCurrency = String(currencyCode || "GTQ").toUpperCase();
-
       if (methods.length === 0) {
-        const { rows: failedCharge } = await pool.query(
+        const { rows: failedCharge } = await client.query(
           `INSERT INTO public.live_settlement_charges (
              listing_id, buyer_user_id, payment_method_id, amount, currency_code, status, failure_reason
            )
@@ -2739,6 +2784,7 @@ app.post(
            RETURNING *`,
           [listing.id, parsedWinnerId, amountNum, cleanCurrency]
         );
+        await client.query("COMMIT");
         return res.status(402).json({
           error:
             "El ganador no tiene un método de pago autorizado guardado para cobro automático.",
@@ -2749,7 +2795,7 @@ app.post(
       const method = methods[0];
       const captureId = `LIVE-${Date.now()}-${method.provider}`;
 
-      const { rows: chargeRows } = await pool.query(
+      const { rows: chargeRows } = await client.query(
         `INSERT INTO public.live_settlement_charges (
            listing_id, buyer_user_id, payment_method_id, amount, currency_code, provider_capture_id, status
          )
@@ -2758,7 +2804,7 @@ app.post(
         [listing.id, parsedWinnerId, method.id, amountNum, cleanCurrency, captureId]
       );
 
-      await pool.query(
+      await client.query(
         `UPDATE public.listings
          SET status = 'SOLD',
              auction_outcome = 'WON',
@@ -2767,6 +2813,8 @@ app.post(
          WHERE id = $1`,
         [listing.id, parsedWinnerId, amountNum]
       );
+
+      await client.query("COMMIT");
 
       await writeLog({
         eventType: "COBRO_AUTOMATICO_LIVE",
@@ -2780,7 +2828,10 @@ app.post(
         charge: chargeRows[0],
       });
     } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
       res.status(500).json({ error: err.message });
+    } finally {
+      client.release();
     }
   }
 );
