@@ -25,6 +25,20 @@ const PLATFORMS = [
   { value: "WHATSAPP", label: "WhatsApp / Comunidad" },
 ];
 
+function buildAuthHeaders(extra = {}) {
+  const token =
+    typeof localStorage !== "undefined"
+      ? localStorage.getItem("subastalatam_auth_token") ||
+        localStorage.getItem("sl_token") ||
+        localStorage.getItem("token") ||
+        ""
+      : "";
+  return {
+    ...extra,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 async function safeJson(res) {
   const text = await res.text().catch(() => "");
   if (!text) return {};
@@ -76,7 +90,9 @@ export default function AffiliateCreatorStudio({
     setLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch(`${API_BASE}/api/affiliates/me`);
+      const res = await fetch(`${API_BASE}/api/affiliates/me`, {
+        headers: buildAuthHeaders(),
+      });
       const data = await safeJson(res);
       if (!res.ok) {
         throw new Error(data.error || "No se pudo cargar tu panel de creador.");
@@ -93,7 +109,9 @@ export default function AffiliateCreatorStudio({
       }
 
       if (isAdmin) {
-        const aRes = await fetch(`${API_BASE}/api/admin/affiliates/overview`);
+        const aRes = await fetch(`${API_BASE}/api/admin/affiliates/overview`, {
+          headers: buildAuthHeaders(),
+        });
         const aData = await safeJson(aRes);
         if (aRes.ok) setAdminData(aData);
       }
@@ -120,7 +138,7 @@ export default function AffiliateCreatorStudio({
     try {
       const res = await fetch(`${API_BASE}/api/affiliates/enroll`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           primaryPlatform,
           socialHandle,
@@ -152,7 +170,7 @@ export default function AffiliateCreatorStudio({
     try {
       const res = await fetch(`${API_BASE}/api/affiliates/privacy-preferences`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ privacyOptIn, marketingOptIn }),
       });
       const data = await safeJson(res);
@@ -188,7 +206,7 @@ export default function AffiliateCreatorStudio({
         `${API_BASE}/api/admin/affiliates/commissions/${commId}/pay`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: buildAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ status, payoutReference }),
         }
       );
@@ -637,7 +655,7 @@ export default function AffiliateCreatorStudio({
             </div>
           </div>
 
-          {/* Hub de invitación multicanal (WhatsApp, Facebook, Instagram, TikTok, Agenda móvil y CSV) */}
+          {/* Hub de invitación multicanal */}
           <SocialInviteHub
             shareUrl={shareUrl}
             referralCode={partner.referral_code}
@@ -695,7 +713,7 @@ export default function AffiliateCreatorStudio({
         </>
       )}
 
-      {/* Derechos ARCO y Preferencias de Privacidad First-Party (para todos los usuarios) */}
+      {/* Derechos ARCO y Preferencias de Privacidad First-Party */}
       {currentUser && (
         <div className="sl-panel sl-stack">
           <h3 className="sl-panel-title" style={{ margin: 0 }}>
@@ -740,7 +758,7 @@ export default function AffiliateCreatorStudio({
         </div>
       )}
 
-      {/* Consola Exclusiva Admin: Ranking de Influencers, Liquidaciones y Alertas ML */}
+      {/* Consola Exclusiva Admin */}
       {isAdmin && adminData && (
         <div className="sl-panel sl-stack" style={{ borderColor: "#93c5fd" }}>
           <p className="sl-kicker">
@@ -757,7 +775,6 @@ export default function AffiliateCreatorStudio({
               gap: 12,
             }}
           >
-            {/* Señales First-Party ML */}
             <div className="sl-detail-card" style={{ padding: 12 }}>
               <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <Sparkles size={14} /> Señales First-Party (últimos 30 días)
@@ -779,7 +796,6 @@ export default function AffiliateCreatorStudio({
               )}
             </div>
 
-            {/* Alertas Churn de vendedores */}
             <div className="sl-detail-card" style={{ padding: 12 }}>
               <strong
                 style={{
@@ -809,7 +825,6 @@ export default function AffiliateCreatorStudio({
             </div>
           </div>
 
-          {/* Ranking de Influencers */}
           <div>
             <h4 style={{ margin: "8px 0 6px" }}>
               <Users size={14} /> Influencers registrados ({adminData.partners?.length || 0})
@@ -854,7 +869,6 @@ export default function AffiliateCreatorStudio({
             )}
           </div>
 
-          {/* Liquidación de Comisiones */}
           {adminData.commissions && adminData.commissions.length > 0 && (
             <div>
               <h4 style={{ margin: "8px 0 6px" }}>Comisiones recientes (Liquidación)</h4>
