@@ -102,6 +102,7 @@ function createInitialRoomState(roomId) {
     hostName: "Vendedor SubastaLatam",
     auctionOverlayVisible: false,
     activeItem: null,
+    tourStage: "Fachada y accesos",
     fallbackStreamUrl: "",
     preferFallback: false,
     streamBannerText:
@@ -112,17 +113,17 @@ function createInitialRoomState(roomId) {
     currencySymbol: "Q",
     currencyCode: "GTQ",
     defaultDuration: 20,
-    resetSeconds: 10, // Presets sugeridos: 5, 10, 15, 20, 30 o personalizado
+    resetSeconds: 10,
     secondsLeft: 20,
-    endsAtMs: null, // Timestamp exacto de cierre en servidor (ms)
+    endsAtMs: null,
     lastBroadcastSec: 20,
     timerRunning: false,
-    antiSniping: false, // Por defecto el reinicio lo maneja directamente el vendedor
-    lotState: "STANDBY", // "STANDBY" | "LIVE" | "WON" | "ENDED_NO_BIDS"
+    antiSniping: false,
+    lotState: "STANDBY",
     currentPriceLocal: 10,
     bidsCount: 0,
     highestBidder: null,
-    highestMaxProxy: null, // PRIVADO EN SERVIDOR: nunca se expone a otros compradores
+    highestMaxProxy: null,
     lastWinner: null,
     wonItemIds: [],
     likesCount: 0,
@@ -152,6 +153,7 @@ function toPublicRoomSnapshot(room, livekitEnabled) {
     hostName: room.hostName,
     auctionOverlayVisible: room.auctionOverlayVisible,
     activeItem: room.activeItem,
+    tourStage: room.tourStage || "Fachada y accesos",
     fallbackStreamUrl: room.fallbackStreamUrl || "",
     preferFallback: Boolean(room.preferFallback),
     streamBannerText: room.streamBannerText,
@@ -187,7 +189,6 @@ function toPublicRoomSnapshot(room, livekitEnabled) {
     serverTime: now,
   };
 }
-
 
 function isCourierSocketUser(user) {
   const role = String(user?.role_type || "").toUpperCase();
@@ -228,21 +229,17 @@ export default function attachLiveRealtimeSocket({
       },
       credentials: true,
     },
-    // Optimizado para 1,000+ WebSockets simultáneos con bajo consumo de RAM/CPU
     transports: ["websocket", "polling"],
     perMessageDeflate: false,
     httpCompression: false,
-    maxHttpBufferSize: 1e5, // 100 KB máx por paquete
+    maxHttpBufferSize: 1e5,
     pingInterval: 25000,
     pingTimeout: 25000,
   });
 
-  // Salas activas en memoria
   const rooms = new Map();
-  // Timers de coalescencia para evitar tormentas O(N²) con 1,000 usuarios
   const viewerFlushTimers = new Map();
   const pendingReactions = new Map();
-  // Caché corta (30s) para proteger PostgreSQL ante ráfagas de pujas y chat
   const buyerAccessCache = new Map();
 
   function getOrCreateRoom(roomId) {
@@ -474,7 +471,6 @@ export default function attachLiveRealtimeSocket({
     });
   }
 
-  // Reloj maestro calibrado por timestamp exacto en servidor (revisa cada 250ms)
   const masterTicker = setInterval(() => {
     const now = Date.now();
     for (const [roomKey, room] of rooms.entries()) {
@@ -622,7 +618,7 @@ export default function attachLiveRealtimeSocket({
     });
 
     // =======================================================================
-    // MOTOR MASIVO SFU (LIVEKIT) PARA HASTA 1,000+ USUARIOS SIMULTÁNEOS
+    // MOTOR MASIVO SFU (LIVEKIT)
     // =======================================================================
     socket.on("live:request_sfu_token", (payload = {}, ack) => {
       const cfg = getLiveKitConfig();
@@ -678,7 +674,7 @@ export default function attachLiveRealtimeSocket({
     });
 
     // =======================================================================
-    // SEÑALIZACIÓN DE TRANSMISIÓN (SFU + FALLBACK WEBRTC P2P)
+    // SEÑALIZACIÓN DE TRANSMISIÓN (SFU + FALLBACK WEBRTC P2P + BRIDGE)
     // =======================================================================
     socket.on("live:webrtc_host_start", (payload = {}, ack) => {
       const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
@@ -740,15 +736,70 @@ export default function attachLiveRealtimeSocket({
         roomId: room.roomId,
         viewerSocketId: socket.id,
       });
+      io.to(room.hostSocketId).emit("live:webrtc_ready", {
+        roomId: room.roomId,
+        senderSocketId: socket.id,
+      });
       ack?.({ ok: true, sfuEnabled: livekitNow, hostSocketId: room.hostSocketId });
     });
 
-    socket.on("live:webrtc_offer", ({ targetSocketId, roomId, sdp } = {}) => {
+    // Sincronización de ambiente / etapa en Live Casas y Vehículos
+    socket.on("live:stage_update", (payload = {}, ack) => {
+      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
+      if (!canControlRoom(socket.user, room)) {
+        return ack?.({ ok: false, error: "No autorizado para cambiar el ambiente." });
+      }
+      const nextStage = String(payload.tourStage || "").trim().slice(0, 120);
+      if (!nextStage) return ack?.({ ok: false, error: "tourStage vacío." });
+
+      room.tourStage = nextStage;
+      room.updatedAt = Date.now();
+      io.to(`live:${room.roomId}`).emit("live:stage_update", {
+        roomId: room.roomId,
+        tourStage: nextStage,
+        senderSocketId: socket.id,
+      });
+      ack?.({ ok: true, tourStage: nextStage });
+    });
+
+    // Puente de compatibilidad para clientes que emiten live:webrtc_ready
+    socket.on("live:webrtc_ready", (payload = {}, ack) => {
+      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
+      if (payload?.isHostBroadcast && canControlRoom(socket.user, room)) {
+        room.hostUserId = room.hostUserId || socket.user?.id || null;
+        room.hostSocketId = socket.id;
+        room.videoBroadcasting = true;
+        broadcastRoomState(room);
+        socket.to(`live:${room.roomId}`).emit("live:webrtc_host_online", {
+          roomId: room.roomId,
+          hostSocketId: socket.id,
+          sfuEnabled: getLiveKitConfig().enabled,
+        });
+        return ack?.({ ok: true, role: "host", hostSocketId: socket.id });
+      }
+
+      if (room.hostSocketId && room.hostSocketId !== socket.id) {
+        io.to(room.hostSocketId).emit("live:webrtc_ready", {
+          roomId: room.roomId,
+          senderSocketId: socket.id,
+        });
+        io.to(room.hostSocketId).emit("live:webrtc_viewer_joined", {
+          roomId: room.roomId,
+          viewerSocketId: socket.id,
+        });
+        return ack?.({ ok: true, role: "viewer", hostSocketId: room.hostSocketId });
+      }
+      return ack?.({ ok: false, reason: "NO_HOST_BROADCASTING" });
+    });
+
+    socket.on("live:webrtc_offer", ({ targetSocketId, roomId, sdp, tourStage } = {}) => {
       if (!targetSocketId || !sdp) return;
       io.to(targetSocketId).emit("live:webrtc_offer", {
         fromSocketId: socket.id,
+        senderSocketId: socket.id,
         roomId: roomId || socket.currentLiveRoom,
         sdp,
+        tourStage,
       });
     });
 
@@ -756,6 +807,7 @@ export default function attachLiveRealtimeSocket({
       if (!targetSocketId || !sdp) return;
       io.to(targetSocketId).emit("live:webrtc_answer", {
         fromSocketId: socket.id,
+        senderSocketId: socket.id,
         roomId: roomId || socket.currentLiveRoom,
         sdp,
       });
@@ -765,13 +817,14 @@ export default function attachLiveRealtimeSocket({
       if (!targetSocketId || !candidate) return;
       io.to(targetSocketId).emit("live:webrtc_ice", {
         fromSocketId: socket.id,
+        senderSocketId: socket.id,
         roomId: roomId || socket.currentLiveRoom,
         candidate,
       });
     });
 
     // =======================================================================
-    // CONTROLES DEL VENDEDOR (LOTE, RELOJ CALIBRADO, REINICIO DIRECTO, CC)
+    // CONTROLES DEL VENDEDOR
     // =======================================================================
     socket.on("live:host_launch_lot", (payload = {}, ack) => {
       const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
@@ -902,7 +955,6 @@ export default function attachLiveRealtimeSocket({
       return sec;
     }
 
-    // Evento dedicado para reinicio manual del reloj por el vendedor (5s, 10s, 15s, 20s, 30s o personalizado)
     socket.on("live:seller_reset_timer", (payload = {}, ack) => {
       const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
       if (!canControlRoom(socket.user, room)) {
@@ -961,19 +1013,138 @@ export default function attachLiveRealtimeSocket({
           state: toPublicRoomSnapshot(room, getLiveKitConfig().enabled),
         });
       } else if (action === "SET_PRESET") {
-        const sec = clampTimerSeconds(payload.seconds, 20, 3, 300);
+        const sec = clampTimerSeconds(payload.seconds, 10, 3, 300);
         room.defaultDuration = sec;
         room.resetSeconds = sec;
-        if (!room.timerRunning) {
+        if (room.timerRunning) {
+          setRoomClockRunning(room, sec);
+        } else {
           room.secondsLeft = sec;
           room.lastBroadcastSec = sec;
         }
-      } else if (action === "SET_RESET_SECONDS") {
-        room.resetSeconds = clampTimerSeconds(payload.seconds, 10, 3, 300);
-      } else if (action === "ANTI_SNIPING") {
-        room.antiSniping = Boolean(payload.enabled);
-        if (payload.resetSeconds !== undefined) {
-          room.resetSeconds = clampTimerSeconds(payload.resetSeconds, 10, 3, 300);
+        broadcastRoomState(room);
+      } else if (action === "SETTLE_NOW" || action === "CLOSE") {
+        settleRoomLot(room, "HOST_CLOSED");
+      }
+
+      broadcastRoomState(room);
+      ack?.({
+        ok: true,
+        state: toPublicRoomSnapshot(room, getLiveKitConfig().enabled),
+      });
+    });
+
+    // =======================================================================
+    // CHAT, REACCIONES Y PUJAS EN TIEMPO REAL
+    // =======================================================================
+    socket.on("live:send_chat", (payload = {}, ack) => {
+      const now = Date.now();
+      if (now - socket.lastChatAt < 500) {
+        return ack?.({ ok: false, error: "Espera un momento antes de enviar otro mensaje." });
+      }
+      socket.lastChatAt = now;
+
+      const roomKey = String(payload.roomId || socket.currentLiveRoom || "main").trim();
+      const room = getOrCreateRoom(roomKey);
+      const text = String(payload.text || "").trim().slice(0, 280);
+      if (!text) return ack?.({ ok: false, error: "Mensaje vacío." });
+
+      const sender =
+        socket.user?.full_name ||
+        socket.user?.email ||
+        String(payload.sender || "Invitado").slice(0, 40);
+
+      const message = {
+        id: `msg-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        sender,
+        userId: socket.user?.id || null,
+        text,
+        isSystem: false,
+        createdAt: new Date(now).toISOString(),
+      };
+
+      room.chatMessages = [...room.chatMessages.slice(-49), message];
+      room.updatedAt = now;
+
+      io.to(`live:${room.roomId}`).emit("live:chat_message", {
+        roomId: room.roomId,
+        message,
+      });
+      ack?.({ ok: true, message });
+    });
+
+    socket.on("live:reaction", (payload = {}) => {
+      const now = Date.now();
+      if (now - socket.reactionWindowStart > 1000) {
+        socket.reactionWindowStart = now;
+        socket.reactionWindowCount = 0;
+      }
+      socket.reactionWindowCount += 1;
+      if (socket.reactionWindowCount > 8) return;
+
+      const roomKey = String(payload.roomId || socket.currentLiveRoom || "main").trim();
+      const room = getOrCreateRoom(roomKey);
+      room.likesCount += 1;
+      queueReaction(
+        room,
+        String(payload.icon || "heart").slice(0, 20),
+        String(payload.emoji || "❤️").slice(0, 8)
+      );
+    });
+
+    socket.on("live:bid", async (payload = {}, ack) => {
+      const now = Date.now();
+      if (now - socket.lastBidAt < 350) {
+        return ack?.({ ok: false, error: "Demasiadas pujas seguidas." });
+      }
+      socket.lastBidAt = now;
+
+      const roomKey = String(payload.roomId || socket.currentLiveRoom || "main").trim();
+      const room = getOrCreateRoom(roomKey);
+
+      if (isCourierSocketUser(socket.user) && !isAdminUser(socket.user)) {
+        return ack?.({
+          ok: false,
+          error: "Los transportistas no participan en pujas.",
+        });
+      }
+
+      const access = await checkBuyerAllowed(socket.user, room.hostUserId);
+      if (!access.ok) {
+        return ack?.({ ok: false, error: access.reason });
+      }
+
+      if (room.lotState !== "LIVE" || !room.timerRunning) {
+        return ack?.({ ok: false, error: "La subasta no está recibiendo pujas." });
+      }
+
+      const bidAmount = Number(payload.amountLocal);
+      const minNext =
+        room.bidsCount === 0
+          ? Number(room.minAuctionPriceLocal)
+          : Number((room.currentPriceLocal + room.bidIncrementLocal).toFixed(2));
+
+      if (!Number.isFinite(bidAmount) || bidAmount < minNext) {
+        return ack?.({
+          ok: false,
+          minNextBid: minNext,
+          error: `Tu puja debe ser al menos ${room.currencySymbol} ${minNext}.`,
+        });
+      }
+
+      room.currentPriceLocal = Number(bidAmount.toFixed(2));
+      room.bidsCount += 1;
+      room.highestBidder = {
+        userId: socket.user?.id || null,
+        email: socket.user?.email || "",
+        name: socket.user?.full_name || socket.user?.email || "Postor",
+        amountLocal: room.currentPriceLocal,
+      };
+
+      if (room.antiSniping) {
+        const rem = getRemainingSeconds(room, now);
+        if (rem <= 10) {
+          setRoomClockRunning(room, Math.max(10, rem + 10));
         }
       }
 
@@ -984,252 +1155,24 @@ export default function attachLiveRealtimeSocket({
       });
     });
 
-    socket.on("live:host_close_now", (payload = {}, ack) => {
-      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
-      if (!canControlRoom(socket.user, room)) {
-        return ack?.({ ok: false, error: "No autorizado." });
-      }
-      settleRoomLot(room, "HOST_MANUAL_CLOSE");
-      ack?.({ ok: true });
-    });
-
-    socket.on("live:host_caption", (payload = {}) => {
-      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
-      if (!canControlRoom(socket.user, room)) return;
-      room.liveCaptionText = String(payload.text || "").trim().slice(0, 160);
-      io.to(`live:${room.roomId}`).emit("live:caption", {
-        roomId: room.roomId,
-        text: room.liveCaptionText,
-      });
-    });
-
-    // COMPRADOR: Puja en vivo (+1 exacto o Puja Máxima protegida en servidor)
-    socket.on("live:place_bid", async (payload = {}, ack) => {
-      const now = Date.now();
-      if (now - socket.lastBidAt < 300) {
-        return ack?.({
-          ok: false,
-          error: "Espera un instante antes de volver a pujar.",
-        });
-      }
-      socket.lastBidAt = now;
-
-      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
-
-      if (
-        !room.auctionOverlayVisible ||
-        room.lotState !== "LIVE" ||
-        !room.timerRunning
-      ) {
-        return ack?.({
-          ok: false,
-          error: "Espera a que el vendedor inicie el cronómetro del lote.",
-        });
-      }
-
-      // Validación atómica contra el reloj exacto del servidor
-      if (room.endsAtMs && now > room.endsAtMs) {
-        settleRoomLot(room, "TIMER_ZERO");
-        return ack?.({
-          ok: false,
-          error: "El tiempo de este lote ya finalizó.",
-        });
-      }
-
-      const access = await checkBuyerAllowed(socket.user, room.hostUserId);
-      if (!access.ok) {
-        return ack?.({ ok: false, error: access.reason });
-      }
-
-      const inc = Math.max(1, Number(room.bidIncrementLocal) || 1);
-      const minRequired =
-        room.bidsCount === 0
-          ? room.minAuctionPriceLocal
-          : Number((room.currentPriceLocal + inc).toFixed(2));
-
-      const isMaxBid = Boolean(payload.isMaxBid);
-      const offeredLocal = Number(payload.amountLocal);
-      const ceilingLocal = isMaxBid
-        ? Number(payload.maxCeilingLocal || offeredLocal)
-        : offeredLocal;
-
-      if (!Number.isFinite(ceilingLocal) || ceilingLocal < minRequired) {
-        return ack?.({
-          ok: false,
-          error: `La puja mínima actual es ${room.currencySymbol} ${minRequired}.`,
-        });
-      }
-
-      const bidderId = socket.user.id;
-      const bidderEmail = socket.user.email || "";
-      const bidderName = socket.user.full_name || bidderEmail || "Comprador";
-
-      let outbidByAutoProxy = false;
-
-      if (room.bidsCount === 0) {
-        room.currentPriceLocal = isMaxBid
-          ? room.minAuctionPriceLocal
-          : Number(offeredLocal.toFixed(2));
-        room.highestBidder = {
-          userId: bidderId,
-          email: bidderEmail,
-          name: bidderName,
-          amountLocal: room.currentPriceLocal,
-          timestamp: now,
-        };
-        if (isMaxBid) {
-          room.highestMaxProxy = {
-            userId: bidderId,
-            email: bidderEmail,
-            name: bidderName,
-            maxLocal: Number(ceilingLocal.toFixed(2)),
-          };
-        }
-      } else if (
-        room.highestMaxProxy &&
-        Number(room.highestMaxProxy.userId) !== Number(bidderId) &&
-        room.highestMaxProxy.maxLocal >= ceilingLocal
-      ) {
-        const defendedPrice = Math.min(
-          room.highestMaxProxy.maxLocal,
-          Number((ceilingLocal + inc).toFixed(2))
-        );
-        room.currentPriceLocal = defendedPrice;
-        room.highestBidder = {
-          userId: room.highestMaxProxy.userId,
-          email: room.highestMaxProxy.email,
-          name: room.highestMaxProxy.name,
-          amountLocal: defendedPrice,
-          timestamp: now,
-        };
-        outbidByAutoProxy = true;
-      } else {
-        const beatProxyPrice =
-          room.highestMaxProxy &&
-          Number(room.highestMaxProxy.userId) !== Number(bidderId)
-            ? Math.min(
-                ceilingLocal,
-                Number((room.highestMaxProxy.maxLocal + inc).toFixed(2))
-              )
-            : minRequired;
-
-        room.currentPriceLocal = isMaxBid
-          ? Number(beatProxyPrice.toFixed(2))
-          : Number(offeredLocal.toFixed(2));
-        room.highestBidder = {
-          userId: bidderId,
-          email: bidderEmail,
-          name: bidderName,
-          amountLocal: room.currentPriceLocal,
-          timestamp: now,
-        };
-        if (isMaxBid) {
-          room.highestMaxProxy = {
-            userId: bidderId,
-            email: bidderEmail,
-            name: bidderName,
-            maxLocal: Number(ceilingLocal.toFixed(2)),
-          };
-        }
-      }
-
-      room.bidsCount += 1;
-
-      // Solo reinicia automáticamente si el vendedor activó antiSniping explícitamente
-      if (room.antiSniping && room.endsAtMs) {
-        const resetSec = clampTimerSeconds(room.resetSeconds, 10, 3, 300);
-        const remainingMs = room.endsAtMs - now;
-        if (remainingMs > 0 && remainingMs < resetSec * 1000) {
-          room.endsAtMs = now + resetSec * 1000;
-          room.secondsLeft = resetSec;
-          room.lastBroadcastSec = resetSec;
-        }
-      }
-
-      broadcastRoomState(room);
-      ack?.({
-        ok: true,
-        outbidByAutoProxy,
-        currentPriceLocal: room.currentPriceLocal,
-        leaderName: room.highestBidder?.name,
-      });
-    });
-
-    // CHAT EN VIVO (con anti-spam para salas masivas de 1,000 usuarios)
-    socket.on("live:send_chat", async (payload = {}, ack) => {
-      const now = Date.now();
-      if (now - socket.lastChatAt < 1200) {
-        return ack?.({
-          ok: false,
-          error: "Envía mensajes con 1 segundo de separación.",
-        });
-      }
-      socket.lastChatAt = now;
-
-      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
-      const text = String(payload.text || "").trim().slice(0, 240);
-      if (!text) return ack?.({ ok: false, error: "Mensaje vacío." });
-
-      const access = await checkBuyerAllowed(socket.user, room.hostUserId);
-      if (!access.ok) {
-        return ack?.({ ok: false, error: access.reason });
-      }
-
-      const msg = {
-        id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sender: socket.user.full_name || socket.user.email || "Comprador",
-        userId: socket.user.id,
-        text,
-        createdAt: new Date().toISOString(),
-      };
-
-      room.chatMessages = [...room.chatMessages.slice(-49), msg];
-      io.to(`live:${room.roomId}`).emit("live:chat_message", {
-        roomId: room.roomId,
-        message: msg,
-      });
-      ack?.({ ok: true, message: msg });
-    });
-
-    // CORAZONES Y EMOTICONES FLOTANTES (agrupados cada 400 ms para soportar 1,000 usuarios)
-    socket.on("live:send_reaction", (payload = {}) => {
-      const now = Date.now();
-      if (now - socket.reactionWindowStart > 1000) {
-        socket.reactionWindowStart = now;
-        socket.reactionWindowCount = 0;
-      }
-      socket.reactionWindowCount += 1;
-      if (socket.reactionWindowCount > 4) return;
-
-      const room = getOrCreateRoom(payload.roomId || socket.currentLiveRoom);
-      const icon = String(payload.icon || "heart").slice(0, 20);
-      const emoji = String(payload.emoji || "❤️").slice(0, 8);
-      if (icon === "heart") {
-        room.likesCount += 1;
-      }
-      queueReaction(room, icon, emoji);
-    });
-
     socket.on("disconnect", () => {
-      const roomKey = socket.currentLiveRoom;
-      if (!roomKey) return;
-      const room = rooms.get(roomKey);
+      const key = socket.currentLiveRoom;
+      if (!key) return;
+      const room = rooms.get(key);
       const livekitNow = getLiveKitConfig().enabled;
 
       if (room && room.hostSocketId === socket.id) {
         room.hostSocketId = null;
         room.videoBroadcasting = false;
-        io.to(`live:${roomKey}`).emit("live:webrtc_host_offline", {
-          roomId: roomKey,
-        });
+        io.to(`live:${key}`).emit("live:webrtc_host_offline", { roomId: key });
         broadcastRoomState(room);
       } else if (!livekitNow && room?.hostSocketId) {
         io.to(room.hostSocketId).emit("live:webrtc_viewer_left", {
-          roomId: roomKey,
+          roomId: key,
           viewerSocketId: socket.id,
         });
       }
-      scheduleViewerCountFlush(roomKey);
+      scheduleViewerCountFlush(key);
     });
   });
 
