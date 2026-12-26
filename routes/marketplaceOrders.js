@@ -13,6 +13,42 @@ const PAYPAL_SUPPORTED_CURRENCIES = new Set([
   "GBP",
 ]);
 
+// Tasas referenciales de servidor para evitar manipulación de FX desde el cliente
+const SERVER_FX_RATES_TO_USD = {
+  USD: 1.0,
+  GTQ: 7.8,
+  MXN: 18.0,
+  BZD: 2.0,
+  HNL: 24.7,
+  NIO: 36.8,
+  CRC: 515.0,
+  PAB: 1.0,
+  DOP: 59.5,
+  JMD: 156.0,
+  BSD: 1.0,
+  TTD: 6.78,
+  BBD: 2.0,
+  COP: 4000.0,
+  VES: 45.0,
+  PEN: 3.75,
+  BRL: 5.2,
+  BOB: 6.9,
+  PYG: 7500.0,
+  CLP: 930.0,
+  ARS: 950.0,
+  UYU: 39.5,
+};
+
+function resolveServerFxRate(currencyCode, clientRateFallback) {
+  const cur = String(currencyCode || "USD").toUpperCase();
+  if (SERVER_FX_RATES_TO_USD[cur]) {
+    return SERVER_FX_RATES_TO_USD[cur];
+  }
+  const parsed = Number(clientRateFallback);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  return 1.0;
+}
+
 const uploadImage = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024 }, // 8 MB por imagen de producto
@@ -409,6 +445,7 @@ export default function createMarketplaceOrdersRouter({
 
   // ==========================================================
   // 3. ÓRDENES REALES PAYPAL ORDERS V2 + ESCROW + GUÍA AUTO
+  //    (Con FX en servidor y bloqueo FOR UPDATE + idempotencia)
   // ==========================================================
   router.post(
     "/api/orders/paypal/create",
@@ -494,16 +531,13 @@ export default function createMarketplaceOrdersRouter({
           listing.currency_code || "USD"
         ).toUpperCase();
 
-        // PayPal rechaza divisas locales no soportadas (ej. GTQ, HNL, COP). Convertimos a USD cuando aplica.
-        const safeFxRate =
-          Number.isFinite(Number(usdExchangeRate)) && Number(usdExchangeRate) > 0
-            ? Number(usdExchangeRate)
-            : 1;
+        // Tasa de cambio controlada en servidor (evita manipulación desde el frontend)
+        const serverFxRate = resolveServerFxRate(listingCurrency, usdExchangeRate);
         const chargeInOriginal = PAYPAL_SUPPORTED_CURRENCIES.has(listingCurrency);
         const paypalCurrency = chargeInOriginal ? listingCurrency : "USD";
         const paypalTotalValue = chargeInOriginal
           ? totalAmount.toFixed(2)
-          : Math.max(0.5, totalAmount / safeFxRate).toFixed(2);
+          : Math.max(0.5, totalAmount / serverFxRate).toFixed(2);
 
         const accessToken = await getPayPalAccessToken();
         const ppRes = await fetch(`${paypalApiBase}/v2/checkout/orders`, {
@@ -599,7 +633,7 @@ export default function createMarketplaceOrdersRouter({
           eventType: "ORDEN_PAYPAL_CREADA",
           actor: req.currentUser.email,
           countryCode: listing.country_code || "GT",
-          detail: `Orden PayPal ${ppData.id} creada para lote #${listing.id} (${listing.title}) por ${paypalCurrency} ${paypalTotalValue}.`,
+          detail: `Orden PayPal ${ppData.id} creada para lote #${listing.id} (${listing.title}) por ${paypalCurrency} ${paypalTotalValue} (FX servidor=${serverFxRate}).`,
         });
 
         res.status(201).json({
@@ -608,6 +642,7 @@ export default function createMarketplaceOrdersRouter({
           approveUrl,
           chargedCurrency: paypalCurrency,
           chargedAmount: Number(paypalTotalValue),
+          fxRateApplied: serverFxRate,
         });
       } catch (err) {
         res
@@ -622,6 +657,7 @@ export default function createMarketplaceOrdersRouter({
     loadUserContext,
     requireApprovedAccess,
     async (req, res) => {
+      const client = await pool.connect();
       try {
         const paypalOrderId = String(req.body?.paypalOrderId || "").trim();
         if (!paypalOrderId) {
@@ -630,11 +666,14 @@ export default function createMarketplaceOrdersRouter({
             .json({ error: "paypalOrderId es obligatorio para capturar el pago." });
         }
 
-        const { rows: orderRows } = await pool.query(
-          "SELECT * FROM public.marketplace_orders WHERE paypal_order_id = $1 LIMIT 1",
+        await client.query("BEGIN");
+
+        const { rows: orderRows } = await client.query(
+          "SELECT * FROM public.marketplace_orders WHERE paypal_order_id = $1 FOR UPDATE",
           [paypalOrderId]
         );
         if (orderRows.length === 0) {
+          await client.query("ROLLBACK");
           return res.status(404).json({ error: "Orden no encontrada." });
         }
 
@@ -643,12 +682,15 @@ export default function createMarketplaceOrdersRouter({
           Number(order.buyer_user_id) !== Number(req.currentUser.id) &&
           !isAdminUser(req.currentUser)
         ) {
+          await client.query("ROLLBACK");
           return res
             .status(403)
             .json({ error: "No autorizado para capturar esta orden." });
         }
 
+        // Idempotencia: si ya fue capturada, devolver de inmediato
         if (order.payment_status === "PAID") {
+          await client.query("COMMIT");
           return res.json({
             ok: true,
             alreadyCaptured: true,
@@ -673,12 +715,13 @@ export default function createMarketplaceOrdersRouter({
 
         const capData = await capRes.json().catch(() => ({}));
         if (!capRes.ok || capData.status !== "COMPLETED") {
-          await pool.query(
+          await client.query(
             `UPDATE public.marketplace_orders
              SET payment_status = 'FAILED', updated_at = now()
              WHERE id = $1`,
             [order.id]
           );
+          await client.query("COMMIT");
           return res.status(402).json({
             error:
               capData?.message ||
@@ -699,7 +742,7 @@ export default function createMarketplaceOrdersRouter({
           order.committed_eta_text || "24 a 72 horas"
         }`;
 
-        const { rows: buyerRows } = await pool.query(
+        const { rows: buyerRows } = await client.query(
           "SELECT full_name, email FROM public.users WHERE id = $1 LIMIT 1",
           [order.buyer_user_id]
         );
@@ -710,7 +753,7 @@ export default function createMarketplaceOrdersRouter({
 
         let dispatchLabel = null;
         try {
-          const { rows: dlRows } = await pool.query(
+          const { rows: dlRows } = await client.query(
             `INSERT INTO public.dispatch_labels (
                listing_id, seller_user_id, buyer_user_id,
                country_code, currency_code,
@@ -757,7 +800,7 @@ export default function createMarketplaceOrdersRouter({
           dispatchLabel = dlRows[0] || null;
 
           if (dispatchLabel) {
-            await pool.query(
+            await client.query(
               `INSERT INTO public.shipment_tracking_events (
                  dispatch_label_id, tracking_number, carrier_name, event_code,
                  event_description, location_text, event_time
@@ -781,7 +824,7 @@ export default function createMarketplaceOrdersRouter({
           );
         }
 
-        const { rows: updatedOrders } = await pool.query(
+        const { rows: updatedOrders } = await client.query(
           `UPDATE public.marketplace_orders
            SET payment_status = 'PAID',
                escrow_status = 'HELD_UNTIL_DELIVERED',
@@ -795,7 +838,7 @@ export default function createMarketplaceOrdersRouter({
         );
 
         if (order.sale_channel !== "RENTAL") {
-          await pool.query(
+          await client.query(
             `UPDATE public.listings
              SET status = 'SOLD',
                  winner_user_id = $2,
@@ -804,6 +847,8 @@ export default function createMarketplaceOrdersRouter({
             [order.listing_id, order.buyer_user_id, order.item_amount]
           );
         }
+
+        await client.query("COMMIT");
 
         await writeLog({
           eventType: "ORDEN_PAYPAL_CAPTURADA",
@@ -821,9 +866,12 @@ export default function createMarketplaceOrdersRouter({
           dispatchLabel,
         });
       } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
         res
           .status(500)
           .json({ error: `Error capturando pago PayPal: ${err.message}` });
+      } finally {
+        client.release();
       }
     }
   );
@@ -937,7 +985,6 @@ export default function createMarketplaceOrdersRouter({
           listingParams
         );
 
-        // También incluimos cobros Live exitosos
         const liveParams = [days];
         const liveConds = [
           `c.created_at >= now() - ($1::int || ' days')::interval`,
@@ -1389,6 +1436,7 @@ export default function createMarketplaceOrdersRouter({
 
   // ==========================================================
   // 7. STRIKES UNPAID (> 2 IMPAGOS = SANCIÓN) Y BLOQUEO POR VENDEDOR
+  //    (Con deduplicación por listing_id + buyer_user_id)
   // ==========================================================
   router.post(
     "/api/live/unpaid-strike",
@@ -1425,6 +1473,25 @@ export default function createMarketplaceOrdersRouter({
             .json({ error: "Indica buyerUserId o buyerEmail válido." });
         }
 
+        const parsedListingId = parsePositiveInt(listingId);
+
+        // Deduplicación: evitar doble strike para el mismo lote y comprador
+        if (parsedListingId) {
+          const { rows: existingStrike } = await pool.query(
+            `SELECT id FROM public.buyer_unpaid_strikes
+             WHERE buyer_user_id = $1 AND listing_id = $2
+             LIMIT 1`,
+            [targetBuyerId, parsedListingId]
+          );
+          if (existingStrike.length > 0) {
+            return res.status(200).json({
+              ok: true,
+              deduplicated: true,
+              message: "Ya existe un strike registrado para este comprador en este lote.",
+            });
+          }
+        }
+
         await pool.query(
           `INSERT INTO public.buyer_unpaid_strikes (
              buyer_user_id, seller_user_id, listing_id, reason, amount, currency_code
@@ -1433,7 +1500,7 @@ export default function createMarketplaceOrdersRouter({
           [
             targetBuyerId,
             req.currentUser.id,
-            parsePositiveInt(listingId),
+            parsedListingId,
             String(reason).trim().slice(0, 300),
             Number(amount) || 0,
             String(currencyCode || "USD").toUpperCase(),
