@@ -736,10 +736,6 @@ export default function attachLiveRealtimeSocket({
         roomId: room.roomId,
         viewerSocketId: socket.id,
       });
-      io.to(room.hostSocketId).emit("live:webrtc_ready", {
-        roomId: room.roomId,
-        senderSocketId: socket.id,
-      });
       ack?.({ ok: true, sfuEnabled: livekitNow, hostSocketId: room.hostSocketId });
     });
 
