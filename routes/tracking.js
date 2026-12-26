@@ -77,8 +77,12 @@ function sha256Hex(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
+// Endurecimiento HMAC: en producción exige webhook_secret configurado
 function verifyCarrierSignature(rawBody, signatureHeader, secret) {
-  if (!secret) return true;
+  const isStrict = process.env.NODE_ENV === "production";
+  if (!secret) {
+    return !isStrict;
+  }
   if (!signatureHeader || typeof signatureHeader !== "string") return false;
 
   const expected = crypto
@@ -252,7 +256,7 @@ async function triggerDeliveredOrderAffiliateCommission(updatedLabel, carrierNam
   }
 }
 
-// Webhook en tiempo real para transportistas (autenticado por x-carrier-api-key + HMAC opcional)
+// Webhook en tiempo real para transportistas (autenticado por x-carrier-api-key + HMAC estricto en producción)
 router.post("/api/webhooks/tracking", async (req, res) => {
   const client = await pool.connect();
   try {
@@ -283,7 +287,7 @@ router.post("/api/webhooks/tracking", async (req, res) => {
     if (!verifyCarrierSignature(rawBody, signatureHeader, carrier.webhook_secret)) {
       return res
         .status(401)
-        .json({ error: "Firma HMAC del transportista inválida." });
+        .json({ error: "Firma HMAC del transportista inválida o no configurada." });
     }
 
     const {
