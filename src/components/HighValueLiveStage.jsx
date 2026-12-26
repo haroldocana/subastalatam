@@ -55,6 +55,7 @@ function validateKycGate(user, termsAccepted) {
   const address = String(user?.address || user?.address_line || "").trim();
   const hasPayment = Boolean(
     user?.has_payment_method ||
+      user?.payment_method_verified ||
       user?.paypal_account ||
       user?.paypalAccount ||
       user?.bank_account_verified
