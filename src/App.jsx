@@ -62,6 +62,7 @@ import LocalPaymentsCheckoutBox from "./components/LocalPaymentsCheckoutBox";
 import CookieConsentBanner from "./components/CookieConsentBanner";
 import UsToMiamiShippingSelector from "./components/UsToMiamiShippingSelector";
 import DualLegOrderPanorama from "./components/DualLegOrderPanorama";
+import SellerDispatchCard from "./components/SellerDispatchCard";
 import FeedbackModal from "./components/FeedbackModal";
 import { AdminVehicleExpedientsPanel } from "./components/AdminVehicleExpedientsPanel";
 import { VehicleImportTermsModal } from "./components/VehicleImportTermsModal";
@@ -522,6 +523,10 @@ export default function App() {
   // Checkout PayPal REAL (Orders v2 create + return capture + escrow)
   const [checkoutAmountUsd, setCheckoutAmountUsd] = useState(null);
   const [checkoutShippingAddress, setCheckoutShippingAddress] = useState("");
+  const [billingSameAsShipping, setBillingSameAsShipping] = useState(true);
+  const [checkoutBillingFullName, setCheckoutBillingFullName] = useState("");
+  const [checkoutBillingTaxId, setCheckoutBillingTaxId] = useState("CF");
+  const [checkoutBillingAddress, setCheckoutBillingAddress] = useState("");
   const [acceptedPolicies, setAcceptedPolicies] = useState(false);
   const [acceptedPublishLegal, setAcceptedPublishLegal] = useState(false);
   const [acceptedSubLegal, setAcceptedSubLegal] = useState(false);
@@ -2607,6 +2612,14 @@ export default function App() {
           listingId: selectedItem.dbId,
           saleChannel: resolveSaleChannel(selectedItem),
           shippingAddress: cleanAddress,
+          billingFullName: billingSameAsShipping
+            ? getUserDisplayName(currentUser)
+            : (checkoutBillingFullName.trim() || getUserDisplayName(currentUser)),
+          billingTaxId: (checkoutBillingTaxId || "CF").trim(),
+          billingAddress: billingSameAsShipping
+            ? cleanAddress
+            : (checkoutBillingAddress.trim() || cleanAddress),
+          billingCountryCode: country.code,
           carrierName: activeCarrier.companyName,
           committedEtaText: activeCarrier.eta || "24 a 72 horas",
           commissionRatePercent:
@@ -3943,14 +3956,20 @@ export default function App() {
                   </div>
 
                   {ordersDualLeg.map((order) => (
-                    <DualLegOrderPanorama
+                    <SellerDispatchCard
                       key={order.id}
-                      roleView={orderRoleView}
-                      order={order}
-                      trackingData={trackingByOrderId[order.id]}
-                      onRefreshTracking={handleRefreshOrderTracking}
-                      onOpenFeedback={(ord) => setFeedbackTargetOrder(ord)}
-                      onAssignTracking={handleAssignOrderTracking}
+                      label={order}
+                      token={getAuthToken()}
+                      apiBase={API_URL}
+                      isSellerView={orderRoleView === "SELLER"}
+                      onUpdated={(updatedLabel) => {
+                        if (updatedLabel?.id) {
+                          setOrdersDualLeg((prev) =>
+                            prev.map((o) => (o.id === updatedLabel.id ? { ...o, ...updatedLabel } : o))
+                          );
+                        }
+                        handleRefreshOrderTracking(updatedLabel || order);
+                      }}
                     />
                   ))}
                 </div>
@@ -5716,7 +5735,45 @@ export default function App() {
                       />
                     </div>
 
-                    {/* Regla logística: origen US -> Miami Hub (33166) -> país destino; bloquea cruce directo LatAm */}
+                    <div className="sl-panel sl-stack" style={{ gap: 8, background: "var(--surface-soft)", padding: 12 }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={billingSameAsShipping}
+                          onChange={(e) => setBillingSameAsShipping(e.target.checked)}
+                        />
+                        <span>Usar la misma dirección de entrega para facturación</span>
+                      </label>
+                      {!billingSameAsShipping && (
+                        <div className="sl-stack" style={{ gap: 8, marginTop: 4 }}>
+                          <div className="sl-grid-2" style={{ gap: 8 }}>
+                            <input
+                              type="text"
+                              value={checkoutBillingFullName}
+                              onChange={(e) => setCheckoutBillingFullName(e.target.value)}
+                              placeholder="Nombre o razón social (facturación)"
+                              className="sl-input"
+                            />
+                            <input
+                              type="text"
+                              value={checkoutBillingTaxId}
+                              onChange={(e) => setCheckoutBillingTaxId(e.target.value)}
+                              placeholder="NIT / CF / RUC"
+                              className="sl-input"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={checkoutBillingAddress}
+                            onChange={(e) => setCheckoutBillingAddress(e.target.value)}
+                            placeholder={`Dirección fiscal de facturación (${country.name})`}
+                            className="sl-input"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                                        {/* Regla logística: origen US -> Miami Hub (33166) -> país destino; bloquea cruce directo LatAm */}
                     {(() => {
                       const origin = String(
                         selectedItem?.originCountry ||
