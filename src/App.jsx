@@ -4383,6 +4383,7 @@ export default function App() {
               }}
             />
             </div>
+          )}
 
           {view === "analytics" && (
             <AiAnalyticsPanel
