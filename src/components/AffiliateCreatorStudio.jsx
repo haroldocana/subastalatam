@@ -1,52 +1,59 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  Crown,
-  Copy,
-  Check,
   Share2,
-  Users,
-  Wallet,
-  TrendingUp,
-  ShieldCheck,
-  RefreshCw,
+  Copy,
+  CheckCircle2,
   Sparkles,
-  AlertTriangle,
+  Users,
+  DollarSign,
+  TrendingUp,
+  RefreshCw,
+  ShieldCheck,
+  ExternalLink,
+  Award,
+  Download,
   Lock,
 } from "lucide-react";
-import SocialInviteHub from "./SocialInviteHub";
+import { formatCountryMoney } from "../data/catalogData";
+import { getAuthHeaders } from "../utils/authSession";
 
-const API_BASE = import.meta.env.VITE_API_URL || "";
+const API_URL = import.meta.env.VITE_API_URL || "";
 
-const PLATFORMS = [
-  { value: "TIKTOK", label: "TikTok" },
-  { value: "INSTAGRAM", label: "Instagram" },
-  { value: "FACEBOOK", label: "Facebook" },
-  { value: "YOUTUBE", label: "YouTube" },
-  { value: "WHATSAPP", label: "WhatsApp / Comunidad" },
+const TIER_BENEFITS = [
+  {
+    name: "Bronce",
+    range: "0-9 vendedores",
+    subRate: "10%",
+    orderRate: "1.0%",
+    perk: "Enlace personal + panel de clics y conversiones.",
+  },
+  {
+    name: "Plata",
+    range: "10-24 vendedores",
+    subRate: "12%",
+    orderRate: "1.25%",
+    perk: "Comisión escalonada + reportes exportables.",
+  },
+  {
+    name: "Oro",
+    range: "25+ vendedores",
+    subRate: "15%",
+    orderRate: "1.5%",
+    perk: "Máxima comisión + prioridad en campañas Live.",
+  },
 ];
 
-function buildAuthHeaders(extra = {}) {
-  const token =
-    typeof localStorage !== "undefined"
-      ? localStorage.getItem("subastalatam_auth_token") ||
-        localStorage.getItem("sl_token") ||
-        localStorage.getItem("token") ||
-        ""
-      : "";
-  return {
-    ...extra,
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-}
+const SOCIAL_CHANNELS = [
+  "TikTok",
+  "Instagram",
+  "Facebook",
+  "YouTube",
+  "WhatsApp",
+  "X / Threads",
+];
 
-async function safeJson(res) {
-  const text = await res.text().catch(() => "");
-  if (!text) return {};
-  try {
-    return JSON.parse(text);
-  } catch {
-    return { error: `Respuesta inesperada del servidor (HTTP ${res.status}).` };
-  }
+function buildHeaders() {
+  return getAuthHeaders({ "Content-Type": "application/json" });
 }
 
 export default function AffiliateCreatorStudio({
@@ -57,878 +64,869 @@ export default function AffiliateCreatorStudio({
   onNotify,
 }) {
   const [loading, setLoading] = useState(false);
-  const [meData, setMeData] = useState(null);
-  const [adminData, setAdminData] = useState(null);
-  const [errorMsg, setErrorMsg] = useState("");
-  const [successMsg, setSuccessMsg] = useState("");
-  const [copiedKey, setCopiedKey] = useState("");
-
-  // Formulario alta creador
-  const [primaryPlatform, setPrimaryPlatform] = useState("TIKTOK");
-  const [socialHandle, setSocialHandle] = useState("");
-  const [referralCodeInput, setReferralCodeInput] = useState("");
-  const [payoutEmail, setPayoutEmail] = useState(currentUser?.email || "");
-  const [acceptedCreatorTerms, setAcceptedCreatorTerms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [requestingPayout, setRequestingPayout] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [copiedLink, setCopiedLink] = useState(false);
 
-  // Preferencias de privacidad ARCO
+  const [affiliate, setAffiliate] = useState(null);
+  const [summary, setSummary] = useState(null);
+  const [referrals, setReferrals] = useState([]);
+  const [commissions, setCommissions] = useState([]);
+  const [payouts, setPayouts] = useState([]);
+
+  // Formulario de alta/actualización de creador
+  const [socialPlatform, setSocialPlatform] = useState("TikTok");
+  const [socialHandle, setSocialHandle] = useState("");
+  const [customCode, setCustomCode] = useState("");
+  const [payoutEmail, setPayoutEmail] = useState("");
+  const [bio, setBio] = useState("");
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+
+  // Solicitud de retiro
+  const [payoutNotes, setPayoutNotes] = useState("");
+
+  // Panel Admin de afiliados
+  const [adminAffiliates, setAdminAffiliates] = useState([]);
+  const [adminPayouts, setAdminPayouts] = useState([]);
+  const [payoutRefById, setPayoutRefById] = useState({});
+
+  // Pestaña ARCO de privacidad y consentimiento
   const [privacyOptIn, setPrivacyOptIn] = useState(true);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
-  const [savingPrivacy, setSavingPrivacy] = useState(false);
+  const [arcoMessage, setArcoMessage] = useState("");
+  const [arcoExportData, setArcoExportData] = useState(null);
 
-  // Admin payout busy state
-  const [payingId, setPayingId] = useState(null);
+  const activeCurrency = country?.currency || "USD";
+  const rate = Number(country?.rate || 1);
 
-  useEffect(() => {
-    if (currentUser?.email && !payoutEmail) {
-      setPayoutEmail(currentUser.email);
-    }
-  }, [currentUser?.email]);
+  const shareUrl = useMemo(() => {
+    const base =
+      typeof window !== "undefined"
+        ? `${window.location.origin}${window.location.pathname}`
+        : "https://subastalatam.onrender.com";
+    if (!affiliate?.referral_code) return base;
+    return `${base}?ref=${encodeURIComponent(affiliate.referral_code)}`;
+  }, [affiliate?.referral_code]);
 
-  async function loadAll() {
-    if (!currentUser || !API_BASE) return;
+  async function loadCreatorDashboard() {
+    if (!API_URL || !currentUser?.id) return;
     setLoading(true);
-    setErrorMsg("");
+    setError("");
     try {
-      const res = await fetch(`${API_BASE}/api/affiliates/me`, {
-        headers: buildAuthHeaders(),
+      const res = await fetch(`${API_URL}/api/affiliates/me`, {
+        headers: buildHeaders(),
       });
-      const data = await safeJson(res);
+      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "No se pudo cargar tu panel de creador.");
+        if (res.status === 404) {
+          setAffiliate(null);
+          setSummary(null);
+        } else {
+          setError(data.error || "No se pudo cargar el panel de creadores.");
+        }
+        return;
       }
-      setMeData(data);
-      if (data.privacy) {
-        setPrivacyOptIn(data.privacy.privacyOptIn !== false);
-        setMarketingOptIn(Boolean(data.privacy.marketingOptIn));
-      }
-      if (data.partner) {
-        setPrimaryPlatform(data.partner.primary_platform || "TIKTOK");
-        setSocialHandle(data.partner.social_handle || "");
-        setPayoutEmail(data.partner.payout_paypal_email || currentUser.email || "");
-      }
-
-      if (isAdmin) {
-        const aRes = await fetch(`${API_BASE}/api/admin/affiliates/overview`, {
-          headers: buildAuthHeaders(),
-        });
-        const aData = await safeJson(aRes);
-        if (aRes.ok) setAdminData(aData);
+      setAffiliate(data.affiliate || null);
+      setSummary(data.summary || null);
+      setReferrals(data.referrals || []);
+      setCommissions(data.commissions || []);
+      setPayouts(data.payouts || []);
+      if (data.affiliate) {
+        setSocialPlatform(data.affiliate.social_platform || "TikTok");
+        setSocialHandle(data.affiliate.social_handle || "");
+        setCustomCode(data.affiliate.referral_code || "");
+        setPayoutEmail(data.affiliate.payout_paypal_email || currentUser.email || "");
+        setBio(data.affiliate.bio || "");
+      } else {
+        setPayoutEmail(currentUser.email || "");
       }
     } catch (err) {
-      setErrorMsg(err.message || "Error consultando el programa de creadores.");
+      setError(`Error cargando datos de creador: ${err.message}`);
     } finally {
       setLoading(false);
     }
   }
 
+  async function loadAdminDashboard() {
+    if (!API_URL || !isAdmin) return;
+    try {
+      const [affRes, payRes] = await Promise.all([
+        fetch(`${API_URL}/api/admin/affiliates`, { headers: buildHeaders() }),
+        fetch(`${API_URL}/api/admin/affiliates/payouts`, { headers: buildHeaders() }),
+      ]);
+      if (affRes.ok) {
+        const affData = await affRes.json();
+        setAdminAffiliates(affData.affiliates || []);
+      }
+      if (payRes.ok) {
+        const payData = await payRes.json();
+        setAdminPayouts(payData.payouts || []);
+      }
+    } catch {
+      // Ignorar si no hay sesión admin
+    }
+  }
+
   useEffect(() => {
-    loadAll();
+    if (currentUser?.id) {
+      setPrivacyOptIn(currentUser.privacy_opt_in !== false);
+      setMarketingOptIn(Boolean(currentUser.marketing_opt_in));
+      loadCreatorDashboard();
+    } else {
+      setAffiliate(null);
+      setSummary(null);
+    }
+    if (isAdmin) {
+      loadAdminDashboard();
+    }
   }, [currentUser?.id, isAdmin]);
 
-  async function handleEnroll(e) {
+  async function handleEnrollCreator(e) {
     e.preventDefault();
-    if (!API_BASE) {
-      setErrorMsg("Configura VITE_API_URL para activar tu cuenta de creador.");
+    setError("");
+    setNotice("");
+
+    if (!currentUser?.id) {
+      setError("Inicia sesión o regístrate primero para activar tu cuenta de creador.");
       return;
     }
+    if (!socialHandle.trim()) {
+      setError("Indica tu @usuario o canal principal.");
+      return;
+    }
+    if (!acceptedTerms) {
+      setError("Debes aceptar las reglas de atribución, antifraude y retención de 15 días.");
+      return;
+    }
+
     setSubmitting(true);
-    setErrorMsg("");
-    setSuccessMsg("");
     try {
-      const res = await fetch(`${API_BASE}/api/affiliates/enroll`, {
+      const res = await fetch(`${API_URL}/api/affiliates/enroll`, {
         method: "POST",
-        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        headers: buildHeaders(),
         body: JSON.stringify({
-          primaryPlatform,
-          socialHandle,
-          referralCode: referralCodeInput,
-          payoutPaypalEmail: payoutEmail,
-          acceptedCreatorTerms,
+          socialPlatform,
+          socialHandle: socialHandle.trim(),
+          customCode: customCode.trim(),
+          payoutPaypalEmail: (payoutEmail || currentUser.email || "").trim(),
+          bio: bio.trim(),
+          countryCode: country?.code || "GT",
         }),
       });
-      const data = await safeJson(res);
+      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "No se pudo activar tu perfil de creador.");
+        setError(data.error || "No se pudo activar la cuenta de creador.");
+        return;
       }
-      const msg = data.message || "Cuenta de creador activada correctamente.";
-      setSuccessMsg(msg);
-      onNotify?.(msg);
-      await loadAll();
+      setNotice(data.message || "Cuenta de creador activada.");
+      onNotify?.(`Creador activado con código ${data.affiliate?.referral_code}.`);
+      await loadCreatorDashboard();
+      if (isAdmin) await loadAdminDashboard();
     } catch (err) {
-      setErrorMsg(err.message || "Error registrando perfil de creador.");
+      setError(`Error activando creador: ${err.message}`);
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleSavePrivacy() {
-    if (!API_BASE || !currentUser) return;
-    setSavingPrivacy(true);
-    setErrorMsg("");
-    setSuccessMsg("");
+  async function handleCopyShareLink() {
     try {
-      const res = await fetch(`${API_BASE}/api/affiliates/privacy-preferences`, {
-        method: "POST",
-        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ privacyOptIn, marketingOptIn }),
-      });
-      const data = await safeJson(res);
-      if (!res.ok) {
-        throw new Error(data.error || "Error guardando preferencias.");
-      }
-      const msg = `Preferencias de privacidad actualizadas (SHA-256: ${String(
-        data.privacyConsentHash || ""
-      ).slice(0, 12)}…).`;
-      setSuccessMsg(msg);
-      onNotify?.(msg);
-    } catch (err) {
-      setErrorMsg(err.message || "No se pudieron guardar tus preferencias.");
-    } finally {
-      setSavingPrivacy(false);
-    }
-  }
-
-  async function handleAdminCommissionAction(commId, status) {
-    if (!API_BASE || !isAdmin) return;
-    const payoutReference =
-      status === "PAID"
-        ? window.prompt(
-            "Referencia de pago PayPal / transferencia (opcional):",
-            `PP-${Date.now().toString().slice(-6)}`
-          ) || ""
-        : "REVERSAL_ADMIN";
-
-    setPayingId(commId);
-    setErrorMsg("");
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/admin/affiliates/commissions/${commId}/pay`,
-        {
-          method: "POST",
-          headers: buildAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ status, payoutReference }),
-        }
-      );
-      const data = await safeJson(res);
-      if (!res.ok) {
-        throw new Error(data.error || "No se pudo actualizar la comisión.");
-      }
-      setSuccessMsg(`Comisión #${commId} marcada como ${status}.`);
-      await loadAll();
-    } catch (err) {
-      setErrorMsg(err.message);
-    } finally {
-      setPayingId(null);
-    }
-  }
-
-  async function copyText(key, value) {
-    if (!value) return;
-    try {
-      await navigator.clipboard?.writeText(String(value));
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(""), 1800);
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2200);
     } catch {
-      // Sin permiso portapapeles
+      setNotice(`Copia tu enlace: ${shareUrl}`);
     }
   }
 
-  const shareUrl = meData?.shareUrl || "";
-  const partner = meData?.partner || null;
-  const stats = meData?.stats || null;
-  const maxRecurringMonths =
-    meData?.policy?.maxRecurringSubscriptionMonths ||
-    stats?.maxRecurringSubscriptionMonths ||
-    6;
-  const contractVersion = meData?.policy?.contractVersion || "2026.12-creator-v2";
+  async function handleRequestPayout(e) {
+    e.preventDefault();
+    setError("");
+    setNotice("");
+    setRequestingPayout(true);
+    try {
+      const res = await fetch(`${API_URL}/api/affiliates/payouts/request`, {
+        method: "POST",
+        headers: buildHeaders(),
+        body: JSON.stringify({ notes: payoutNotes.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "No se pudo solicitar el retiro.");
+        return;
+      }
+      setPayoutNotes("");
+      setNotice(data.message || "Solicitud de retiro enviada.");
+      await loadCreatorDashboard();
+      if (isAdmin) await loadAdminDashboard();
+    } catch (err) {
+      setError(`Error solicitando retiro: ${err.message}`);
+    } finally {
+      setRequestingPayout(false);
+    }
+  }
 
-  const tiktokBioTemplate = shareUrl
-    ? `🔥 Subastas EN VIVO desde Q10 con pago protegido y video SHA-256 👇 ${shareUrl} #AliadoSubastaLatam`
-    : "";
+  async function handleAdminAffiliateStatus(affiliateId, status) {
+    if (!API_URL || !isAdmin) return;
+    const res = await fetch(`${API_URL}/api/admin/affiliates/${affiliateId}/status`, {
+      method: "PATCH",
+      headers: buildHeaders(),
+      body: JSON.stringify({ status }),
+    });
+    if (res.ok) {
+      setNotice(`Estado de afiliado #${affiliateId} actualizado a ${status}.`);
+      await loadAdminDashboard();
+    }
+  }
+
+  async function handleAdminPayoutAction(payoutId, action) {
+    if (!API_URL || !isAdmin) return;
+    const ref = (payoutRefById[payoutId] || "").trim();
+    const res = await fetch(`${API_URL}/api/admin/affiliates/payouts/${payoutId}`, {
+      method: "PATCH",
+      headers: buildHeaders(),
+      body: JSON.stringify({
+        action,
+        payoutReference: ref || `PP-AFF-${Date.now()}`,
+      }),
+    });
+    if (res.ok) {
+      setNotice(`Retiro #${payoutId} procesado (${action}).`);
+      await loadAdminDashboard();
+      await loadCreatorDashboard();
+    }
+  }
+
+  async function handleSavePrivacy(e) {
+    e.preventDefault();
+    setArcoMessage("");
+    if (!API_URL || !currentUser?.id) return;
+    const res = await fetch(`${API_URL}/api/privacy/consent`, {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({ privacyOptIn, marketingOptIn }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setArcoMessage("Preferencias ARCO guardadas en tu cuenta.");
+    } else {
+      setArcoMessage(data.error || "No se pudo guardar privacidad.");
+    }
+  }
+
+  async function handleExportArcoData() {
+    setArcoMessage("");
+    if (!API_URL || !currentUser?.id) return;
+    const res = await fetch(`${API_URL}/api/privacy/export`, {
+      headers: buildHeaders(),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setArcoExportData(data);
+      setArcoMessage("Exportación ARCO lista (JSON).");
+    }
+  }
+
+  const availableUsd = Number(summary?.available_usd || 0);
+  const pendingHoldUsd = Number(summary?.pending_hold_usd || 0);
+  const paidUsd = Number(summary?.paid_usd || 0);
 
   return (
-    <section className="sl-stack">
-      {/* Encabezado */}
-      <div className="sl-panel sl-stack">
+    <div className="sl-stack" style={{ gap: 20 }}>
+      {/* Encabezado del programa */}
+      <section className="sl-panel sl-stack" style={{ gap: 14 }}>
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
+            alignItems: "flex-start",
             gap: 12,
+            flexWrap: "wrap",
           }}
         >
           <div>
-            <p className="sl-kicker">
-              <Sparkles size={14} /> PROGRAMA DE CREADORES E INFLUENCERS ·{" "}
-              {(country?.name || "LATAM").toUpperCase()}
+            <p className="sl-card-cat" style={{ color: "var(--accent)" }}>
+              <Sparkles size={13} style={{ display: "inline", marginRight: 5 }} />
+              Programa de Creadores e Influencers · {country?.name || "Latinoamérica"}
             </p>
-            <h1 className="sl-section-title" style={{ marginBottom: 4 }}>
+            <h1 className="sl-section-title">
               Gana comisiones trayendo vendedores y compradores a SubastaLatam
             </h1>
-            <p className="sl-muted" style={{ margin: 0 }}>
+            <p className="sl-section-sub">
               Comparte tu enlace oficial en TikTok, Instagram, Facebook o WhatsApp y gana{" "}
-              <strong>
-                10% a 15% recurrente durante los primeros {maxRecurringMonths} meses
-              </strong>{" "}
-              en suscripciones pagadas de vendedores +{" "}
-              <strong>1.0% a 1.5%</strong> en ventas entregadas (con validación PayPal y
-              retención anti-contracargos de 15 días).
+              <strong>10% a 15% recurrente durante los primeros 6 meses</strong> en
+              suscripciones pagadas de vendedores + <strong>1.0% a 1.5% en ventas entregadas</strong>{" "}
+              (con validación PayPal y retención anti-contracargos de 15 días).
             </p>
           </div>
-
-          {currentUser && (
-            <button
-              type="button"
-              className="sl-btn-outline"
-              onClick={loadAll}
-              disabled={loading}
-            >
-              <RefreshCw size={14} /> {loading ? "Actualizando..." : "Actualizar datos"}
-            </button>
-          )}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            {currentUser?.id && (
+              <button
+                type="button"
+                onClick={loadCreatorDashboard}
+                disabled={loading}
+                className="sl-btn sl-btn-light"
+              >
+                <RefreshCw size={14} />
+                {loading ? "Actualizando..." : "Actualizar datos"}
+              </button>
+            )}
+            {!currentUser?.id && onGoToAuth && (
+              <button
+                type="button"
+                onClick={onGoToAuth}
+                className="sl-btn sl-btn-primary"
+              >
+                <ShieldCheck size={14} />
+                Iniciar sesión para activar
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Niveles de comisión */}
+        <div className="sl-grid-3" style={{ gap: 12 }}>
+          {TIER_BENEFITS.map((t) => (
+            <div
+              key={t.name}
+              className="sl-panel"
+              style={{ padding: 14, background: "var(--surface-soft)" }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 800 }}>
+                <Award size={15} color="#2563eb" />
+                <span>
+                  {t.name} ({t.range})
+                </span>
+              </div>
+              <p className="sl-card-desc" style={{ marginTop: 6 }}>
+                <strong>{t.subRate}</strong> mensual por suscripción de vendedor (hasta 6
+                meses) + <strong>{t.orderRate}</strong> en compras entregadas. {t.perk}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {error && (
         <div
+          className="sl-panel"
           style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-            gap: 10,
+            padding: 12,
+            background: "#fff1f2",
+            borderColor: "#fecdd3",
+            color: "#9f1239",
+            fontSize: 12.5,
           }}
         >
-          <div className="sl-detail-card" style={{ padding: 12 }}>
-            <strong style={{ color: "#92400e" }}>🥉 Bronce (0–9 vendedores)</strong>
-            <p className="sl-small sl-muted" style={{ margin: "4px 0 0" }}>
-              <strong>10%</strong> mensual por suscripción de vendedor (hasta{" "}
-              <strong>{maxRecurringMonths} meses</strong>) + <strong>1.0%</strong> en
-              compras entregadas.
-            </p>
-          </div>
-          <div className="sl-detail-card" style={{ padding: 12 }}>
-            <strong style={{ color: "#1d4ed8" }}>🥈 Plata (10–24 vendedores)</strong>
-            <p className="sl-small sl-muted" style={{ margin: "4px 0 0" }}>
-              <strong>12%</strong> mensual por suscripción de vendedor (hasta{" "}
-              <strong>{maxRecurringMonths} meses</strong>) + <strong>1.25%</strong> en
-              compras entregadas.
-            </p>
-          </div>
-          <div className="sl-detail-card" style={{ padding: 12 }}>
-            <strong style={{ color: "#065f46" }}>🥇 Oro (25+ vendedores)</strong>
-            <p className="sl-small sl-muted" style={{ margin: "4px 0 0" }}>
-              <strong>15%</strong> mensual por suscripción de vendedor (hasta{" "}
-              <strong>{maxRecurringMonths} meses</strong>) + <strong>1.5%</strong> en
-              compras entregadas + prioridad en Lives.
-            </p>
-          </div>
+          {error}
         </div>
+      )}
 
-        {errorMsg && (
-          <div
-            style={{
-              background: "#fff1f2",
-              border: "1px solid #fecdd3",
-              color: "#9f1239",
-              padding: "10px 12px",
-              borderRadius: 10,
-              fontSize: 13,
-            }}
-          >
-            {errorMsg}
-          </div>
-        )}
-        {successMsg && (
-          <div
-            style={{
-              background: "#ecfdf5",
-              border: "1px solid #a7f3d0",
-              color: "#065f46",
-              padding: "10px 12px",
-              borderRadius: 10,
-              fontSize: 13,
-            }}
-          >
-            {successMsg}
-          </div>
-        )}
-      </div>
+      {notice && (
+        <div
+          className="sl-panel"
+          style={{
+            padding: 12,
+            background: "#ecfdf5",
+            borderColor: "#a7f3d0",
+            color: "#065f46",
+            fontSize: 12.5,
+          }}
+        >
+          <CheckCircle2 size={14} style={{ display: "inline", marginRight: 6 }} />
+          {notice}
+        </div>
+      )}
 
-      {/* Visitante sin sesión */}
-      {!currentUser && (
-        <div className="sl-panel sl-stack" style={{ textAlign: "center", padding: 28 }}>
-          <Lock size={28} style={{ margin: "0 auto", color: "#1d4ed8" }} />
-          <h2 className="sl-panel-title" style={{ margin: 0 }}>
-            Inicia sesión o regístrate gratis para obtener tu enlace de Creador
-          </h2>
-          <p className="sl-muted" style={{ maxWidth: 520, margin: "0 auto" }}>
-            Cualquier creador de TikTok, Instagram, Facebook o WhatsApp puede generar su
-            código único en 30 segundos y empezar a acumular comisiones verificadas.
+      {!currentUser?.id ? (
+        <div className="sl-panel sl-stack" style={{ gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 800 }}>
+            <Lock size={16} />
+            <span>Inicia sesión para crear tu enlace de creador y ver tus comisiones</span>
+          </div>
+          <p className="sl-card-desc">
+            Tu cuenta de creador se vincula a tu usuario autenticado con JWT para proteger
+            tus retiros por PayPal y registrar la atribución de 30 días.
           </p>
-          <div>
+          {onGoToAuth && (
             <button
               type="button"
-              className="sl-btn-primary"
-              onClick={() => onGoToAuth?.()}
+              onClick={onGoToAuth}
+              className="sl-btn sl-btn-primary"
+              style={{ width: "fit-content" }}
             >
-              Iniciar sesión / Crear cuenta
+              Ir a Iniciar sesión / Registro
             </button>
-          </div>
+          )}
         </div>
-      )}
-
-      {/* Alta de creador (usuario autenticado aún no inscrito) */}
-      {currentUser && !meData?.enrolled && (
-        <form className="sl-panel sl-stack" onSubmit={handleEnroll}>
-          <h2 className="sl-panel-title" style={{ margin: 0 }}>
-            Activa tu cuenta de Creador / Influencer
-          </h2>
-          <div className="sl-form-grid">
-            <div>
-              <label className="sl-label">Red social principal *</label>
-              <select
-                className="sl-input"
-                value={primaryPlatform}
-                onChange={(e) => setPrimaryPlatform(e.target.value)}
-              >
-                {PLATFORMS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="sl-label">Tu @usuario o canal *</label>
-              <input
-                className="sl-input"
-                placeholder="Ej. @ofertasgt o TiendaLive"
-                value={socialHandle}
-                onChange={(e) => setSocialHandle(e.target.value)}
-                required
-              />
-            </div>
-            <div>
-              <label className="sl-label">
-                Código personalizado (opcional, ej. MARIAVIP)
-              </label>
-              <input
-                className="sl-input"
-                placeholder="Déjalo vacío para generar uno automático"
-                value={referralCodeInput}
-                onChange={(e) =>
-                  setReferralCodeInput(
-                    e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "")
-                  )
-                }
-                maxLength={24}
-              />
-            </div>
-            <div>
-              <label className="sl-label">Correo PayPal para cobrar comisiones *</label>
-              <input
-                type="email"
-                className="sl-input"
-                placeholder="tucorreo@paypal.com"
-                value={payoutEmail}
-                onChange={(e) => setPayoutEmail(e.target.value)}
-                required
-              />
-            </div>
-          </div>
-
-          <label
-            style={{
-              display: "flex",
-              alignItems: "flex-start",
-              gap: 10,
-              fontSize: 13,
-              background: "#f8fafc",
-              border: "1px solid #cbd5e1",
-              borderRadius: 10,
-              padding: 12,
-              cursor: "pointer",
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={acceptedCreatorTerms}
-              onChange={(e) => setAcceptedCreatorTerms(e.target.checked)}
-              style={{ marginTop: 3 }}
-            />
-            <span>
-              Acepto los{" "}
-              <strong>
-                Términos para Creadores de Contenido ({contractVersion})
-              </strong>
-              : las comisiones recurrentes sobre suscripciones de vendedores referidos son
-              del <strong>10% al 15%</strong> según nivel y aplican{" "}
-              <strong>
-                únicamente durante los primeros {maxRecurringMonths} meses (6 ciclos
-                mensuales efectivamente pagados)
-              </strong>
-              ; a partir del mes 7 no generan comisión recurrente. Todas las comisiones se
-              acreditan solo sobre pagos confirmados sin contracargo (maduración de 15
-              días), queda prohibido el spam, bots o auto-referidos y me comprometo a
-              divulgar mi alianza usando <code>#AliadoSubastaLatam</code> o{" "}
-              <code>#Publicidad</code>.
-            </span>
-          </label>
-
-          <div>
-            <button
-              type="submit"
-              className="sl-btn-primary"
-              disabled={submitting}
-            >
-              <Crown size={15} />{" "}
-              {submitting ? "Activando..." : "Activar mi enlace de Creador"}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Panel activo del Creador */}
-      {currentUser && meData?.enrolled && partner && stats && (
+      ) : (
         <>
-          <div className="sl-panel sl-stack">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 10,
-              }}
-            >
-              <div>
-                <span className="sl-badge">
-                  <Crown size={12} /> Rango {partner.tier_label || partner.tier} ·{" "}
-                  {partner.sub_commission_percent}% Suscripciones (máx.{" "}
-                  {maxRecurringMonths} meses) · {partner.gmv_commission_percent}% Ventas
-                </span>
-                <h2 className="sl-panel-title" style={{ margin: "6px 0 2px" }}>
-                  Tu enlace oficial de referido ({partner.referral_code})
-                </h2>
-                <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                  {partner.primary_platform} ({partner.social_handle}) · Retiros PayPal:{" "}
-                  <strong>{partner.payout_paypal_email}</strong>
+          {/* KPIs del creador */}
+          {affiliate && (
+            <section className="sl-grid-3" style={{ gap: 14 }}>
+              <div className="sl-stat-card">
+                <p className="sl-stat-label">
+                  <DollarSign size={13} style={{ display: "inline" }} /> Disponible para
+                  retiro (PayPal)
+                </p>
+                <p className="sl-stat-value">
+                  {formatCountryMoney(availableUsd, country || { symbol: "$", rate: 1, currency: "USD" })}
+                </p>
+                <p className="sl-stat-sub">
+                  Equivalente base: USD {availableUsd.toFixed(2)} · Mínimo USD 25.00
                 </p>
               </div>
-              {stats.nextTier && (
-                <span className="sl-small" style={{ color: "#1d4ed8", fontWeight: 600 }}>
-                  Te faltan {stats.sellersNeededForNext} vendedor(es) activo(s) para subir a{" "}
-                  {stats.nextTier}
-                </span>
-              )}
-            </div>
+              <div className="sl-stat-card">
+                <p className="sl-stat-label">
+                  <TrendingUp size={13} style={{ display: "inline" }} /> En retención
+                  segura (15 días)
+                </p>
+                <p className="sl-stat-value">USD {pendingHoldUsd.toFixed(2)}</p>
+                <p className="sl-stat-sub">
+                  Pagado acumulado: USD {paidUsd.toFixed(2)}
+                </p>
+              </div>
+              <div className="sl-stat-card">
+                <p className="sl-stat-label">
+                  <Users size={13} style={{ display: "inline" }} /> Red y Nivel actual
+                </p>
+                <p className="sl-stat-value">
+                  {affiliate.tier || "BRONCE"} · {summary?.clicks_30d || 0} clics
+                </p>
+                <p className="sl-stat-sub">
+                  {summary?.sellers_referred || 0} vendedor(es) ·{" "}
+                  {summary?.buyers_referred || 0} comprador(es)
+                </p>
+              </div>
+            </section>
+          )}
 
-            <div
-              style={{
-                display: "flex",
-                gap: 8,
-                flexWrap: "wrap",
-                alignItems: "center",
-                background: "#eff6ff",
-                border: "1px solid #bfdbfe",
-                borderRadius: 10,
-                padding: 10,
-              }}
-            >
-              <code
-                style={{
-                  flex: 1,
-                  minWidth: 220,
-                  fontSize: 13,
-                  color: "#1e3a8a",
-                  wordBreak: "break-all",
-                }}
-              >
-                {shareUrl}
-              </code>
-              <button
-                type="button"
-                className="sl-btn-primary"
-                onClick={() => copyText("shareUrl", shareUrl)}
-              >
-                {copiedKey === "shareUrl" ? <Check size={14} /> : <Copy size={14} />}{" "}
-                {copiedKey === "shareUrl" ? "¡Copiado!" : "Copiar enlace"}
-              </button>
-              <a
-                className="sl-btn-outline"
-                href={`https://wa.me/?text=${encodeURIComponent(tiktokBioTemplate)}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <Share2 size={14} /> Compartir WhatsApp
-              </a>
-            </div>
-
-            <div className="sl-detail-card" style={{ padding: 10 }}>
+          {/* Enlace oficial para compartir */}
+          {affiliate && (
+            <section className="sl-panel sl-stack" style={{ gap: 10 }}>
               <div
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
+                  flexWrap: "wrap",
                   gap: 8,
                 }}
               >
-                <strong style={{ fontSize: 12.5 }}>
-                  Texto listo para tu bio o comentario fijado en TikTok / Instagram:
-                </strong>
-                <button
-                  type="button"
-                  className="sl-btn-outline"
-                  onClick={() => copyText("bioText", tiktokBioTemplate)}
-                  style={{ padding: "4px 10px", fontSize: 12 }}
+                <div>
+                  <strong>
+                    Tu enlace oficial de creador ({affiliate.referral_code}) · Estado:{" "}
+                    {affiliate.status}
+                  </strong>
+                  <div className="sl-card-meta">
+                    Atribución de 30 días activa · PayPal de cobro:{" "}
+                    {affiliate.payout_paypal_email || currentUser.email}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={handleCopyShareLink}
+                    className="sl-btn sl-btn-primary"
+                  >
+                    {copiedLink ? <CheckCircle2 size={14} /> : <Copy size={14} />}
+                    {copiedLink ? "¡Enlace copiado!" : "Copiar enlace ?ref="}
+                  </button>
+                  <a
+                    href={shareUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="sl-btn sl-btn-light"
+                  >
+                    <ExternalLink size={14} /> Probar enlace
+                  </a>
+                </div>
+              </div>
+              <input type="text" readOnly value={shareUrl} className="sl-input" />
+            </section>
+          )}
+
+          {/* Formulario de alta/edición */}
+          <form onSubmit={handleEnrollCreator} className="sl-panel sl-stack" style={{ gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>
+              {affiliate
+                ? "Actualizar perfil y código de Creador"
+                : "Activa tu cuenta de Creador / Influencer"}
+            </h2>
+            <div className="sl-grid-2" style={{ gap: 12 }}>
+              <div>
+                <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                  Red social principal *
+                </label>
+                <select
+                  value={socialPlatform}
+                  onChange={(e) => setSocialPlatform(e.target.value)}
+                  className="sl-select"
                 >
-                  {copiedKey === "bioText" ? "Copiado" : "Copiar texto"}
+                  {SOCIAL_CHANNELS.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {ch}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                  Tu @usuario o canal *
+                </label>
+                <input
+                  type="text"
+                  value={socialHandle}
+                  onChange={(e) => setSocialHandle(e.target.value)}
+                  placeholder="Ej. @ofertasgt o TiendaLive"
+                  className="sl-input"
+                />
+              </div>
+            </div>
+
+            <div className="sl-grid-2" style={{ gap: 12 }}>
+              <div>
+                <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                  Código personalizado (opcional, ej. MARIAVIP)
+                </label>
+                <input
+                  type="text"
+                  value={customCode}
+                  onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
+                  placeholder="Se genera automáticamente si lo dejas vacío"
+                  className="sl-input"
+                />
+              </div>
+              <div>
+                <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                  Correo PayPal para retiros *
+                </label>
+                <input
+                  type="email"
+                  value={payoutEmail}
+                  onChange={(e) => setPayoutEmail(e.target.value)}
+                  placeholder={currentUser.email}
+                  className="sl-input"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="sl-card-meta" style={{ display: "block", fontWeight: 700 }}>
+                Temática / audiencia (opcional)
+              </label>
+              <input
+                type="text"
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Ej. Moda, tecnología, autos o remates en vivo"
+                className="sl-input"
+              />
+            </div>
+
+            <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={(e) => setAcceptedTerms(e.target.checked)}
+                style={{ marginTop: 2 }}
+              />
+              <span>
+                Acepto las reglas del Programa de Creadores: prohibido auto-referido o
+                tráfico fraudulento; comisiones sujetas a liquidación real y retención
+                anti-contracargos de 15 días.
+              </span>
+            </label>
+
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="sl-btn sl-btn-primary"
+              >
+                <Share2 size={14} />
+                {submitting
+                  ? "Guardando..."
+                  : affiliate
+                  ? "Guardar cambios de creador"
+                  : "Activar mi enlace de creador"}
+              </button>
+            </div>
+          </form>
+
+          {/* Retiros por PayPal */}
+          {affiliate && (
+            <form onSubmit={handleRequestPayout} className="sl-panel sl-stack" style={{ gap: 10 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                Solicitar retiro de comisiones disponibles (PayPal)
+              </h2>
+              <div className="sl-grid-2" style={{ gap: 10 }}>
+                <input
+                  type="text"
+                  value={payoutNotes}
+                  onChange={(e) => setPayoutNotes(e.target.value)}
+                  placeholder="Nota opcional para administración (ej. corte diciembre)"
+                  className="sl-input"
+                />
+                <button
+                  type="submit"
+                  disabled={requestingPayout || availableUsd < 25}
+                  className="sl-btn sl-btn-dark"
+                >
+                  {requestingPayout
+                    ? "Enviando solicitud..."
+                    : availableUsd < 25
+                    ? "Mínimo USD 25.00 disponible"
+                    : `Solicitar retiro de USD ${availableUsd.toFixed(2)}`}
                 </button>
               </div>
-              <p className="sl-small sl-muted" style={{ margin: "6px 0 0" }}>
-                {tiktokBioTemplate}
-              </p>
-            </div>
+            </form>
+          )}
 
-            {/* 4 KPIs */}
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-                gap: 10,
-              }}
-            >
-              <div className="sl-detail-card" style={{ padding: 12 }}>
-                <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                  Clics en tu enlace
-                </p>
-                <p style={{ fontSize: 22, fontWeight: 800, margin: "4px 0 0" }}>
-                  {stats.clicks}
-                </p>
+          {/* Tablas de referidos, comisiones y retiros */}
+          {affiliate && (
+            <div className="sl-grid-2" style={{ gap: 16 }}>
+              <div className="sl-panel sl-stack" style={{ gap: 8 }}>
+                <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
+                  Referidos registrados ({referrals.length})
+                </h3>
+                {referrals.length === 0 ? (
+                  <p className="sl-card-desc">Aún no hay registros con tu enlace.</p>
+                ) : (
+                  referrals.slice(0, 12).map((r) => (
+                    <div
+                      key={r.id}
+                      style={{
+                        padding: 8,
+                        borderRadius: 8,
+                        border: "1px solid var(--line)",
+                        fontSize: 12,
+                      }}
+                    >
+                      <strong>{r.referred_email || `Usuario #${r.referred_user_id}`}</strong>{" "}
+                      · {r.attribution_source} ·{" "}
+                      {new Date(r.created_at).toLocaleDateString("es-419")}
+                    </div>
+                  ))
+                )}
               </div>
-              <div className="sl-detail-card" style={{ padding: 12 }}>
-                <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                  Registros atribuidos
-                </p>
-                <p style={{ fontSize: 22, fontWeight: 800, margin: "4px 0 0" }}>
-                  {stats.totalReferrals}
-                </p>
-                <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                  {stats.referredBuyers} compradores · {stats.activeSubscribedSellers}{" "}
-                  vendedores activos
-                </p>
-              </div>
-              <div className="sl-detail-card" style={{ padding: 12 }}>
-                <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                  En maduración (15 días)
-                </p>
-                <p
-                  style={{
-                    fontSize: 22,
-                    fontWeight: 800,
-                    margin: "4px 0 0",
-                    color: "#b45309",
-                  }}
-                >
-                  ${Number(stats.pendingMaturityUsd || 0).toFixed(2)} USD
-                </p>
-              </div>
-              <div className="sl-detail-card" style={{ padding: 12 }}>
-                <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                  Disponible / Pagado
-                </p>
-                <p
-                  style={{
-                    fontSize: 22,
-                    fontWeight: 800,
-                    margin: "4px 0 0",
-                    color: "#065f46",
-                  }}
-                >
-                  ${Number(stats.availableUsd || 0).toFixed(2)} USD
-                </p>
-                <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                  Pagado histórico: ${Number(stats.paidUsd || 0).toFixed(2)} USD
-                </p>
-              </div>
-            </div>
-          </div>
 
-          {/* Hub de invitación multicanal */}
-          <SocialInviteHub
-            shareUrl={shareUrl}
-            referralCode={partner.referral_code}
-            title={`Subastas y Open House EN VIVO en ${country?.name || "LATAM"}`}
-            countryName={country?.name || "Guatemala"}
-            campaign="creator_affiliate"
-            onNotify={(msg) => setSuccessMsg(msg)}
-          />
-
-          {/* Comisiones recientes */}
-          <div className="sl-panel sl-stack">
-            <h3 className="sl-panel-title" style={{ margin: 0 }}>
-              <Wallet size={16} /> Historial de tus comisiones
-            </h3>
-            {(!meData.recentCommissions || meData.recentCommissions.length === 0) ? (
-              <p className="sl-small sl-muted" style={{ margin: 0 }}>
-                Aún no tienes comisiones acreditadas. Comparte tu enlace en tu próximo TikTok
-                o historia de Instagram para registrar tus primeros vendedores y compradores.
-              </p>
-            ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                  <thead>
-                    <tr style={{ textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
-                      <th style={{ padding: 8 }}>Tipo</th>
-                      <th style={{ padding: 8 }}>Monto base</th>
-                      <th style={{ padding: 8 }}>%</th>
-                      <th style={{ padding: 8 }}>Tu comisión</th>
-                      <th style={{ padding: 8 }}>Estado</th>
-                      <th style={{ padding: 8 }}>Madura</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {meData.recentCommissions.map((c) => (
-                      <tr key={c.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                        <td style={{ padding: 8 }}>{c.source_type}</td>
-                        <td style={{ padding: 8 }}>${Number(c.gross_amount_usd).toFixed(2)}</td>
-                        <td style={{ padding: 8 }}>{c.commission_rate_percent}%</td>
-                        <td style={{ padding: 8, fontWeight: 700, color: "#065f46" }}>
-                          ${Number(c.commission_usd).toFixed(2)} USD
-                        </td>
-                        <td style={{ padding: 8 }}>{c.status}</td>
-                        <td style={{ padding: 8 }}>
-                          {c.matures_at
-                            ? new Date(c.matures_at).toLocaleDateString()
-                            : "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </>
-      )}
-
-      {/* Derechos ARCO y Preferencias de Privacidad First-Party */}
-      {currentUser && (
-        <div className="sl-panel sl-stack">
-          <h3 className="sl-panel-title" style={{ margin: 0 }}>
-            <ShieldCheck size={16} /> Privacidad, Datos First-Party y Derechos ARCO
-          </h3>
-          <p className="sl-small sl-muted" style={{ margin: 0 }}>
-            Tú controlas cómo se usan tus preferencias dentro de SubastaLatam. Nunca vendemos
-            datos personales ni enviamos tu DPI/NIT a modelos externos.
-          </p>
-          <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
-            <input
-              type="checkbox"
-              checked={privacyOptIn}
-              onChange={(e) => setPrivacyOptIn(e.target.checked)}
-            />
-            <span>
-              Permitir analítica First-Party anonimizada para mejorar recomendaciones de
-              subastas y categorías.
-            </span>
-          </label>
-          <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
-            <input
-              type="checkbox"
-              checked={marketingOptIn}
-              onChange={(e) => setMarketingOptIn(e.target.checked)}
-            />
-            <span>
-              Recibir alertas de próximos Lives, lotes gancho y promociones de mis categorías
-              favoritas (puedes desactivarlo cuando quieras).
-            </span>
-          </label>
-          <div>
-            <button
-              type="button"
-              className="sl-btn-outline"
-              onClick={handleSavePrivacy}
-              disabled={savingPrivacy}
-            >
-              {savingPrivacy ? "Guardando..." : "Guardar preferencias de privacidad"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Consola Exclusiva Admin */}
-      {isAdmin && adminData && (
-        <div className="sl-panel sl-stack" style={{ borderColor: "#93c5fd" }}>
-          <p className="sl-kicker">
-            <TrendingUp size={14} /> CONSOLA ADMIN · CRECIMIENTO, INFLUENCERS Y SEÑALES ML
-          </p>
-          <h2 className="sl-panel-title" style={{ margin: 0 }}>
-            Ranking de Creadores, Liquidaciones y Retención de Vendedores
-          </h2>
-
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-              gap: 12,
-            }}
-          >
-            <div className="sl-detail-card" style={{ padding: 12 }}>
-              <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <Sparkles size={14} /> Señales First-Party (últimos 30 días)
-              </strong>
-              {(!adminData.mlSignals30d || adminData.mlSignals30d.length === 0) ? (
-                <p className="sl-small sl-muted" style={{ marginTop: 6 }}>
-                  Aún sin eventos suficientes. Cada clic <code>?ref=</code>, vista de lote y
-                  Live alimentará este tablero automáticamente.
-                </p>
-              ) : (
-                <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12.5 }}>
-                  {adminData.mlSignals30d.slice(0, 8).map((s, idx) => (
-                    <li key={idx}>
-                      <strong>{s.event_type}</strong> ({s.category_slug}):{" "}
-                      {s.events_count} eventos
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            <div className="sl-detail-card" style={{ padding: 12 }}>
-              <strong
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  color: "#b45309",
-                }}
-              >
-                <AlertTriangle size={14} /> Alerta Churn: Vendedores inactivos (&gt;7 días)
-              </strong>
-              {(!adminData.sellerChurnAlerts ||
-                adminData.sellerChurnAlerts.length === 0) ? (
-                <p className="sl-small sl-muted" style={{ marginTop: 6 }}>
-                  Sin alertas de fuga de vendedores en este momento.
-                </p>
-              ) : (
-                <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12.5 }}>
-                  {adminData.sellerChurnAlerts.map((u) => (
-                    <li key={u.id}>
-                      <strong>{u.full_name || u.email}</strong> ({u.role_type} ·{" "}
-                      {u.country_code}) — {u.total_listings} lotes
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <h4 style={{ margin: "8px 0 6px" }}>
-              <Users size={14} /> Influencers registrados ({adminData.partners?.length || 0})
-            </h4>
-            {(!adminData.partners || adminData.partners.length === 0) ? (
-              <p className="sl-small sl-muted">Todavía no hay creadores registrados.</p>
-            ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-                  <thead>
-                    <tr style={{ textAlign: "left", borderBottom: "1px solid #cbd5e1" }}>
-                      <th style={{ padding: 6 }}>Código</th>
-                      <th style={{ padding: 6 }}>Creador</th>
-                      <th style={{ padding: 6 }}>Rango</th>
-                      <th style={{ padding: 6 }}>Clics</th>
-                      <th style={{ padding: 6 }}>Referidos</th>
-                      <th style={{ padding: 6 }}>Vend. activos</th>
-                      <th style={{ padding: 6 }}>Generado</th>
-                      <th style={{ padding: 6 }}>Disponible</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {adminData.partners.map((p) => (
-                      <tr key={p.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                        <td style={{ padding: 6, fontWeight: 700 }}>{p.referral_code}</td>
-                        <td style={{ padding: 6 }}>
-                          {p.display_name} ({p.primary_platform}: {p.social_handle})
-                        </td>
-                        <td style={{ padding: 6 }}>{p.tier}</td>
-                        <td style={{ padding: 6 }}>{p.clicks_count}</td>
-                        <td style={{ padding: 6 }}>{p.referred_total}</td>
-                        <td style={{ padding: 6 }}>{p.active_sellers}</td>
-                        <td style={{ padding: 6 }}>${Number(p.generated_usd).toFixed(2)}</td>
-                        <td style={{ padding: 6, fontWeight: 700, color: "#065f46" }}>
-                          ${Number(p.available_usd).toFixed(2)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {adminData.commissions && adminData.commissions.length > 0 && (
-            <div>
-              <h4 style={{ margin: "8px 0 6px" }}>Comisiones recientes (Liquidación)</h4>
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-                  <thead>
-                    <tr style={{ textAlign: "left", borderBottom: "1px solid #cbd5e1" }}>
-                      <th style={{ padding: 6 }}>#</th>
-                      <th style={{ padding: 6 }}>Creador / PayPal</th>
-                      <th style={{ padding: 6 }}>Origen</th>
-                      <th style={{ padding: 6 }}>Comisión</th>
-                      <th style={{ padding: 6 }}>Estado</th>
-                      <th style={{ padding: 6 }}>Acción</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {adminData.commissions.map((c) => (
-                      <tr key={c.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                        <td style={{ padding: 6 }}>#{c.id}</td>
-                        <td style={{ padding: 6 }}>
-                          {c.affiliate_name || c.referral_code} ({c.payout_paypal_email || "N/D"})
-                        </td>
-                        <td style={{ padding: 6 }}>{c.source_type}</td>
-                        <td style={{ padding: 6, fontWeight: 700 }}>
-                          ${Number(c.commission_usd).toFixed(2)} USD
-                        </td>
-                        <td style={{ padding: 6 }}>{c.status}</td>
-                        <td style={{ padding: 6, display: "flex", gap: 6 }}>
-                          {c.status !== "PAID" && c.status !== "REVERSED" && (
-                            <>
-                              <button
-                                type="button"
-                                className="sl-btn-primary"
-                                style={{ padding: "4px 8px", fontSize: 11.5 }}
-                                disabled={payingId === c.id}
-                                onClick={() => handleAdminCommissionAction(c.id, "PAID")}
-                              >
-                                Pagar
-                              </button>
-                              <button
-                                type="button"
-                                className="sl-btn-outline"
-                                style={{ padding: "4px 8px", fontSize: 11.5 }}
-                                disabled={payingId === c.id}
-                                onClick={() => handleAdminCommissionAction(c.id, "REVERSED")}
-                              >
-                                Revertir
-                              </button>
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="sl-panel sl-stack" style={{ gap: 8 }}>
+                <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
+                  Comisiones y retiros ({commissions.length} / {payouts.length})
+                </h3>
+                {commissions.slice(0, 8).map((c) => (
+                  <div
+                    key={c.id}
+                    style={{
+                      padding: 8,
+                      borderRadius: 8,
+                      border: "1px solid var(--line)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <strong>
+                      USD {Number(c.commission_amount_usd).toFixed(2)}
+                    </strong>{" "}
+                    · {c.source_type} · <strong>{c.status}</strong>
+                  </div>
+                ))}
+                {payouts.map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      padding: 8,
+                      borderRadius: 8,
+                      border: "1px solid var(--line)",
+                      background: "var(--surface-soft)",
+                      fontSize: 12,
+                    }}
+                  >
+                    Retiro #{p.id}: <strong>USD {Number(p.amount_usd).toFixed(2)}</strong> ·{" "}
+                    <strong>{p.status}</strong>
+                    {p.payout_reference ? ` · Ref: ${p.payout_reference}` : ""}
+                  </div>
+                ))}
               </div>
             </div>
           )}
-        </div>
+
+          {/* Derechos ARCO y exportación de datos */}
+          <section className="sl-panel sl-stack" style={{ gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+              Privacidad y Derechos ARCO (Consentimiento y Exportación)
+            </h2>
+            <form onSubmit={handleSavePrivacy} className="sl-stack" style={{ gap: 8 }}>
+              <label style={{ display: "flex", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={privacyOptIn}
+                  onChange={(e) => setPrivacyOptIn(e.target.checked)}
+                />
+                <span>
+                  Permitir analítica First-Party anonimizada para recomendaciones en{" "}
+                  {activeCurrency}.
+                </span>
+              </label>
+              <label style={{ display: "flex", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={marketingOptIn}
+                  onChange={(e) => setMarketingOptIn(e.target.checked)}
+                />
+                <span>Recibir alertas de subastas Live y campañas de creadores.</span>
+              </label>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button type="submit" className="sl-btn sl-btn-light">
+                  Guardar preferencias
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportArcoData}
+                  className="sl-btn sl-btn-light"
+                >
+                  <Download size={14} /> Exportar mis datos (JSON)
+                </button>
+              </div>
+            </form>
+            {arcoMessage && (
+              <p className="sl-card-meta" style={{ color: "var(--brand)" }}>
+                {arcoMessage}
+              </p>
+            )}
+            {arcoExportData && (
+              <pre
+                style={{
+                  background: "#0f172a",
+                  color: "#e2e8f0",
+                  padding: 12,
+                  borderRadius: 10,
+                  fontSize: 11,
+                  maxHeight: 220,
+                  overflow: "auto",
+                }}
+              >
+                {JSON.stringify(arcoExportData, null, 2)}
+              </pre>
+            )}
+          </section>
+
+          {/* Consola Admin de Creadores */}
+          {isAdmin && (
+            <section className="sl-panel sl-stack" style={{ gap: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 900 }}>
+                  Administración de Creadores y Liquidaciones PayPal
+                </h2>
+                <button
+                  type="button"
+                  onClick={loadAdminDashboard}
+                  className="sl-btn sl-btn-light"
+                >
+                  Recargar panel admin
+                </button>
+              </div>
+
+              {adminAffiliates.map((a) => (
+                <div
+                  key={a.id}
+                  style={{
+                    padding: 10,
+                    borderRadius: 10,
+                    border: "1px solid var(--line)",
+                    background: "var(--surface-soft)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <strong>
+                      #{a.id} · {a.referral_code} ({a.email})
+                    </strong>{" "}
+                    · {a.social_platform} {a.social_handle} · Nivel {a.tier} · Estado:{" "}
+                    <strong>{a.status}</strong>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => handleAdminAffiliateStatus(a.id, "ACTIVE")}
+                      className="sl-btn sl-btn-primary"
+                    >
+                      Activar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAdminAffiliateStatus(a.id, "SUSPENDED")}
+                      className="sl-btn sl-btn-dark"
+                    >
+                      Suspender
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              {adminPayouts.map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    padding: 10,
+                    borderRadius: 10,
+                    border: "1px solid var(--line)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <strong>
+                      Retiro #{p.id} · {p.referral_code} ({p.payout_paypal_email})
+                    </strong>{" "}
+                    · USD {Number(p.amount_usd).toFixed(2)} · Estado:{" "}
+                    <strong>{p.status}</strong>
+                  </div>
+                  {p.status === "REQUESTED" && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <input
+                        type="text"
+                        value={payoutRefById[p.id] || ""}
+                        onChange={(e) =>
+                          setPayoutRefById((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        placeholder="Ref. PayPal"
+                        className="sl-input"
+                        style={{ width: 150 }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAdminPayoutAction(p.id, "MARK_PAID")}
+                        className="sl-btn sl-btn-primary"
+                      >
+                        Marcar pagado
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAdminPayoutAction(p.id, "REJECT")}
+                        className="sl-btn sl-btn-dark"
+                      >
+                        Rechazar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </section>
+          )}
+        </>
       )}
-    </section>
+    </div>
   );
 }
