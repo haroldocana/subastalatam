@@ -555,12 +555,19 @@ export default function App() {
   const normalizedRole = String(
     currentUser?.role_type || currentUser?.role || "BUYER"
   ).toUpperCase();
+  const isSellerRole =
+    Boolean(currentUser) &&
+    !isAdminSession &&
+    ["SELLER_BASIC", "SELLER_LIVE_PRO", "SELLER"].includes(normalizedRole);
+  const isCarrierRole =
+    Boolean(currentUser) &&
+    !isAdminSession &&
+    normalizedRole === "LOGISTICS_PROVIDER";
   const isBuyerOnly =
     Boolean(currentUser) &&
     !isAdminSession &&
-    !["SELLER_BASIC", "SELLER_LIVE_PRO", "SELLER", "LOGISTICS_PROVIDER"].includes(
-      normalizedRole
-    );
+    !isSellerRole &&
+    !isCarrierRole;
   const isUserRegistered = Boolean(currentUser?.id || currentUser?.email);
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [showVehicleImportModal, setShowVehicleImportModal] = useState(false);
@@ -1386,6 +1393,12 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (!isAdminSession) {
+      setOrderRoleView(isSellerRole ? "SELLER" : "BUYER");
+    }
+  }, [isAdminSession, isSellerRole]);
+
+  useEffect(() => {
     if (view === "admin" && isAdminSession) {
       loadAdminApplications();
     } else if (view === "offers" && currentUser?.id) {
@@ -1563,6 +1576,22 @@ export default function App() {
 
   function handleLiveBidUsd(item, nextUsd, localLabel = null) {
     if (!item) return;
+    const isApproved =
+      isAdminSession ||
+      (accessState.can_enter_platform &&
+        accessState.can_buy &&
+        accessState.account_status === "APPROVED" &&
+        !accessState.security_hold);
+    if (!isApproved || !hasPaymentMethod) {
+      setAuthMessage("");
+      setAuthError(
+        !isApproved
+          ? "Tu registro oficial debe estar aprobado para pujar en Subastas Live."
+          : "Debes vincular una tarjeta tokenizada o método de pago activo para pujar en Subastas Live."
+      );
+      setView("auth");
+      return;
+    }
     setActiveBidByItem((prev) => ({ ...prev, [item.id]: nextUsd }));
     trackBehaviorEvent("BID_PLACED", {
       categorySlug: item.category || "",
@@ -2774,10 +2803,34 @@ export default function App() {
     { id: "live", label: "Subastas Live", icon: Radio, isLive: true },
     { id: "high_value", label: "Live Casas y Vehículos", icon: Building2, isLive: true },
     { id: "purchases", label: "Mis compras y Tracking", icon: PackageCheck },
+    { id: "wallet", label: "Billetera Live", icon: Wallet },
     { id: "auth", label: "Mi cuenta", icon: ShieldCheck },
   ];
 
-  const navItems = isBuyerOnly ? buyerNavItems : allNavItems;
+  const sellerNavItems = [
+    { id: "marketplace", label: "Marketplace", icon: null },
+    { id: "publish", label: "Publicar", icon: PlusCircle },
+    { id: "live", label: "SubastaLatam Live", icon: Radio, isLive: true },
+    { id: "purchases", label: "Mis ventas / Despacho", icon: PackageCheck },
+    { id: "offers", label: "Ofertas y Bitácora", icon: MessageSquare },
+    { id: "analytics", label: "Analítica IA", icon: BarChart3 },
+    { id: "subscriptions", label: "Suscripciones", icon: Crown },
+    { id: "auth", label: "Mi cuenta", icon: ShieldCheck },
+  ];
+
+  const carrierNavItems = [
+    { id: "carriers", label: "Transporte y Cuadre", icon: Truck },
+    { id: "support", label: "Soporte y Bitácoras", icon: Headphones },
+    { id: "auth", label: "Mi cuenta", icon: ShieldCheck },
+  ];
+
+  const navItems = isAdminSession
+    ? allNavItems
+    : isCarrierRole
+    ? carrierNavItems
+    : isSellerRole
+    ? sellerNavItems
+    : buyerNavItems;
 
   const headerLabel = currentUser
     ? `${getUserDisplayName(currentUser).split(" ")[0] || "Cuenta"}${
@@ -3930,30 +3983,36 @@ export default function App() {
                     <strong style={{ fontSize: 15 }}>
                       Seguimiento Dual-Leg (EE. UU. → Miami Hub → {country.code})
                     </strong>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <button
-                        type="button"
-                        onClick={() => setOrderRoleView("BUYER")}
-                        className={`sl-btn ${
-                          orderRoleView === "BUYER"
-                            ? "sl-btn-primary"
-                            : "sl-btn-light"
-                        }`}
-                      >
-                        Vista Comprador
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setOrderRoleView("SELLER")}
-                        className={`sl-btn ${
-                          orderRoleView === "SELLER"
-                            ? "sl-btn-dark"
-                            : "sl-btn-light"
-                        }`}
-                      >
-                        Vista Vendedor
-                      </button>
-                    </div>
+                    {isAdminSession ? (
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() => setOrderRoleView("BUYER")}
+                          className={`sl-btn ${
+                            orderRoleView === "BUYER"
+                              ? "sl-btn-primary"
+                              : "sl-btn-light"
+                          }`}
+                        >
+                          Vista Comprador
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOrderRoleView("SELLER")}
+                          className={`sl-btn ${
+                            orderRoleView === "SELLER"
+                              ? "sl-btn-dark"
+                              : "sl-btn-light"
+                          }`}
+                        >
+                          Vista Vendedor
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="sl-currency-pill">
+                        {isSellerRole ? "Vista Vendedor" : "Vista Comprador"}
+                      </span>
+                    )}
                   </div>
 
                   {ordersDualLeg.map((order) => (
@@ -3978,32 +4037,39 @@ export default function App() {
             </div>
           )}
 
-          {isBuyerOnly &&
-            ["admin", "publish", "carriers", "subscriptions", "creators", "wallet", "analytics"].includes(
+          {((isBuyerOnly &&
+            ["admin", "publish", "carriers", "subscriptions", "creators", "offers", "analytics"].includes(
               view
-            ) && (
+            )) ||
+            (isSellerRole && ["admin", "carriers", "wallet"].includes(view)) ||
+            (isCarrierRole &&
+              !["carriers", "support", "auth", "marketplace"].includes(view))) && (
               <div className="sl-panel sl-stack" style={{ gap: 12 }}>
-                <h1 className="sl-section-title">Acceso restringido a tu cuenta de comprador</h1>
+                <h1 className="sl-section-title">Acceso restringido a tu perfil</h1>
                 <p className="sl-card-desc">
-                  Como comprador solo puedes navegar el Marketplace, buscar lotes, entrar a
-                  subastas Live (estando registrado), consultar Mis compras y tracking, y
-                  administrar tu cuenta.
+                  {isCarrierRole
+                    ? "Tu perfil de transportista solo tiene acceso a Transporte y Cuadre, Soporte y Bitácoras, y Mi cuenta."
+                    : isSellerRole
+                    ? "Tu perfil de vendedor solo tiene acceso a Marketplace, Publicar, SubastaLatam Live, Mis ventas / Despacho, Ofertas, Analítica IA y Suscripciones."
+                    : "Como comprador solo puedes navegar el Marketplace, buscar lotes, entrar a subastas Live (estando registrado), consultar Mis compras y tracking, Billetera Live y Mi cuenta."}
                 </p>
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                   <button
                     type="button"
-                    onClick={() => setView("marketplace")}
+                    onClick={() => setView(isCarrierRole ? "carriers" : "marketplace")}
                     className="sl-btn sl-btn-primary"
                   >
-                    Ir al Marketplace
+                    {isCarrierRole ? "Ir a Transporte y Cuadre" : "Ir al Marketplace"}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setView("purchases")}
-                    className="sl-btn sl-btn-light"
-                  >
-                    Mis compras y tracking
-                  </button>
+                  {isBuyerOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setView("purchases")}
+                      className="sl-btn sl-btn-light"
+                    >
+                      Mis compras y tracking
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -4058,7 +4124,17 @@ export default function App() {
               hasPaymentMethod={hasPaymentMethod}
               onRequirePaymentMethod={() => {
                 setAuthMessage("");
-                setAuthError("Debes registrar una forma de pago activa antes de pujar o comprar en Subastas Live.");
+                const isApproved =
+                  isAdminSession ||
+                  (accessState.can_enter_platform &&
+                    accessState.can_buy &&
+                    accessState.account_status === "APPROVED" &&
+                    !accessState.security_hold);
+                setAuthError(
+                  !isApproved
+                    ? "Tu registro oficial debe estar aprobado por el administrador antes de pujar en Subastas Live."
+                    : "Debes registrar una tarjeta tokenizada o método de pago activo antes de pujar o comprar en Subastas Live."
+                );
                 setView("auth");
               }}
             />
