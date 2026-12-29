@@ -4345,7 +4345,6 @@ export default function App() {
                 )}
               </section>
 
-                        {view === "live" && (!isBuyerOnly || isUserRegistered) && (
             <SubastaLatamLiveStage
               country={country}
               listings={listings}
@@ -4384,7 +4383,6 @@ export default function App() {
               }}
             />
             </div>
-          )}
 
           {view === "analytics" && (
             <AiAnalyticsPanel
