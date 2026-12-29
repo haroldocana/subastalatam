@@ -15,7 +15,7 @@ import {
   Lock,
 } from "lucide-react";
 import { formatCountryMoney } from "../data/catalogData";
-import { getAuthHeaders } from "../utils/authSession";
+import { buildAuthHeaders } from "../utils/authSession";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 
@@ -53,7 +53,7 @@ const SOCIAL_CHANNELS = [
 ];
 
 function buildHeaders() {
-  return getAuthHeaders({ "Content-Type": "application/json" });
+  return buildAuthHeaders({ "Content-Type": "application/json" });
 }
 
 export default function AffiliateCreatorStudio({
