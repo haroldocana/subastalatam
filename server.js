@@ -3319,7 +3319,8 @@ app.patch(
         });
       }
 
-      const trackingNumber = String(req.body?.trackingNumber || "").trim();
+      const trackingNumber =
+        String(req.body?.trackingNumber || label.tracking_number || "").trim();
       if (!trackingNumber) {
         return res
           .status(400)
@@ -3331,29 +3332,74 @@ app.patch(
           ? String(req.body.carrierName).trim()
           : label.carrier_name;
 
+      const allowedEventCodes = [
+        "LABEL_CREATED",
+        "PICKED_UP",
+        "IN_TRANSIT",
+        "OUT_FOR_DELIVERY",
+        "DELIVERED",
+        "EXCEPTION",
+      ];
+      const requestedEvent = String(req.body?.eventCode || "")
+        .trim()
+        .toUpperCase();
+      const eventCode = allowedEventCodes.includes(requestedEvent)
+        ? requestedEvent
+        : "LABEL_CREATED";
+
+      const nextDispatchStatus =
+        eventCode === "DELIVERED"
+          ? "DELIVERED"
+          : eventCode === "LABEL_CREATED"
+          ? label.dispatch_status || "READY_TO_PRINT"
+          : "IN_PROGRESS";
+
+      const locationText =
+        String(req.body?.locationText || "").trim() ||
+        label.shipping_city_region ||
+        label.country_code ||
+        "GT";
+      const eventNote =
+        String(req.body?.note || "").trim() ||
+        (eventCode === "LABEL_CREATED"
+          ? `Guía asignada por ${req.currentUser.email} (${carrierName || "courier"}).`
+          : `Estado ${eventCode} registrado por ${req.currentUser.email} (${carrierName || "courier"}).`);
+
       await client.query("BEGIN");
 
       const { rows } = await client.query(
         `UPDATE public.dispatch_labels
          SET tracking_number = $1,
              carrier_name = $2,
-             tracking_status = COALESCE(tracking_status, 'LABEL_CREATED')
-         WHERE id = $3
+             tracking_status = $3,
+             dispatch_status = $4,
+             last_tracking_location = $5,
+             last_tracking_at = now(),
+             delivered_at = CASE WHEN $3 = 'DELIVERED' THEN COALESCE(delivered_at, now()) ELSE delivered_at END
+         WHERE id = $6
          RETURNING *`,
-        [trackingNumber, carrierName, labelId]
+        [
+          trackingNumber,
+          carrierName,
+          eventCode,
+          nextDispatchStatus,
+          locationText,
+          labelId,
+        ]
       );
 
       await client.query(
         `INSERT INTO public.shipment_tracking_events (
            dispatch_label_id, tracking_number, event_code, location_text, country_code, note, occurred_at_utc
          )
-         VALUES ($1, $2, 'LABEL_CREATED', $3, $4, $5, now())`,
+         VALUES ($1, $2, $3, $4, $5, $6, now())`,
         [
           labelId,
           trackingNumber,
-          label.shipping_city_region || label.country_code || "GT",
+          eventCode,
+          locationText,
           label.country_code || "GT",
-          `Guía asignada por ${req.currentUser.email} (${carrierName || "courier"}).`,
+          eventNote,
         ]
       );
 
