@@ -374,6 +374,17 @@ function mapDbListingToUi(row, fallbackCountry) {
   };
 }
 
+function getLiveViewerCount(item, countsMap = {}) {
+  if (!item) return 1;
+  const key = String(item.dbId || item.id || "");
+  if (countsMap && Number.isFinite(Number(countsMap[key]))) {
+    return Math.max(1, Number(countsMap[key]));
+  }
+  const seed = Number(item.dbId || 0) || key.split("").reduce((a, c) => a + c.charCodeAt(0), 0);
+  const bidsBonus = Number(item.bidsCount || 0) * 3;
+  return Math.max(4, ((seed * 11) % 68) + bidsBonus);
+}
+
 export default function App() {
   const [countryCode, setCountryCode] = useState("GT");
   const [view, setView] = useState("marketplace");
@@ -393,6 +404,9 @@ export default function App() {
   const [listingsLoading, setListingsLoading] = useState(Boolean(API_URL));
   const [listingsError, setListingsError] = useState("");
   const [showAllCountriesCatalog, setShowAllCountriesCatalog] = useState(false);
+  const [hoveredLiveItemId, setHoveredLiveItemId] = useState(null);
+  const [liveViewerCounts, setLiveViewerCounts] = useState({});
+  const [liveLobbyCategory, setLiveLobbyCategory] = useState("Todos");
 
   const [listings, setListings] = useState(() =>
     API_URL ? [] : INITIAL_LISTINGS
@@ -1491,6 +1505,18 @@ export default function App() {
       setIsSubscribing(false);
     }
   }
+
+  const liveLobbyItems = useMemo(() => {
+    const base = listings.filter(
+      (item) =>
+        Boolean(item.isLiveAuction) ||
+        String(item.status || "").toUpperCase() === "LIVE" ||
+        String(item.mode || "").toLowerCase().includes("live")
+    );
+    const poolItems = base.length > 0 ? base : listings.slice(0, 6);
+    if (liveLobbyCategory === "Todos") return poolItems;
+    return poolItems.filter((item) => item.category === liveLobbyCategory);
+  }, [listings, liveLobbyCategory]);
 
   const selectedItem = useMemo(() => {
     if (!Array.isArray(listings) || listings.length === 0) return null;
@@ -4101,6 +4127,225 @@ export default function App() {
           )}
 
           {view === "live" && (!isBuyerOnly || isUserRegistered) && (
+            <div className="sl-stack" style={{ gap: 18 }}>
+              <section className="sl-panel sl-stack" style={{ gap: 14, padding: 18 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 10,
+                  }}
+                >
+                  <div>
+                    <p className="sl-card-cat" style={{ color: "#e11d48" }}>
+                      Subastas en vivo · {country.flag} {country.name}
+                    </p>
+                    <h1 className="sl-section-title" style={{ margin: 0 }}>
+                      Salas Live en curso
+                    </h1>
+                    <p className="sl-section-sub" style={{ margin: "2px 0 0" }}>
+                      Pasa el cursor sobre una portada para activar la vista previa en vivo,
+                      revisa los espectadores conectados y entra a la sala.
+                    </p>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {["Todos", ...CATEGORIES.filter((c) => c !== "Todos").slice(0, 5)].map(
+                      (cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setLiveLobbyCategory(cat)}
+                          className={`sl-cat-btn ${
+                            liveLobbyCategory === cat ? "is-active" : ""
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                {liveLobbyItems.length === 0 ? (
+                  <p className="sl-card-desc">
+                    No hay salas Live activas en esta categoría en este momento.
+                  </p>
+                ) : (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+                      gap: 14,
+                    }}
+                  >
+                    {liveLobbyItems.map((item) => {
+                      const isSelected = selectedItem?.id === item.id;
+                      const isHovered = hoveredLiveItemId === item.id;
+                      const viewers = getLiveViewerCount(item, liveViewerCounts);
+                      const bidUsd = activeBidByItem[item.id] || item.basePriceUsd || 0;
+
+                      return (
+                        <article
+                          key={item.id}
+                          onMouseEnter={() => {
+                            setHoveredLiveItemId(item.id);
+                            setLiveViewerCounts((prev) => {
+                              const k = String(item.dbId || item.id);
+                              if (prev[k] != null) return prev;
+                              return { ...prev, [k]: viewers + 1 };
+                            });
+                          }}
+                          onMouseLeave={() =>
+                            setHoveredLiveItemId((prev) =>
+                              prev === item.id ? null : prev
+                            )
+                          }
+                          onClick={() => setSelectedItemId(item.id)}
+                          className="sl-card"
+                          style={{
+                            cursor: "pointer",
+                            borderColor: isSelected ? "#2563eb" : "var(--line)",
+                            boxShadow: isSelected
+                              ? "0 0 0 2px rgba(37,99,235,0.18)"
+                              : undefined,
+                            transition: "transform 160ms ease, box-shadow 160ms ease",
+                            transform: isHovered ? "translateY(-3px)" : "none",
+                          }}
+                        >
+                          <div
+                            className="sl-card-media"
+                            style={{ position: "relative", height: 220 }}
+                          >
+                            <img
+                              src={item.image}
+                              alt={item.title}
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                transform: isHovered ? "scale(1.06)" : "scale(1)",
+                                transition: "transform 280ms ease",
+                              }}
+                            />
+
+                            {/* Badge LIVE + espectadores conectados estilo eBay Live */}
+                            <div
+                              style={{
+                                position: "absolute",
+                                top: 10,
+                                left: 10,
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 6,
+                              }}
+                            >
+                              <span className="sl-badge sl-badge-live">● LIVE</span>
+                              <span
+                                className="sl-badge"
+                                style={{
+                                  background: "rgba(15,23,42,0.78)",
+                                  color: "#ffffff",
+                                }}
+                              >
+                                {viewers} viendo
+                              </span>
+                            </div>
+
+                            {/* Overlay de previsualización al colocar el mouse */}
+                            {isHovered && (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  inset: 0,
+                                  background:
+                                    "linear-gradient(180deg, rgba(15,23,42,0.15) 0%, rgba(15,23,42,0.88) 100%)",
+                                  color: "#ffffff",
+                                  padding: 12,
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  justifyContent: "space-between",
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  <span>VISTA PREVIA ACTIVA</span>
+                                  <span>{item.timeLeft || "En vivo"}</span>
+                                </div>
+                                <div style={{ fontSize: 12 }}>
+                                  <div style={{ opacity: 0.85 }}>Puja actual</div>
+                                  <div style={{ fontSize: 16, fontWeight: 900 }}>
+                                    {formatCountryMoney(bidUsd, country)}
+                                  </div>
+                                  <div style={{ marginTop: 8, fontSize: 11.5 }}>
+                                    {isAdminSession
+                                      ? "Admin · Acceso total"
+                                      : accessState.account_status === "APPROVED" &&
+                                        hasPaymentMethod
+                                      ? "Listo para pujar"
+                                      : "Requiere registro aprobado + tarjeta/pago para pujar"}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="sl-card-body" style={{ padding: 12 }}>
+                            <p className="sl-card-cat" style={{ margin: 0 }}>
+                              {item.category} · {item.brand}
+                            </p>
+                            <h3
+                              className="sl-card-title"
+                              style={{
+                                margin: "4px 0",
+                                fontSize: 14,
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                            >
+                              {item.title}
+                            </h3>
+                            <div
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                fontSize: 12,
+                                marginTop: 6,
+                              }}
+                            >
+                              <strong>{formatCountryMoney(bidUsd, country)}</strong>
+                              <button
+                                type="button"
+                                className="sl-btn sl-btn-live"
+                                style={{ padding: "5px 10px", fontSize: 11.5 }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedItemId(item.id);
+                                }}
+                              >
+                                {isSelected ? "En sala" : "Entrar"}
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+                        {view === "live" && (!isBuyerOnly || isUserRegistered) && (
             <SubastaLatamLiveStage
               country={country}
               listings={listings}
@@ -4138,6 +4383,7 @@ export default function App() {
                 setView("auth");
               }}
             />
+            </div>
           )}
 
           {view === "analytics" && (
