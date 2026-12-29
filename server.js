@@ -3484,6 +3484,27 @@ app.patch(
         });
       }
 
+      const isDualLeg = String(label.shipping_mode || "LOCAL").toUpperCase() === "US_TO_GT";
+      const usCarrierCode =
+        req.body?.usCarrierCode !== undefined
+          ? String(req.body.usCarrierCode).trim().toUpperCase()
+          : label.us_carrier_code;
+      const usTrackingNumber =
+        req.body?.usTrackingNumber !== undefined
+          ? String(req.body.usTrackingNumber).trim()
+          : label.us_tracking_number;
+
+      if (!isDualLeg && (req.body?.usCarrierCode || req.body?.usTrackingNumber)) {
+        return res.status(400).json({
+          error: "Esta orden es de envío LOCAL; no admite guías ni transportistas de EE. UU.",
+        });
+      }
+      if (isDualLeg && usCarrierCode && !["USPS", "FEDEX", "DHL"].includes(usCarrierCode)) {
+        return res.status(400).json({
+          error: "Para US_TO_GT el transportista interno en EE. UU. debe ser USPS, FedEx o DHL.",
+        });
+      }
+
       const trackingNumber =
         String(req.body?.trackingNumber || label.tracking_number || "").trim();
       if (!trackingNumber) {
@@ -3540,8 +3561,10 @@ app.patch(
              dispatch_status = $4,
              last_tracking_location = $5,
              last_tracking_at = now(),
+             us_carrier_code = COALESCE($6, us_carrier_code),
+             us_tracking_number = COALESCE($7, us_tracking_number),
              delivered_at = CASE WHEN $3 = 'DELIVERED' THEN COALESCE(delivered_at, now()) ELSE delivered_at END
-         WHERE id = $6
+         WHERE id = $8
          RETURNING *`,
         [
           trackingNumber,
@@ -3549,6 +3572,8 @@ app.patch(
           eventCode,
           nextDispatchStatus,
           locationText,
+          isDualLeg ? (usCarrierCode || null) : null,
+          isDualLeg ? (usTrackingNumber || null) : null,
           labelId,
         ]
       );
@@ -3621,7 +3646,7 @@ app.patch(
         detail: `Etiqueta #${labelId} vinculada a guía ${trackingNumber} (${carrierName || "courier"}).`,
       });
 
-      res.json({ label: rows[0] });
+      res.json({ label: rows[0], settlementEntry });
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});
       res.status(500).json({ error: err.message });
@@ -3675,14 +3700,28 @@ app.get(
         shipment: {
           id: label.id,
           listing_id: label.listing_id,
+          carrier_id: label.carrier_id,
           carrier_name: label.carrier_name,
           country_code: label.country_code,
+          origin_country_code: label.origin_country_code,
+          destination_country_code: label.destination_country_code,
+          shipping_mode: label.shipping_mode,
+          us_carrier_code: label.us_carrier_code,
+          us_tracking_number: label.us_tracking_number,
           tracking_number: label.tracking_number,
           tracking_status: label.tracking_status,
           dispatch_status: label.dispatch_status,
+          settlement_status: label.settlement_status,
+          platform_commission_amount: label.platform_commission_amount,
+          carrier_net_amount: label.carrier_net_amount,
           last_tracking_location: label.last_tracking_location,
           last_tracking_at: label.last_tracking_at,
           shipping_address: label.shipping_address,
+          billing_full_name: label.billing_full_name,
+          billing_tax_id: label.billing_tax_id,
+          billing_address: label.billing_address,
+          billing_country_code: label.billing_country_code,
+          paypal_confirmed_address: label.paypal_confirmed_address,
           authorization_code: label.authorization_code,
         },
         events,
