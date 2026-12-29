@@ -63,6 +63,7 @@ import CookieConsentBanner from "./components/CookieConsentBanner";
 import UsToMiamiShippingSelector from "./components/UsToMiamiShippingSelector";
 import DualLegOrderPanorama from "./components/DualLegOrderPanorama";
 import SellerDispatchCard from "./components/SellerDispatchCard";
+import CarrierSettlementConsole from "./components/CarrierSettlementConsole";
 import FeedbackModal from "./components/FeedbackModal";
 import { AdminVehicleExpedientsPanel } from "./components/AdminVehicleExpedientsPanel";
 import { VehicleImportTermsModal } from "./components/VehicleImportTermsModal";
@@ -5118,17 +5119,27 @@ export default function App() {
           )}
 
           {view === "carriers" && (
-            <CarrierRegistration
-              country={country}
-              carriers={carriers}
-              selectedCarrierId={selectedCarrierId}
-              onSelectCarrier={setSelectedCarrierId}
-              onRegisterCarrier={(newCar) => setCarriers((prev) => [newCar, ...prev])}
-              onLogEvent={addLog}
-              apiUrl={API_URL}
-              currentUser={currentUser}
-              accessState={accessState}
-            />
+            <div className="sl-stack" style={{ gap: 20 }}>
+              <CarrierRegistration
+                country={country}
+                carriers={carriers}
+                selectedCarrierId={selectedCarrierId}
+                onSelectCarrier={setSelectedCarrierId}
+                onRegisterCarrier={(newCar) => setCarriers((prev) => [newCar, ...prev])}
+                onLogEvent={addLog}
+                apiUrl={API_URL}
+                currentUser={currentUser}
+                accessState={accessState}
+              />
+              {currentUser && (
+                <CarrierSettlementConsole
+                  mode="CARRIER"
+                  apiUrl={API_URL}
+                  token={getAuthToken()}
+                  currentUser={currentUser}
+                />
+              )}
+            </div>
           )}
 
           {view === "support" && (
@@ -5231,6 +5242,15 @@ export default function App() {
               <AdminLocalPaymentsConsole apiUrl={API_URL} isAdmin={isAdminSession} />
 
               <AdminTrackingConsole currentUser={currentUser} />
+
+              {isAdminSession && (
+                <CarrierSettlementConsole
+                  mode="ADMIN"
+                  apiUrl={API_URL}
+                  token={getAuthToken()}
+                  currentUser={currentUser}
+                />
+              )}
 
               <div className="sl-panel">
                 <AdminVehicleExpedientsPanel apiUrl={API_URL} />
