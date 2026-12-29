@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Truck, CheckCircle2, AlertCircle } from "lucide-react";
 
 const DISPATCH_STEPS = [
   { code: "LABEL_CREATED", label: "Etiqueta" },
@@ -56,21 +57,27 @@ export default function SellerDispatchCard({
         throw new Error("Ingresa el número de guía local antes de guardar.");
       }
 
+      const payload = {
+        trackingNumber: cleanTracking,
+        carrierName: carrierName.trim(),
+        eventCode,
+        locationText: locationText.trim() || label?.country_code || "GT",
+        note,
+      };
+      if (isDualLeg) {
+        payload.usCarrierCode = usCarrier;
+        payload.usTrackingNumber = usTracking.trim();
+      }
+
       const res = await fetch(
         `${apiBase}/api/dispatch-labels/${label.id}/tracking`,
         {
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          body: JSON.stringify({
-            trackingNumber: cleanTracking,
-            carrierName: carrierName.trim(),
-            eventCode,
-            locationText: locationText.trim() || label?.country_code || "GT",
-            note,
-          }),
+          body: JSON.stringify(payload),
         }
       );
 
@@ -91,18 +98,37 @@ export default function SellerDispatchCard({
   }
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <span className="inline-block rounded bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white mr-2">
-            {isSellerView
-              ? "VISTA VENDEDOR · DESPACHO"
-              : "VISTA COMPRADOR · ENTREGA"}
-          </span>
-          <span className="font-semibold text-slate-900">
-            {label?.listing_title || `Orden #${label?.id}`}
-          </span>
-          <div className="mt-1 text-xs text-slate-500">
+    <div className="sl-panel sl-stack" style={{ gap: 14 }}>
+      {/* Encabezado */}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          flexWrap: "wrap",
+          gap: 10,
+        }}
+      >
+        <div className="sl-stack" style={{ gap: 4 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span
+              className="sl-currency-pill"
+              style={{
+                background: "#0f172a",
+                color: "#ffffff",
+                borderColor: "#0f172a",
+              }}
+            >
+              <Truck size={12} />
+              {isSellerView
+                ? "VISTA VENDEDOR · DESPACHO"
+                : "VISTA COMPRADOR · ENTREGA"}
+            </span>
+            <strong style={{ fontSize: 15, color: "#0f172a" }}>
+              {label?.listing_title || `Orden #${label?.id}`}
+            </strong>
+          </div>
+          <div className="sl-card-meta" style={{ fontSize: 12 }}>
             Modo:{" "}
             <strong>
               {isDualLeg
@@ -113,12 +139,12 @@ export default function SellerDispatchCard({
           </div>
         </div>
 
-        <div className="text-right text-xs">
-          <div className="font-semibold text-slate-800">
+        <div style={{ textAlign: "right", fontSize: 12 }}>
+          <div style={{ fontWeight: 800, fontSize: 14, color: "#0f172a" }}>
             {label?.currency_code || "GTQ"}{" "}
             {Number(label?.total_charged_amount || 0).toFixed(2)}
           </div>
-          <div className="text-emerald-700">
+          <div style={{ color: "#059669", fontWeight: 600 }}>
             {currentStatus === "DELIVERED"
               ? "DELIVERED · Comisión devengada"
               : "Escrow: HELD_UNTIL_DELIVERED"}
@@ -126,12 +152,43 @@ export default function SellerDispatchCard({
         </div>
       </div>
 
-      {/* Barra de etapas */}
-      <div className="grid grid-cols-5 gap-2">
+      {/* Barra de etapas con estilos sl-btn */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+          gap: 8,
+        }}
+      >
         {DISPATCH_STEPS.map((step, idx) => {
           const isCurrent = step.code === currentStatus;
           const isDone = idx < currentIdx;
           const canClick = isSellerView && !loading && !isCurrent;
+
+          let btnClass = "sl-btn sl-btn-light";
+          let customStyle = {
+            width: "100%",
+            justifyContent: "center",
+            padding: "8px 10px",
+            fontSize: 12,
+          };
+
+          if (isCurrent) {
+            btnClass = "sl-btn sl-btn-primary";
+          } else if (isDone) {
+            customStyle = {
+              ...customStyle,
+              background: "#ecfdf5",
+              borderColor: "#86efac",
+              color: "#065f46",
+            };
+          } else if (!canClick) {
+            customStyle = {
+              ...customStyle,
+              opacity: 0.6,
+              cursor: "not-allowed",
+            };
+          }
 
           return (
             <button
@@ -139,15 +196,8 @@ export default function SellerDispatchCard({
               type="button"
               disabled={!canClick}
               onClick={() => patchTracking({ eventCode: step.code })}
-              className={`rounded-lg border px-2 py-2 text-xs font-medium transition ${
-                isCurrent
-                  ? "border-blue-600 bg-blue-50 text-blue-700"
-                  : isDone
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                  : canClick
-                  ? "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  : "border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed"
-              }`}
+              className={btnClass}
+              style={customStyle}
             >
               {step.label}
             </button>
@@ -156,14 +206,24 @@ export default function SellerDispatchCard({
       </div>
 
       {/* Dirección de envío vs facturación (separadas) */}
-      <div className="grid gap-2 md:grid-cols-2 text-xs text-slate-600 bg-slate-50 rounded-lg p-3">
+      <div
+        className="sl-grid-2"
+        style={{
+          gap: 10,
+          background: "var(--surface-soft)",
+          border: "1px solid var(--line)",
+          borderRadius: 12,
+          padding: 12,
+          fontSize: 12,
+        }}
+      >
         <div>
-          <strong className="text-slate-800">Envío:</strong>{" "}
+          <strong style={{ color: "#0f172a" }}>Envío:</strong>{" "}
           {label?.shipping_address || "No registrada"} (
           {label?.destination_country_code || label?.country_code || "GT"})
         </div>
         <div>
-          <strong className="text-slate-800">Facturación:</strong>{" "}
+          <strong style={{ color: "#0f172a" }}>Facturación:</strong>{" "}
           {label?.billing_full_name || label?.winner_full_name || "N/D"} · NIT:{" "}
           {label?.billing_tax_id || "CF"} ·{" "}
           {label?.billing_address || label?.shipping_address || "N/D"}
@@ -172,13 +232,20 @@ export default function SellerDispatchCard({
 
       {/* Formulario condicional: SOLO mostrar US carrier si es US_TO_GT */}
       {isSellerView && (
-        <div className="space-y-3 border-t border-slate-100 pt-3">
+        <div
+          className="sl-stack"
+          style={{
+            gap: 10,
+            paddingTop: 10,
+            borderTop: "1px solid var(--line)",
+          }}
+        >
           {isDualLeg ? (
-            <div className="grid gap-2 md:grid-cols-3">
+            <div className="sl-grid-3" style={{ gap: 8 }}>
               <select
                 value={usCarrier}
                 onChange={(e) => setUsCarrier(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="sl-select"
               >
                 <option value="USPS">USPS</option>
                 <option value="FEDEX">FedEx</option>
@@ -189,43 +256,43 @@ export default function SellerDispatchCard({
                 value={usTracking}
                 onChange={(e) => setUsTracking(e.target.value)}
                 placeholder="Guía tramo 1 (EE. UU. → Miami)"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="sl-input"
               />
               <input
                 type="text"
                 value={trackingNumber}
                 onChange={(e) => setTrackingNumber(e.target.value)}
                 placeholder="Guía tramo 2 (Courier GT)"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="sl-input"
               />
             </div>
           ) : (
-            <div className="grid gap-2 md:grid-cols-3">
+            <div className="sl-grid-3" style={{ gap: 8 }}>
               <input
                 type="text"
                 value={carrierName}
                 onChange={(e) => setCarrierName(e.target.value)}
                 placeholder="Transportista local GT"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="sl-input"
               />
               <input
                 type="text"
                 value={trackingNumber}
                 onChange={(e) => setTrackingNumber(e.target.value)}
                 placeholder="Número de guía local"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="sl-input"
               />
               <input
                 type="text"
                 value={locationText}
                 onChange={(e) => setLocationText(e.target.value)}
                 placeholder="Ubicación actual"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="sl-input"
               />
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
+          <div>
             <button
               type="button"
               disabled={loading}
@@ -237,7 +304,7 @@ export default function SellerDispatchCard({
                     : undefined,
                 })
               }
-              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="sl-btn sl-btn-dark"
             >
               {loading ? "Guardando..." : "Guardar guía"}
             </button>
@@ -246,12 +313,32 @@ export default function SellerDispatchCard({
       )}
 
       {errorMsg && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+        <div
+          className="sl-panel"
+          style={{
+            padding: 10,
+            background: "#fff1f2",
+            borderColor: "#fecdd3",
+            color: "#9f1239",
+            fontSize: 12,
+          }}
+        >
+          <AlertCircle size={14} style={{ display: "inline", marginRight: 6 }} />
           {errorMsg}
         </div>
       )}
       {successMsg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+        <div
+          className="sl-panel"
+          style={{
+            padding: 10,
+            background: "#ecfdf5",
+            borderColor: "#86efac",
+            color: "#065f46",
+            fontSize: 12,
+          }}
+        >
+          <CheckCircle2 size={14} style={{ display: "inline", marginRight: 6 }} />
           {successMsg}
         </div>
       )}
