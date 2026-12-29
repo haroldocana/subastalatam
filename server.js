@@ -3634,21 +3634,111 @@ app.post(
       );
 
       const { rows: sellerRows } = await pool.query(
-        "SELECT email, full_name FROM public.users WHERE id = $1",
+        "SELECT id, email, full_name FROM public.users WHERE id = $1",
         [listing.seller_user_id]
       );
+      const seller = sellerRows[0] || null;
+
+      // 1. Registrar notificación en bitácora persistente de correos
+      let emailLogRow = null;
+      if (seller?.email) {
+        const messageId = `offer_${offer.id}_${crypto.randomBytes(5).toString("hex")}`;
+        const emailSubject = `Nueva oferta #${offer.id} en "${listing.title}" (${listing.currency_code} ${numericOffer})`;
+        const emailBody = [
+          `Hola ${seller.full_name || "vendedor"},`,
+          `Recibiste una oferta en SubastaLatam:`,
+          `- Lote: ${listing.title} (ID #${listing.id})`,
+          `- Monto: ${listing.currency_code} ${numericOffer} (Cantidad: ${offer.quantity})`,
+          `- Comprador: ${req.currentUser.email}`,
+          buyerMessage ? `- Mensaje: ${buyerMessage}` : null,
+          `Revisa y responde desde Ofertas y Bitácora.`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const { rows: logRows } = await pool.query(
+          `INSERT INTO public.support_emails_log
+             (direction, reference_code, user_id, from_email, to_email, subject, body_text, provider, provider_message_id, status)
+           VALUES ('OUTBOUND', $1, $2, $3, $4, $5, $6, 'AUDIT_LOG', $7, 'RECORDED')
+           RETURNING *`,
+          [
+            `OFFER-${offer.id}`,
+            seller.id,
+            process.env.SUPPORT_FROM_EMAIL || "notificaciones@subastalatam.com",
+            String(seller.email).trim().toLowerCase(),
+            emailSubject.slice(0, 240),
+            emailBody.slice(0, 8000),
+            messageId,
+          ]
+        );
+        emailLogRow = logRows[0] || null;
+
+        // Opcional: envío real vía Resend si está configurado (no bloquea la oferta)
+        if (process.env.RESEND_API_KEY && process.env.MAIL_FROM) {
+          try {
+            const mailRes = await fetch("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: process.env.MAIL_FROM,
+                to: [seller.email],
+                subject: emailSubject,
+                text: emailBody,
+              }),
+            });
+            const nextStatus = mailRes.ok ? "SENT" : "FAILED";
+            await pool.query(
+              `UPDATE public.support_emails_log
+               SET provider = 'RESEND', status = $1
+               WHERE id = $2`,
+              [nextStatus, emailLogRow.id]
+            );
+            emailLogRow.provider = "RESEND";
+            emailLogRow.status = nextStatus;
+          } catch {
+            await pool.query(
+              `UPDATE public.support_emails_log
+               SET status = 'FAILED'
+               WHERE id = $1`,
+              [emailLogRow.id]
+            );
+          }
+        }
+      }
+
+      // 2. Notificación en tiempo real por Socket.IO
+      const io = req.app?.get("io");
+      const notificationPayload = {
+        offerId: offer.id,
+        listingId: listing.id,
+        listingTitle: listing.title,
+        offerAmount: numericOffer,
+        currencyCode: listing.currency_code,
+        quantity: offer.quantity,
+        buyerEmail: req.currentUser.email,
+        sellerUserId: listing.seller_user_id,
+        createdAt: offer.created_at,
+      };
+      if (io) {
+        io.to(`user_${listing.seller_user_id}`).emit("offer:created", notificationPayload);
+        io.to(`listing_${listing.id}`).emit("offer:created", notificationPayload);
+      }
 
       await writeLog({
         eventType: "NUEVA_OFERTA",
         actor: req.currentUser.email,
         countryCode: listing.country_code,
-        detail: `Oferta #${offer.id} por ${listing.currency_code} ${numericOffer} en "${listing.title}" (notificar a ${sellerRows[0]?.email || "vendedor"}).`,
+        detail: `Oferta #${offer.id} por ${listing.currency_code} ${numericOffer} en "${listing.title}" (notificar a ${seller?.email || "vendedor"}).`,
       });
 
       res.status(201).json({
-        message: "Oferta enviada al vendedor y registrada en la bitácora.",
+        message: "Oferta enviada al vendedor, notificada y registrada en la bitácora.",
         offer,
-        sellerEmail: sellerRows[0]?.email || null,
+        sellerEmail: seller?.email || null,
+        emailLogId: emailLogRow?.id || null,
       });
     } catch (err) {
       res.status(500).json({ error: err.message });
