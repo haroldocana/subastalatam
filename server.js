@@ -145,6 +145,33 @@ function isAdminUser(user) {
   return Boolean(email && getAdminEmails().includes(email));
 }
 
+function normalizeShippingMode(mode, originCountry = "GT") {
+  const cleanOrigin = String(originCountry || "GT").trim().toUpperCase();
+  const raw = String(mode || "").trim().toUpperCase();
+  if (raw === "US_TO_GT") {
+    return cleanOrigin === "US" ? "US_TO_GT" : "LOCAL";
+  }
+  if (raw === "INTERNATIONAL") return "INTERNATIONAL";
+  return "LOCAL";
+}
+
+function computeCarrierCommission(grossShipping, carrierRow) {
+  const gross = Math.max(0, Number(grossShipping) || 0);
+  const type = String(carrierRow?.commission_type || "FIXED").toUpperCase();
+  const val = Math.max(0, Number(carrierRow?.commission_value ?? 4) || 0);
+  const commission =
+    type === "PERCENT"
+      ? Number(((gross * val) / 100).toFixed(2))
+      : Number(Math.min(gross, val).toFixed(2));
+  const netPayable = Math.max(0, Number((gross - commission).toFixed(2)));
+  return {
+    commissionType: type,
+    commissionValue: val,
+    commissionAmount: commission,
+    netPayable,
+  };
+}
+
 function parsePositiveInt(value) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 ? num : null;
@@ -363,6 +390,69 @@ async function ensureAuthSchemaAndAdminBootstrap() {
     `);
   } catch (err) {
     console.warn("[COMMS] Aviso creando tablas de chat/correo:", err.message);
+  }
+
+  // Esquema de comisiones por guía, separación facturación/envío y cuadre logístico
+  try {
+    await pool.query(`
+      ALTER TABLE public.carrier_api_keys
+        ADD COLUMN IF NOT EXISTS commission_type TEXT NOT NULL DEFAULT 'FIXED',
+        ADD COLUMN IF NOT EXISTS commission_value NUMERIC(12,2) NOT NULL DEFAULT 4.00,
+        ADD COLUMN IF NOT EXISTS settlement_currency TEXT NOT NULL DEFAULT 'GTQ',
+        ADD COLUMN IF NOT EXISTS payout_cycle TEXT NOT NULL DEFAULT 'WEEKLY';
+
+      ALTER TABLE public.listings
+        ADD COLUMN IF NOT EXISTS origin_country_code TEXT NOT NULL DEFAULT 'GT',
+        ADD COLUMN IF NOT EXISTS shipping_mode TEXT NOT NULL DEFAULT 'LOCAL',
+        ADD COLUMN IF NOT EXISTS allowed_us_carriers JSONB NOT NULL DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS gt_network_mode TEXT NOT NULL DEFAULT 'OPEN_REGISTERED',
+        ADD COLUMN IF NOT EXISTS shipping_options JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+      ALTER TABLE public.dispatch_labels
+        ADD COLUMN IF NOT EXISTS carrier_id BIGINT,
+        ADD COLUMN IF NOT EXISTS shipping_mode TEXT NOT NULL DEFAULT 'LOCAL',
+        ADD COLUMN IF NOT EXISTS origin_country_code TEXT NOT NULL DEFAULT 'GT',
+        ADD COLUMN IF NOT EXISTS destination_country_code TEXT NOT NULL DEFAULT 'GT',
+        ADD COLUMN IF NOT EXISTS us_carrier_code TEXT,
+        ADD COLUMN IF NOT EXISTS us_tracking_number TEXT,
+        ADD COLUMN IF NOT EXISTS billing_full_name TEXT,
+        ADD COLUMN IF NOT EXISTS billing_tax_id TEXT,
+        ADD COLUMN IF NOT EXISTS billing_address TEXT,
+        ADD COLUMN IF NOT EXISTS billing_country_code TEXT,
+        ADD COLUMN IF NOT EXISTS paypal_confirmed_address TEXT,
+        ADD COLUMN IF NOT EXISTS platform_commission_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS carrier_net_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS settlement_status TEXT NOT NULL DEFAULT 'PENDING_DELIVERY';
+
+      CREATE TABLE IF NOT EXISTS public.carrier_settlement_ledger (
+        id BIGSERIAL PRIMARY KEY,
+        dispatch_label_id BIGINT NOT NULL REFERENCES public.dispatch_labels(id) ON DELETE CASCADE,
+        carrier_id BIGINT NOT NULL REFERENCES public.carrier_api_keys(id) ON DELETE RESTRICT,
+        tracking_number TEXT NOT NULL,
+        shipping_mode TEXT NOT NULL DEFAULT 'LOCAL',
+        event_code TEXT NOT NULL DEFAULT 'DELIVERED',
+        currency_code TEXT NOT NULL DEFAULT 'GTQ',
+        gross_shipping NUMERIC(12,2) NOT NULL DEFAULT 0,
+        commission_type TEXT NOT NULL DEFAULT 'FIXED',
+        commission_value NUMERIC(12,2) NOT NULL DEFAULT 0,
+        commission_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        net_payable NUMERIC(12,2) NOT NULL DEFAULT 0,
+        entry_type TEXT NOT NULL DEFAULT 'ACCRUAL' CHECK (entry_type IN ('ACCRUAL', 'REVERSAL', 'ADJUSTMENT')),
+        status TEXT NOT NULL DEFAULT 'ACCRUED' CHECK (status IN ('ACCRUED', 'IN_SETTLEMENT', 'PAID', 'REVERSED')),
+        payout_batch_id TEXT,
+        payout_reference TEXT,
+        admin_note TEXT,
+        settled_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_carrier_ledger_label_accrual
+        ON public.carrier_settlement_ledger (dispatch_label_id, entry_type)
+        WHERE entry_type = 'ACCRUAL';
+      CREATE INDEX IF NOT EXISTS idx_carrier_ledger_carrier_status
+        ON public.carrier_settlement_ledger (carrier_id, status, created_at DESC);
+    `);
+  } catch (err) {
+    console.warn("[LOGISTICS_LEDGER] Aviso asegurando columnas/tablas:", err.message);
   }
 
   const bootstrapPassword = (process.env.ADMIN_INITIAL_PASSWORD || "").trim();
@@ -3197,25 +3287,90 @@ app.post(
         Number((itemNum + shipNum - discNum).toFixed(2))
       );
       const cleanTracking = String(trackingNumber || "").trim() || null;
+      const cleanCountry = String(countryCode || "GT").trim().toUpperCase();
+
+      const { rows: listingRows } = await pool.query(
+        "SELECT id, seller_user_id, country_code, origin_country_code, shipping_mode, allowed_us_carriers, gt_network_mode, shipping_amount FROM public.listings WHERE id = $1 LIMIT 1",
+        [Number(listingId)]
+      );
+      const listingObj = listingRows[0] || null;
+      const originCountry = String(
+        req.body?.originCountryCode ||
+          listingObj?.origin_country_code ||
+          listingObj?.country_code ||
+          cleanCountry
+      ).toUpperCase();
+      const shippingMode = normalizeShippingMode(
+        req.body?.shippingMode || listingObj?.shipping_mode || "LOCAL",
+        originCountry
+      );
+
+      const allowedUsCarriers = ["USPS", "FEDEX", "DHL"];
+      const usCarrierCode = req.body?.usCarrierCode
+        ? String(req.body.usCarrierCode).trim().toUpperCase()
+        : null;
+      const usTrackingNumber = req.body?.usTrackingNumber
+        ? String(req.body.usTrackingNumber).trim()
+        : null;
+
+      if (shippingMode === "US_TO_GT") {
+        if (originCountry !== "US") {
+          return res.status(400).json({
+            error: "La modalidad US_TO_GT solo está permitida para vendedores con origen en EE. UU.",
+          });
+        }
+        if (usCarrierCode && !allowedUsCarriers.includes(usCarrierCode)) {
+          return res.status(400).json({
+            error: "Para US_TO_GT el transportista interno en EE. UU. debe ser USPS, FedEx o DHL.",
+          });
+        }
+      }
+
+      let resolvedCarrierId = req.body?.carrierId ? parsePositiveInt(req.body.carrierId) : null;
+      let resolvedCarrierName = String(carrierName || "").trim();
+      if (resolvedCarrierId) {
+        const { rows: cRows } = await pool.query(
+          "SELECT id, carrier_name, status FROM public.carrier_api_keys WHERE id = $1 LIMIT 1",
+          [resolvedCarrierId]
+        );
+        if (cRows.length === 0 || cRows[0].status !== "ACTIVE") {
+          return res.status(400).json({ error: "Transportista no registrado o inactivo." });
+        }
+        if (!resolvedCarrierName) resolvedCarrierName = cRows[0].carrier_name;
+      }
+
+      const billingFullName = String(req.body?.billingFullName || winnerFullName).trim();
+      const billingTaxId = String(req.body?.billingTaxId || "CF").trim();
+      const billingAddress = String(req.body?.billingAddress || shippingAddress).trim();
+      const billingCountryCode = String(req.body?.billingCountryCode || cleanCountry).trim().toUpperCase();
+      const paypalConfirmedAddress = req.body?.paypalConfirmedAddress
+        ? String(req.body.paypalConfirmedAddress).trim()
+        : null;
 
       const { rows } = await pool.query(
         `INSERT INTO public.dispatch_labels (
            settlement_charge_id, listing_id, seller_user_id, buyer_user_id,
-           country_code, currency_code,
+           country_code, destination_country_code, origin_country_code, shipping_mode,
+           carrier_id, us_carrier_code, us_tracking_number,
+           billing_full_name, billing_tax_id, billing_address, billing_country_code,
+           paypal_confirmed_address, currency_code,
            winner_full_name, winner_email, winner_phone,
            shipping_address, shipping_city_region, shipping_notes,
            payment_method_type, authorization_code,
            item_amount, shipping_amount, promo_discount_amount, total_charged_amount,
-           carrier_name, tracking_number, tracking_status, dispatch_status
+           carrier_name, tracking_number, tracking_status, dispatch_status, settlement_status
          )
          VALUES (
            $1, $2, $3, $4,
-           $5, $6,
-           $7, $8, $9,
-           $10, $11, $12,
-           $13, $14,
-           $15, $16, $17, $18,
-           $19, $20, 'LABEL_CREATED', 'READY_TO_PRINT'
+           $5, $5, $6, $7,
+           $8, $9, $10,
+           $11, $12, $13, $14,
+           $15, $16,
+           $17, $18, $19,
+           $20, $21, $22,
+           $23, $24,
+           $25, $26, $27, $28,
+           $29, $30, 'LABEL_CREATED', 'READY_TO_PRINT', 'PENDING_DELIVERY'
          )
          RETURNING *`,
         [
@@ -3223,7 +3378,17 @@ app.post(
           Number(listingId),
           req.currentUser.id,
           Number(buyerUserId),
-          String(countryCode).toUpperCase(),
+          cleanCountry,
+          originCountry,
+          shippingMode,
+          resolvedCarrierId,
+          usCarrierCode,
+          usTrackingNumber,
+          billingFullName,
+          billingTaxId,
+          billingAddress,
+          billingCountryCode,
+          paypalConfirmedAddress,
           String(currencyCode).toUpperCase(),
           String(winnerFullName).trim(),
           String(winnerEmail).trim().toLowerCase(),
@@ -3237,7 +3402,7 @@ app.post(
           shipNum,
           discNum,
           totalCharged,
-          String(carrierName).trim(),
+          resolvedCarrierName,
           cleanTracking,
         ]
       );
@@ -3402,6 +3567,50 @@ app.patch(
           eventNote,
         ]
       );
+
+      // Devengar comisión por guía despachada/entregada (idempotente)
+      let settlementEntry = null;
+      if (eventCode === "DELIVERED" && label.carrier_id) {
+        const { rows: carrierRows } = await client.query(
+          "SELECT id, carrier_name, commission_type, commission_value, settlement_currency FROM public.carrier_api_keys WHERE id = $1 LIMIT 1",
+          [label.carrier_id]
+        );
+        if (carrierRows.length > 0) {
+          const calc = computeCarrierCommission(label.shipping_amount, carrierRows[0]);
+          const { rows: ledgerRows } = await client.query(
+            `INSERT INTO public.carrier_settlement_ledger (
+               dispatch_label_id, carrier_id, tracking_number, shipping_mode, event_code,
+               currency_code, gross_shipping, commission_type, commission_value,
+               commission_amount, net_payable, entry_type, status
+             )
+             VALUES ($1, $2, $3, $4, 'DELIVERED', $5, $6, $7, $8, $9, $10, 'ACCRUAL', 'ACCRUED')
+             ON CONFLICT (dispatch_label_id, entry_type) WHERE entry_type = 'ACCRUAL'
+             DO NOTHING
+             RETURNING *`,
+            [
+              labelId,
+              label.carrier_id,
+              trackingNumber,
+              label.shipping_mode || "LOCAL",
+              label.currency_code || carrierRows[0].settlement_currency || "GTQ",
+              Number(label.shipping_amount || 0),
+              calc.commissionType,
+              calc.commissionValue,
+              calc.commissionAmount,
+              calc.netPayable,
+            ]
+          );
+          settlementEntry = ledgerRows[0] || null;
+          await client.query(
+            `UPDATE public.dispatch_labels
+             SET platform_commission_amount = $1,
+                 carrier_net_amount = $2,
+                 settlement_status = CASE WHEN settlement_status = 'PAID' THEN 'PAID' ELSE 'ACCRUED' END
+             WHERE id = $3`,
+            [calc.commissionAmount, calc.netPayable, labelId]
+          );
+        }
+      }
 
       await client.query("COMMIT");
 
@@ -4239,6 +4448,213 @@ app.post("/api/webhooks/paypal", async (req, res) => {
     return res.status(500).json({ error: err.message });
   }
 });
+
+// ==========================================
+// CUADRE LOGÍSTICO: ADMIN + TRANSPORTISTAS (COMISIÓN POR GUÍA)
+// ==========================================
+app.patch(
+  "/api/admin/carriers/:id/commission",
+  loadUserContext,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const carrierId = parsePositiveInt(req.params.id);
+      if (!carrierId) return res.status(400).json({ error: "ID inválido." });
+      const commissionType = String(req.body?.commissionType || "FIXED").toUpperCase();
+      const commissionValue = Number(req.body?.commissionValue);
+      const settlementCurrency = String(req.body?.settlementCurrency || "GTQ").toUpperCase();
+      const payoutCycle = String(req.body?.payoutCycle || "WEEKLY").toUpperCase();
+
+      if (!["FIXED", "PERCENT"].includes(commissionType)) {
+        return res.status(400).json({ error: "commissionType debe ser FIXED o PERCENT." });
+      }
+      if (!Number.isFinite(commissionValue) || commissionValue < 0) {
+        return res.status(400).json({ error: "commissionValue inválido." });
+      }
+
+      const { rows } = await pool.query(
+        `UPDATE public.carrier_api_keys
+         SET commission_type = $1,
+             commission_value = $2,
+             settlement_currency = $3,
+             payout_cycle = $4
+         WHERE id = $5
+         RETURNING id, carrier_name, country_code, commission_type, commission_value, settlement_currency, payout_cycle, status`,
+        [commissionType, commissionValue, settlementCurrency, payoutCycle, carrierId]
+      );
+      if (rows.length === 0) return res.status(404).json({ error: "Transportista no encontrado." });
+      res.json({ ok: true, carrier: rows[0] });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+);
+
+app.get(
+  "/api/admin/logistics/settlements",
+  loadUserContext,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const status = String(req.query?.status || "ALL").toUpperCase();
+      const carrierId = req.query?.carrierId ? parsePositiveInt(req.query.carrierId) : null;
+      const conds = [];
+      const params = [];
+      if (status !== "ALL") {
+        params.push(status);
+        conds.push(`l.status = $${params.length}`);
+      }
+      if (carrierId) {
+        params.push(carrierId);
+        conds.push(`l.carrier_id = $${params.length}`);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+
+      const { rows } = await pool.query(
+        `SELECT l.*, c.carrier_name, c.country_code
+         FROM public.carrier_settlement_ledger l
+         JOIN public.carrier_api_keys c ON c.id = l.carrier_id
+         ${where}
+         ORDER BY l.created_at DESC LIMIT 300`,
+        params
+      );
+
+      const totals = rows.reduce(
+        (acc, r) => {
+          acc.guides += 1;
+          acc.gross += Number(r.gross_shipping || 0);
+          acc.commission += Number(r.commission_amount || 0);
+          acc.netPayable += Number(r.net_payable || 0);
+          return acc;
+        },
+        { guides: 0, gross: 0, commission: 0, netPayable: 0 }
+      );
+
+      res.json({ ok: true, totals, items: rows });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+);
+
+app.post(
+  "/api/admin/logistics/settlements/close",
+  loadUserContext,
+  requireAdmin,
+  async (req, res) => {
+    try {
+      const carrierId = parsePositiveInt(req.body?.carrierId);
+      const payoutReference = String(req.body?.payoutReference || "").trim();
+      const adminNote = String(req.body?.adminNote || "").trim();
+      if (!carrierId || !payoutReference) {
+        return res.status(400).json({ error: "carrierId y payoutReference son obligatorios." });
+      }
+      const batchId = `BATCH-${Date.now()}`;
+      const { rows } = await pool.query(
+        `UPDATE public.carrier_settlement_ledger
+         SET status = 'PAID',
+             payout_batch_id = $1,
+             payout_reference = $2,
+             admin_note = COALESCE(NULLIF($3, ''), admin_note),
+             settled_at = now()
+         WHERE carrier_id = $4 AND status IN ('ACCRUED', 'IN_SETTLEMENT')
+         RETURNING *`,
+        [batchId, payoutReference, adminNote, carrierId]
+      );
+
+      for (const r of rows) {
+        await pool.query(
+          "UPDATE public.dispatch_labels SET settlement_status = 'PAID' WHERE id = $1",
+          [r.dispatch_label_id]
+        );
+      }
+
+      await writeLog({
+        eventType: "CUADRE_LOGISTICO_CERRADO",
+        actor: req.currentUser.email,
+        countryCode: "GT",
+        detail: `Corte ${batchId} cerrado para carrier #${carrierId} (${rows.length} guía(s), ref=${payoutReference}).`,
+      });
+
+      res.json({ ok: true, batchId, settledCount: rows.length, items: rows });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+);
+
+app.get(
+  "/api/carrier/settlements/summary",
+  loadUserContext,
+  async (req, res) => {
+    try {
+      const { rows: carriers } = await pool.query(
+        "SELECT id, carrier_name, country_code, commission_type, commission_value, settlement_currency, payout_cycle FROM public.carrier_api_keys WHERE provider_user_id = $1 AND status = 'ACTIVE'",
+        [req.currentUser.id]
+      );
+      if (carriers.length === 0 && !isAdminUser(req.currentUser)) {
+        return res.status(403).json({ error: "No tienes transportista asignado." });
+      }
+      const carrierIds = carriers.map((c) => c.id);
+      const { rows: ledger } = carrierIds.length
+        ? await pool.query(
+            `SELECT status, COUNT(*)::int AS guides,
+                    COALESCE(SUM(gross_shipping),0)::numeric(12,2) AS gross,
+                    COALESCE(SUM(commission_amount),0)::numeric(12,2) AS commission,
+                    COALESCE(SUM(net_payable),0)::numeric(12,2) AS net_payable
+             FROM public.carrier_settlement_ledger
+             WHERE carrier_id = ANY($1::bigint[])
+             GROUP BY status`,
+            [carrierIds]
+          )
+        : { rows: [] };
+
+      const { rows: heldRows } = carrierIds.length
+        ? await pool.query(
+            `SELECT COUNT(*)::int AS held_guides
+             FROM public.dispatch_labels
+             WHERE carrier_id = ANY($1::bigint[]) AND tracking_status <> 'DELIVERED'`,
+            [carrierIds]
+          )
+        : { rows: [{ held_guides: 0 }] };
+
+      res.json({
+        ok: true,
+        carriers,
+        byStatus: ledger,
+        heldGuides: heldRows[0]?.held_guides || 0,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+);
+
+app.get(
+  "/api/carrier/settlements/items",
+  loadUserContext,
+  async (req, res) => {
+    try {
+      const { rows: carriers } = await pool.query(
+        "SELECT id FROM public.carrier_api_keys WHERE provider_user_id = $1 AND status = 'ACTIVE'",
+        [req.currentUser.id]
+      );
+      const carrierIds = carriers.map((c) => c.id);
+      if (carrierIds.length === 0 && !isAdminUser(req.currentUser)) {
+        return res.status(403).json({ error: "No tienes transportista asignado." });
+      }
+      const { rows } = isAdminUser(req.currentUser) && carrierIds.length === 0
+        ? await pool.query("SELECT * FROM public.carrier_settlement_ledger ORDER BY created_at DESC LIMIT 200")
+        : await pool.query(
+            "SELECT * FROM public.carrier_settlement_ledger WHERE carrier_id = ANY($1::bigint[]) ORDER BY created_at DESC LIMIT 200",
+            [carrierIds]
+          );
+      res.json({ ok: true, items: rows });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+);
 
 // Rutas Marketplace real, Wasabi fotos, PayPal Orders v2, Analítica CSV/JSON, Reporte IA Admin, Feedback, Strikes y Sesiones Live
 app.use(
