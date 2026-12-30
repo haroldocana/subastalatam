@@ -54,6 +54,7 @@ import SubastaLatamLiveStage from "./components/SubastaLatamLiveStage";
 import HighValueLiveStage from "./components/HighValueLiveStage";
 import AiSellerAdminStudio from "./components/AiSellerAdminStudio";
 import AiAnalyticsPanel from "./components/AiAnalyticsPanel";
+import AdminAnalyticsConsole from "./components/AdminAnalyticsConsole";
 import SecurityAccountPanel from "./components/SecurityAccountPanel";
 import AffiliateCreatorStudio from "./components/AffiliateCreatorStudio";
 import WalletPowerPanel from "./components/WalletPowerPanel";
@@ -5545,6 +5546,10 @@ export default function App() {
                   currentUser={currentUser}
                   isAdmin={isAdminSession}
                 />
+              )}
+
+              {isAdminSession && (
+                <AdminAnalyticsConsole token={getAuthToken()} />
               )}
 
               <AiSellerAdminStudio
