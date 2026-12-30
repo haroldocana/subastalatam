@@ -24,6 +24,7 @@ import { createFeedbackRouter } from "./routes/feedback.js";
 import { createUsMiamiShippingRouter } from "./routes/usMiamiShipping.js";
 import { createSupportRouter } from "./routes/support.js";
 import createVehicleLogisticsRouter from "./routes/vehicleLogisticsRouter.js";
+import { registerAnalyticsRoutes } from "./routes/analyticsRoutes.js";
 
 const { Pool } = pg;
 const app = express();
@@ -4799,6 +4800,13 @@ app.use(
     writeLog,
   })
 );
+
+// Analítica y Machine Learning (protegido por RBAC ADMIN)
+registerAnalyticsRoutes(app, {
+  pool,
+  requireAuth: loadUserContext,
+  requireAdmin,
+});
 
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
