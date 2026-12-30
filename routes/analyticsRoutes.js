@@ -1,18 +1,18 @@
 // ============================================================================
-// SubastaLatam - Módulo de Analítica y ML (Admin API + Helper de ingesta)
-// Archivo: analyticsRoutes.js
+// SubastaLatam - Módulo de Analítica y ML (ESM / Admin API + Helper de ingesta)
+// Archivo: routes/analyticsRoutes.js
 // Uso en server.js:
-//   const registerAnalyticsRoutes = require("./analyticsRoutes");
-//   registerAnalyticsRoutes(app, { pool, requireAuth, requireAdmin });
+//   import { registerAnalyticsRoutes } from "./routes/analyticsRoutes.js";
+//   registerAnalyticsRoutes(app, { pool, requireAuth: loadUserContext, requireAdmin });
 // ============================================================================
 
-const crypto = require("crypto");
+import crypto from "crypto";
 
 /**
  * Hashea identificadores para no guardar PII directa en analytics.events_raw.
  * Configura ANALYTICS_HASH_SALT en las variables de entorno de Render.
  */
-function hashAnalyticsId(value) {
+export function hashAnalyticsId(value) {
   if (value === null || value === undefined || value === "") return null;
   const salt = process.env.ANALYTICS_HASH_SALT || "subastalatam-default-salt-change-me";
   return crypto
@@ -23,9 +23,9 @@ function hashAnalyticsId(value) {
 
 /**
  * Registra un evento en analytics.events_raw (append-only, sin bloquear el flujo).
- * Respeta privacy_opt_in si se pasa en el objeto.
+ * Respeta privacyOptIn (ARCO) y envía opcionalmente respaldo a TikTok Events API.
  */
-async function trackAnalyticsEvent(pool, payload = {}) {
+export async function trackAnalyticsEvent(pool, payload = {}) {
   try {
     if (payload.privacyOptIn === false) {
       return { skipped: true, reason: "PRIVACY_OPT_OUT" };
@@ -39,6 +39,11 @@ async function trackAnalyticsEvent(pool, payload = {}) {
     const sessionHash =
       payload.sessionHash || hashAnalyticsId(payload.sessionId || `anon-${Date.now()}`);
     const userIdHash = payload.userId ? hashAnalyticsId(payload.userId) : null;
+    const countryCode = String(payload.countryCode || "GT").trim().toUpperCase().slice(0, 4);
+    const currencyCode = String(payload.currencyCode || "GTQ").trim().toUpperCase().slice(0, 8);
+    const shippingLane = String(payload.shippingLane || "LOCAL").trim().toUpperCase();
+    const amountUsd = Number(payload.amountUsd || 0);
+    const metadata = payload.metadata || {};
 
     await pool.query(
       `
@@ -60,9 +65,9 @@ async function trackAnalyticsEvent(pool, payload = {}) {
       `,
       [
         eventName,
-        String(payload.countryCode || "GT").trim().toUpperCase().slice(0, 4),
-        String(payload.currencyCode || "GTQ").trim().toUpperCase().slice(0, 8),
-        String(payload.shippingLane || "LOCAL").trim().toUpperCase(),
+        countryCode,
+        currencyCode,
+        shippingLane,
         sessionHash,
         userIdHash,
         payload.listingId || null,
@@ -70,10 +75,56 @@ async function trackAnalyticsEvent(pool, payload = {}) {
         payload.referralCode ? String(payload.referralCode).trim() : null,
         payload.utmSource ? String(payload.utmSource).trim() : null,
         payload.utmCampaign ? String(payload.utmCampaign).trim() : null,
-        Number(payload.amountUsd || 0),
-        JSON.stringify(payload.metadata || {}),
+        amountUsd,
+        JSON.stringify(metadata),
       ]
     );
+
+    // Opcional: respaldo server-side a TikTok Events API si está configurado
+    const ttPixelId = process.env.TIKTOK_PIXEL_ID || "DCK7P2RC77U6UE01LS3G";
+    const ttAccessToken = (process.env.TIKTOK_EVENTS_API_TOKEN || "").trim();
+    if (ttAccessToken && payload.sendTikTokServerEvent !== false) {
+      const eventMap = {
+        VIEW_CONTENT: "ViewContent",
+        LIVE_JOIN: "ViewContent",
+        BID_PLACED: "AddToCart",
+        INITIATE_CHECKOUT: "InitiateCheckout",
+        PURCHASE: "CompletePayment",
+        COMPLETE_REGISTRATION: "CompleteRegistration",
+      };
+      const ttEvent = eventMap[eventName] || eventName;
+      const userObj = {};
+      if (userIdHash) userObj.external_id = userIdHash;
+      if (payload.emailHash) userObj.email = payload.emailHash;
+      if (payload.phoneHash) userObj.phone_number = payload.phoneHash;
+      if (payload.ttclid) userObj.ttclid = String(payload.ttclid);
+
+      fetch("https://business-api.tiktok.com/open_api/v1.3/event/track/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Access-Token": ttAccessToken,
+        },
+        body: JSON.stringify({
+          event_source: "web",
+          event_source_id: ttPixelId,
+          data: [
+            {
+              event: ttEvent,
+              event_time: Math.floor(Date.now() / 1000),
+              event_id: payload.eventId || `${eventName}_${Date.now()}`,
+              user: userObj,
+              properties: {
+                currency: currencyCode,
+                value: amountUsd,
+                content_id: payload.listingId ? String(payload.listingId) : undefined,
+                content_type: "product",
+              },
+            },
+          ],
+        }),
+      }).catch(() => {});
+    }
 
     return { ok: true };
   } catch (err) {
@@ -85,7 +136,7 @@ async function trackAnalyticsEvent(pool, payload = {}) {
 /**
  * Registra los endpoints internos protegidos por RBAC (ADMIN) para Analítica IA.
  */
-function registerAnalyticsRoutes(app, { pool, requireAuth, requireAdmin }) {
+export function registerAnalyticsRoutes(app, { pool, requireAuth, requireAdmin }) {
   // GET /api/admin/analytics/overview?days=30&country=GT
   app.get("/api/admin/analytics/overview", requireAuth, requireAdmin, async (req, res) => {
     const days = Math.min(Math.max(parseInt(req.query.days, 10) || 30, 1), 365);
@@ -216,7 +267,7 @@ function registerAnalyticsRoutes(app, { pool, requireAuth, requireAdmin }) {
   );
 }
 
-module.exports = {
+export default {
   registerAnalyticsRoutes,
   trackAnalyticsEvent,
   hashAnalyticsId,
