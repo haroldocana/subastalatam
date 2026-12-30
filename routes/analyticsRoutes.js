@@ -244,13 +244,14 @@ export function registerAnalyticsRoutes(app, { pool, requireAuth, requireAdmin }
             dl.id AS dispatch_label_id,
             dl.carrier_name,
             dl.shipping_mode,
+            dl.tracking_number,
             dl.delivered_at,
             csl.*
           FROM public.dispatch_labels dl
           LEFT JOIN public.carrier_settlement_ledger csl
             ON csl.dispatch_label_id = dl.id
           WHERE dl.tracking_number = $1
-             OR dl.order_reference = $1
+             OR CAST(dl.id AS text) = regexp_replace($1, '\D', '', 'g')
           ORDER BY dl.id DESC
           `,
           [ref]
