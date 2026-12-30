@@ -52,6 +52,83 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap"
       rel="stylesheet"
     />
+
+    <!-- TikTok Pixel Code Start (SubastaLatam Web) -->
+    <script>
+      !function (w, d, t) {
+        w.TiktokAnalyticsObject = t;
+        var ttq = (w[t] = w[t] || []);
+        ttq.methods = [
+          "page",
+          "track",
+          "identify",
+          "instances",
+          "debug",
+          "on",
+          "off",
+          "once",
+          "ready",
+          "alias",
+          "group",
+          "enableCookie",
+          "disableCookie",
+          "holdConsent",
+          "revokeConsent",
+          "grantConsent",
+        ];
+        ttq.setAndDefer = function (t, e) {
+          t[e] = function () {
+            t.push([e].concat(Array.prototype.slice.call(arguments, 0)));
+          };
+        };
+        for (var i = 0; i < ttq.methods.length; i++) ttq.setAndDefer(ttq, ttq.methods[i]);
+        ttq.instance = function (t) {
+          for (
+            var e = ttq._i[t] || [], n = 0;
+            n < ttq.methods.length;
+            n++
+          )
+            ttq.setAndDefer(e, ttq.methods[n]);
+          return e;
+        };
+        ttq.load = function (e, n) {
+          var r = "https://analytics.tiktok.com/i18n/pixel/events.js",
+            o = n && n.partner;
+          (ttq._i = ttq._i || {}), (ttq._i[e] = []), (ttq._i[e]._u = r);
+          (ttq._t = ttq._t || {}), (ttq._t[e] = +new Date());
+          (ttq._o = ttq._o || {}), (ttq._o[e] = n || {});
+          n = document.createElement("script");
+          (n.type = "text/javascript"), (n.async = !0), (n.src = r + "?sdkid=" + e + "&lib=" + t);
+          e = document.getElementsByTagName("script")[0];
+          e.parentNode.insertBefore(n, e);
+        };
+
+        ttq.load("DCK7P2RC77U6UE01LS3G");
+        ttq.page();
+      })(window, document, "ttq");
+
+      // Helper unificado para disparar eventos en TikTok (y Meta si está activo)
+      window.slTrackEvent = function (eventName, params) {
+        var payload = params || {};
+        try {
+          if (typeof window.ttq !== "undefined" && typeof window.ttq.track === "function") {
+            window.ttq.track(eventName, payload);
+          }
+        } catch (_e) {}
+        try {
+          if (typeof window.fbq === "function") {
+            var fbEvent =
+              eventName === "CompletePayment"
+                ? "Purchase"
+                : eventName === "PlaceAnOrder"
+                ? "InitiateCheckout"
+                : eventName;
+            window.fbq("trackCustom", fbEvent, payload);
+          }
+        } catch (_e) {}
+      };
+    </script>
+    <!-- TikTok Pixel Code End -->
   </head>
   <body>
     <noscript>
@@ -78,4 +155,3 @@
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
-
