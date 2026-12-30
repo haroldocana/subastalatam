@@ -101,19 +101,31 @@ export default function AdminAnalyticsConsole({ token }) {
   );
 
   return (
-    <section className="space-y-6 p-6 bg-slate-950 text-slate-100 rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="sl-panel sl-stack" style={{ gap: 16 }}>
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+        }}
+      >
         <div>
-          <h2 className="text-xl font-bold">Consola de Analítica & Atribución</h2>
-          <p className="text-xs text-slate-400">
+          <h2 className="sl-section-title" style={{ margin: 0 }}>
+            Consola de Analítica & Atribución
+          </h2>
+          <p className="sl-section-sub" style={{ margin: "2px 0 0" }}>
             Supabase (analytics/ml) · Meta & TikTok Pixel (DCK7P2RC77U6UE01LS3G) · Ledger logístico
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
           <select
             value={country}
             onChange={(e) => setCountry(e.target.value)}
-            className="bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-sm"
+            className="sl-select"
+            style={{ width: "auto" }}
           >
             <option value="GT">Guatemala (GT)</option>
             <option value="US">Estados Unidos (US)</option>
@@ -121,26 +133,43 @@ export default function AdminAnalyticsConsole({ token }) {
           <select
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
-            className="bg-slate-900 border border-slate-700 rounded px-3 py-1.5 text-sm"
+            className="sl-select"
+            style={{ width: "auto" }}
           >
             <option value={7}>7 días</option>
             <option value={30}>30 días</option>
             <option value={90}>90 días</option>
           </select>
           <button
+            type="button"
             onClick={refreshViews}
             disabled={loading}
-            className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-1.5 rounded text-sm font-semibold"
+            className="sl-btn sl-btn-primary"
           >
             Refrescar Vistas
           </button>
         </div>
       </div>
 
-      {error && <div className="p-3 rounded bg-rose-950 border border-rose-700 text-sm">{error}</div>}
-      {statusMsg && <div className="text-xs text-emerald-400">{statusMsg}</div>}
+      {error && (
+        <div
+          className="sl-panel"
+          style={{ padding: 10, background: "#fff1f2", borderColor: "#fecdd3", color: "#9f1239", fontSize: 12.5 }}
+        >
+          {error}
+        </div>
+      )}
+      {statusMsg && (
+        <div style={{ fontSize: 12, color: "#059669", fontWeight: 600 }}>{statusMsg}</div>
+      )}
 
-      <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+          gap: 10,
+        }}
+      >
         <KpiCard label="Vistas" value={totals.views} />
         <KpiCard label="Entradas Live" value={totals.liveJoins} />
         <KpiCard label="Pujas" value={totals.bids} />
@@ -191,25 +220,33 @@ export default function AdminAnalyticsConsole({ token }) {
         ])}
       />
 
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap gap-2 items-center justify-between">
-          <h3 className="font-semibold text-sm">Conciliación de orden en carrier_settlement_ledger</h3>
-          <div className="flex gap-2">
+      <div className="sl-panel sl-stack" style={{ gap: 10, background: "var(--surface-soft)" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+          <strong style={{ fontSize: 13 }}>Conciliación de orden en carrier_settlement_ledger</strong>
+          <div style={{ display: "flex", gap: 8 }}>
             <input
               value={orderRef}
               onChange={(e) => setOrderRef(e.target.value)}
               placeholder="SL-GT-6159967"
-              className="bg-slate-950 border border-slate-700 rounded px-3 py-1 text-sm"
+              className="sl-input"
+              style={{ width: 180 }}
             />
-            <button
-              onClick={checkOrderLedger}
-              className="bg-sky-600 hover:bg-sky-500 px-3 py-1 rounded text-sm font-semibold"
-            >
+            <button type="button" onClick={checkOrderLedger} className="sl-btn sl-btn-dark">
               Auditar
             </button>
           </div>
         </div>
-        <pre className="text-xs bg-slate-950 p-3 rounded overflow-x-auto">
+        <pre
+          style={{
+            margin: 0,
+            fontSize: 11.5,
+            background: "#0f172a",
+            color: "#e2e8f0",
+            padding: 12,
+            borderRadius: 10,
+            overflowX: "auto",
+          }}
+        >
           {JSON.stringify(ledgerRows, null, 2)}
         </pre>
       </div>
@@ -219,38 +256,38 @@ export default function AdminAnalyticsConsole({ token }) {
 
 function KpiCard({ label, value }) {
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3">
-      <div className="text-xs text-slate-400">{label}</div>
-      <div className="text-lg font-bold mt-1">{value}</div>
+    <div className="sl-panel" style={{ padding: 12, background: "var(--surface-soft)" }}>
+      <div className="sl-card-meta" style={{ margin: 0 }}>{label}</div>
+      <div style={{ fontSize: 18, fontWeight: 900, marginTop: 4 }}>{value}</div>
     </div>
   );
 }
 
 function TableBlock({ title, headers, rows }) {
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
-      <h3 className="font-semibold text-sm">{title}</h3>
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs text-left">
-          <thead className="text-slate-400 border-b border-slate-800">
-            <tr>
+    <div className="sl-panel sl-stack" style={{ gap: 8, background: "var(--surface-soft)" }}>
+      <strong style={{ fontSize: 13 }}>{title}</strong>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid var(--line)", color: "var(--muted)", textAlign: "left" }}>
               {headers.map((h) => (
-                <th key={h} className="py-2 pr-3">{h}</th>
+                <th key={h} style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={headers.length} className="py-3 text-slate-500">
+                <td colSpan={headers.length} style={{ padding: 10, color: "var(--muted)" }}>
                   Sin registros para el filtro actual.
                 </td>
               </tr>
             ) : (
               rows.map((cells, i) => (
-                <tr key={i} className="border-b border-slate-900">
+                <tr key={i} style={{ borderBottom: "1px solid var(--line)" }}>
                   {cells.map((c, j) => (
-                    <td key={j} className="py-2 pr-3 whitespace-nowrap">{c}</td>
+                    <td key={j} style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>{c}</td>
                   ))}
                 </tr>
               ))
