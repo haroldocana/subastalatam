@@ -82,7 +82,7 @@ import {
   buildAuthHeaders as buildJwtHeaders,
 } from "./utils/authSession";
 
-const API_URL = import.meta.env.VITE_API_URL || "";
+const API_URL = (import.meta.env.VITE_API_URL || "https://subastalatam-api.onrender.com").replace(/\/+$/, "");
 const DEFAULT_ADMIN_EMAIL = "haroldocana@comptech.lat";
 const ADMIN_EMAILS = [
   "haroldocana@comptech.lat",
