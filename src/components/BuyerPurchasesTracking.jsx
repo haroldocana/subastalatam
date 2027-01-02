@@ -21,6 +21,7 @@ import {
   Navigation,
   Star,
   Radio,
+  Printer,
 } from "lucide-react";
 import FeedbackModal from "./FeedbackModal";
 
@@ -464,6 +465,47 @@ export default function BuyerPurchasesTracking({ currentUser }) {
     } finally {
       setBusyKey("");
     }
+  }
+
+  function downloadReceipt(label) {
+    const listingId = label.listing_id || label.id;
+    const cert = certificates[label.listing_id] || null;
+    const hashRef =
+      cert?.integrity?.sha256 ||
+      proofInfo[label.listing_id]?.integrity?.sha256 ||
+      "No disponible";
+    const isLocalGt =
+      String(label.country_code || "GT").toUpperCase() === "GT" &&
+      String(label.shipping_mode || "LOCAL").toUpperCase() !== "US_TO_GT";
+
+    const receiptLines = [
+      "SUBASTALATAM - RECIBO DE COMPRA / COMPROBANTE",
+      "==============================================",
+      `Fecha de emision: ${new Date().toLocaleString("es-419")}`,
+      `Producto: ${label.listing_title || `Lote #${listingId}`}`,
+      `Codigo: ${label.item_code || `SL-${listingId}`}`,
+      `Estado de envio: ${label.tracking_status || label.dispatch_status || "LABEL_CREATED"}`,
+      `Transportista: ${label.carrier_name || "Por asignar"}`,
+      `Guia: ${label.tracking_number || "Pendiente"}`,
+      `Total pagado: ${label.currency_code || "GTQ"} ${label.total_charged_amount ?? "0.00"}`,
+      `Referencia de pago: ${label.paypal_capture_id || label.authorization_code || "N/D"}`,
+      `Tipo de comprobante: ${
+        isLocalGt
+          ? "Comprobante de intermediacion (el vendedor local emite su factura FEL)"
+          : "Comprobante de orden en plataforma"
+      }`,
+      `Respaldo SHA-256: ${hashRef}`,
+    ].join("\n");
+
+    const blob = new Blob([receiptLines], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `recibo-subastalatam-lote-${listingId}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   const isSignedIn = Boolean(currentUser?.email || currentUser?.id);
@@ -991,12 +1033,23 @@ export default function BuyerPurchasesTracking({ currentUser }) {
 
                     <button
                       type="button"
+                      onClick={() => downloadReceipt(lbl)}
+                      className="sl-btn sl-btn-dark"
+                      title="Descarga un recibo legible para el comprador"
+                    >
+                      <Printer size={14} />
+                      Recibo
+                    </button>
+
+                    <button
+                      type="button"
                       disabled={isLoadingCert}
                       onClick={() => downloadCertificate(lbl)}
-                      className="sl-btn sl-btn-dark"
+                      className="sl-btn sl-btn-light"
+                      title="Respaldo técnico SHA-256 en formato JSON para disputas"
                     >
                       <Download size={14} />
-                      {isLoadingCert ? "Generando..." : "Certificado JSON"}
+                      {isLoadingCert ? "Generando..." : "Respaldo JSON"}
                     </button>
 
                     {lbl.seller_user_id && !feedbackSent && (
@@ -1088,10 +1141,10 @@ export default function BuyerPurchasesTracking({ currentUser }) {
                         color={isDelivered ? "var(--accent)" : "var(--brand)"}
                       />
                       {isDelivered
-                        ? "Entrega confirmada (DELIVERED) · Fondos Escrow liberados/elegibles."
+                        ? "Entrega confirmada · Operación cerrada."
                         : isException
-                        ? "Incidencia reportada por courier · Fondos Escrow retenidos en protección."
-                        : `Fondos protegidos en Escrow (${lbl.escrow_status || "HELD_UNTIL_DELIVERED"}) hasta confirmar entrega.`}
+                        ? "Incidencia reportada por courier · Pago retenido en protección."
+                        : "Pago protegido hasta que confirmes la entrega."}
                     </span>
                     {lbl.last_tracking_at && (
                       <span
@@ -1361,7 +1414,7 @@ export default function BuyerPurchasesTracking({ currentUser }) {
                   <div className="sl-alert sl-alert-ok" style={{ fontSize: 12 }}>
                     <CheckCircle2 size={15} />
                     <span>
-                      Certificado descargado · Algoritmo:{" "}
+                      Respaldo técnico descargado · Algoritmo:{" "}
                       <code>
                         {cert?.signature?.algorithm ||
                           cert?.algorithm ||
