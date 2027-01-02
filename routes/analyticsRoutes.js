@@ -1,5 +1,4 @@
 import express from "express";
-import { createClient } from "@supabase/supabase-js";
 
 const FX_RATE_GTQ_USD = 7.75;
 const ALLOWED_EVENTS = new Set([
@@ -65,24 +64,15 @@ function normalizeEventRow(payload = {}) {
 }
 
 /**
- * Router ESM para ingesta automÃ¡tica de pÃ­xeles (Meta / TikTok)
- * y refresco protegido de vistas materializadas en Supabase.
+ * Router ESM para ingesta automatica de pixeles (Meta / TikTok)
+ * y refresco protegido de vistas materializadas en Supabase via pg.Pool.
  * Montado en server.js en: app.use("/api/analytics", createAnalyticsRouter(...))
  */
 export function createAnalyticsRouter({
   pool = null,
-  supabaseUrl = process.env.SUPABASE_URL || "",
-  supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "",
   refreshToken = process.env.ANALYTICS_REFRESH_TOKEN || null,
 } = {}) {
   const router = express.Router();
-
-  const supabaseAdmin =
-    supabaseUrl && supabaseServiceRoleKey
-      ? createClient(supabaseUrl, supabaseServiceRoleKey, {
-          auth: { persistSession: false, autoRefreshToken: false },
-        })
-      : null;
 
   router.post("/events", async (req, res) => {
     try {
@@ -91,41 +81,32 @@ export function createAnalyticsRouter({
         return res.status(400).json({ ok: false, error: validationError });
       }
 
-      if (supabaseAdmin) {
-        const { error } = await supabaseAdmin
-          .schema("analytics")
-          .from("events_raw")
-          .insert(row);
-        if (error) {
-          console.error("[analytics/events] Supabase insert error:", error);
-          return res.status(500).json({ ok: false, error: error.message });
-        }
-      } else if (pool) {
-        await pool.query(
-          `INSERT INTO analytics.events_raw (
-             session_hash, event_name, country_code, currency_code, shipping_lane,
-             user_id_hash, listing_id, order_id, referral_code, utm_source, amount_usd
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-          [
-            row.session_hash,
-            row.event_name,
-            row.country_code,
-            row.currency_code,
-            row.shipping_lane,
-            row.user_id_hash,
-            row.listing_id,
-            row.order_id,
-            row.referral_code,
-            row.utm_source,
-            row.amount_usd,
-          ]
-        );
-      } else {
+      if (!pool) {
         return res.status(503).json({
           ok: false,
           error: "Analitica no configurada en el servidor",
         });
       }
+
+      await pool.query(
+        `INSERT INTO analytics.events_raw (
+           session_hash, event_name, country_code, currency_code, shipping_lane,
+           user_id_hash, listing_id, order_id, referral_code, utm_source, amount_usd
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [
+          row.session_hash,
+          row.event_name,
+          row.country_code,
+          row.currency_code,
+          row.shipping_lane,
+          row.user_id_hash,
+          row.listing_id,
+          row.order_id,
+          row.referral_code,
+          row.utm_source,
+          row.amount_usd,
+        ]
+      );
 
       return res.status(202).json({
         ok: true,
@@ -133,7 +114,7 @@ export function createAnalyticsRouter({
         amount_usd: row.amount_usd,
       });
     } catch (err) {
-      console.error("[analytics/events] Unexpected error:", err);
+      console.error("[analytics/events] Insert error:", err);
       return res.status(500).json({ ok: false, error: "Error interno" });
     }
   });
@@ -144,17 +125,13 @@ export function createAnalyticsRouter({
       if (refreshToken && provided !== refreshToken) {
         return res.status(401).json({ ok: false, error: "Token invalido" });
       }
-      if (pool) {
-        await pool.query("SELECT analytics.refresh_all_mvs();");
-      } else if (supabaseAdmin) {
-        const { error } = await supabaseAdmin.rpc("refresh_all_mvs");
-        if (error) throw error;
-      } else {
+      if (!pool) {
         return res.status(503).json({
           ok: false,
           error: "Base de datos no configurada para refrescar vistas",
         });
       }
+      await pool.query("SELECT analytics.refresh_all_mvs();");
       return res.json({ ok: true, refreshed_at: new Date().toISOString() });
     } catch (err) {
       console.error("[analytics/refresh-mvs] Error:", err);
@@ -166,7 +143,7 @@ export function createAnalyticsRouter({
 }
 
 /**
- * Registro de endpoints de analÃ­tica protegidos por RBAC ADMIN
+ * Registro de endpoints de analitica protegidos por RBAC ADMIN
  * compatible con la llamada existente en server.js:
  * registerAnalyticsRoutes(app, { pool, requireAuth, requireAdmin })
  */
