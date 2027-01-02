@@ -2,6 +2,7 @@ import crypto from "crypto";
 import express from "express";
 import multer from "multer";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { getBillingSettings, calculateOrderBilling } from "./billingSettings.js";
 
 const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const PAYPAL_SUPPORTED_CURRENCIES = new Set([
@@ -519,14 +520,23 @@ export default function createMarketplaceOrdersRouter({
           return res.status(400).json({ error: "Monto de artículo inválido." });
         }
 
-        const safeRatePct = Math.min(
-          25,
-          Math.max(0, Number(commissionRatePercent) || 0)
-        );
-        const platformFeeAmount = Number(
-          ((itemAmount * safeRatePct) / 100).toFixed(2)
-        );
-        const totalAmount = Number((itemAmount + shippingAmount).toFixed(2));
+        const billingSettings = await getBillingSettings(pool).catch(() => null);
+        const originCountry = String(
+          listing.origin_country_code || listing.country_code || "GT"
+        ).toUpperCase();
+        const shippingMode = String(listing.shipping_mode || "LOCAL").toUpperCase();
+        const billingBreakdown = calculateOrderBilling({
+          itemAmount,
+          shippingAmount,
+          originCountryCode: originCountry,
+          shippingMode,
+          settings: billingSettings || undefined,
+        });
+
+        const platformFeeAmount = billingBreakdown.commission_amount;
+        const invoiceFeeAmount = billingBreakdown.invoice_fee_amount;
+        const localTaxAmount = billingBreakdown.local_tax_amount;
+        const totalAmount = billingBreakdown.buyer_total_amount;
         const listingCurrency = String(
           listing.currency_code || "USD"
         ).toUpperCase();
@@ -643,6 +653,7 @@ export default function createMarketplaceOrdersRouter({
           chargedCurrency: paypalCurrency,
           chargedAmount: Number(paypalTotalValue),
           fxRateApplied: serverFxRate,
+          billingBreakdown,
         });
       } catch (err) {
         res
