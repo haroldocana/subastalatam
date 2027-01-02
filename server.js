@@ -28,6 +28,9 @@ import {
   registerAnalyticsRoutes,
   createAnalyticsRouter,
 } from "./routes/analyticsRoutes.js";
+import createBillingSettingsRouter, {
+  ensureBillingSettingsSchema,
+} from "./routes/billingSettings.js";
 
 const { Pool } = pg;
 const app = express();
@@ -457,6 +460,13 @@ async function ensureAuthSchemaAndAdminBootstrap() {
     `);
   } catch (err) {
     console.warn("[LOGISTICS_LEDGER] Aviso asegurando columnas/tablas:", err.message);
+  }
+
+  // Esquema dinámico de facturación, comisión e impuesto local (editable desde Admin)
+  try {
+    await ensureBillingSettingsSchema(pool);
+  } catch (err) {
+    console.warn("[BILLING_SETTINGS] Aviso asegurando tabla:", err.message);
   }
 
   const bootstrapPassword = (process.env.ADMIN_INITIAL_PASSWORD || "").trim();
@@ -4827,6 +4837,16 @@ if (typeof createAnalyticsRouter === "function") {
     })
   );
 }
+
+// Configuración dinámica de facturación, comisión e impuesto local (editable en Admin)
+app.use(
+  createBillingSettingsRouter({
+    pool,
+    loadUserContext,
+    requireAdmin,
+    writeLog,
+  })
+);
 
 // Rutas de prueba en vivo protegidas por usuario aprobado (montadas al final para no interceptar rutas públicas)
 app.use(loadUserContext, requireApprovedAccess, liveProofsRouter);
