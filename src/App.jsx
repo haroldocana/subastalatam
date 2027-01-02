@@ -501,6 +501,24 @@ export default function App() {
   const [forceOverrideByApp, setForceOverrideByApp] = useState({});
   const [adminFeedback, setAdminFeedback] = useState("");
 
+  // Admin: configuración dinámica de facturación, comisiones e impuesto local
+  const [billingSettings, setBillingSettings] = useState({
+    local_commission_pct: 5,
+    us_commission_pct: 5,
+    us_invoice_fee_pct: 3,
+    us_local_tax_pct: 12,
+    tax_name: "IVA",
+  });
+  const [billingSaving, setBillingSaving] = useState(false);
+  const [billingFeedback, setBillingFeedback] = useState("");
+  const [billingPreviewInput, setBillingPreviewInput] = useState({
+    itemAmount: 100,
+    shippingAmount: 15,
+    originCountryCode: "US",
+    shippingMode: "US_TO_GT",
+  });
+  const [billingPreviewResult, setBillingPreviewResult] = useState(null);
+
   // Suscripciones para clientes subastadores
   const [subEmail, setSubEmail] = useState("");
   const [subFullName, setSubFullName] = useState("");
@@ -1046,6 +1064,92 @@ export default function App() {
     }
   }
 
+  async function loadBillingSettings() {
+    if (!API_URL) return;
+    try {
+      const endpoint = getAuthToken()
+        ? `${API_URL}/api/admin/billing/settings`
+        : `${API_URL}/api/billing/settings`;
+      const res = await fetch(endpoint, { headers: buildJwtHeaders() });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.settings) {
+        setBillingSettings({
+          local_commission_pct: Number(data.settings.local_commission_pct ?? 5),
+          us_commission_pct: Number(data.settings.us_commission_pct ?? 5),
+          us_invoice_fee_pct: Number(data.settings.us_invoice_fee_pct ?? 3),
+          us_local_tax_pct: Number(data.settings.us_local_tax_pct ?? 12),
+          tax_name: data.settings.tax_name || "IVA",
+          updated_by: data.settings.updated_by || null,
+          updated_at: data.settings.updated_at || null,
+        });
+      }
+    } catch {
+      // Ignorar si el endpoint aun no responde
+    }
+  }
+
+  async function handleSaveBillingSettings(e) {
+    e.preventDefault();
+    if (!API_URL) {
+      setBillingFeedback("Configura VITE_API_URL para guardar en el backend.");
+      return;
+    }
+    setBillingSaving(true);
+    setBillingFeedback("");
+    try {
+      const res = await fetch(`${API_URL}/api/admin/billing/settings`, {
+        method: "PUT",
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          local_commission_pct: Number(billingSettings.local_commission_pct),
+          us_commission_pct: Number(billingSettings.us_commission_pct),
+          us_invoice_fee_pct: Number(billingSettings.us_invoice_fee_pct),
+          us_local_tax_pct: Number(billingSettings.us_local_tax_pct),
+          tax_name: String(billingSettings.tax_name || "IVA").trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBillingFeedback(data.error || "No se pudo actualizar la configuración.");
+        return;
+      }
+      if (data.settings) setBillingSettings(data.settings);
+      setBillingFeedback("Configuración de comisiones e impuestos guardada correctamente.");
+      addLog({
+        type: "ADMIN_BILLING_SETTINGS",
+        actor: activeActorEmail,
+        detail: `Comisión local=${billingSettings.local_commission_pct}%, US=${billingSettings.us_commission_pct}%, facturación US=${billingSettings.us_invoice_fee_pct}%, ${billingSettings.tax_name}=${billingSettings.us_local_tax_pct}%`,
+      });
+    } catch (err) {
+      setBillingFeedback(`Error guardando configuración: ${err.message}`);
+    } finally {
+      setBillingSaving(false);
+    }
+  }
+
+  async function handlePreviewBilling() {
+    if (!API_URL) return;
+    try {
+      const res = await fetch(`${API_URL}/api/billing/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          itemAmount: Number(billingPreviewInput.itemAmount) || 0,
+          shippingAmount: Number(billingPreviewInput.shippingAmount) || 0,
+          originCountryCode: billingPreviewInput.originCountryCode,
+          shippingMode: billingPreviewInput.shippingMode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.breakdown) {
+        setBillingPreviewResult(data.breakdown);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   async function loadAdminApplications() {
     if (!API_URL || !getAuthToken()) return;
 
@@ -1416,6 +1520,7 @@ export default function App() {
   useEffect(() => {
     if (view === "admin" && isAdminSession) {
       loadAdminApplications();
+      loadBillingSettings();
     } else if (view === "offers" && currentUser?.id) {
       loadMyOffers();
     } else if (view === "live") {
@@ -5546,6 +5651,229 @@ export default function App() {
                   currentUser={currentUser}
                   isAdmin={isAdminSession}
                 />
+              )}
+
+              {isAdminSession && (
+                <form
+                  onSubmit={handleSaveBillingSettings}
+                  className="sl-panel sl-stack"
+                  style={{ gap: 12 }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 8,
+                    }}
+                  >
+                    <div>
+                      <p className="sl-card-cat" style={{ color: "var(--brand)" }}>
+                        Modelo Híbrido de Facturación · Configurable en vivo
+                      </p>
+                      <h2 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+                        Comisiones, % por facturación e impuesto local
+                      </h2>
+                      <p className="sl-card-meta" style={{ margin: "2px 0 0" }}>
+                        LOCAL (GT→GT): el vendedor factura (FEL). US_TO_GT (vendedor US): SubastaLatam factura y cobra comisión + % facturación + impuesto.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={loadBillingSettings}
+                      className="sl-btn sl-btn-light"
+                    >
+                      <RefreshCw size={13} /> Recargar
+                    </button>
+                  </div>
+
+                  <div className="sl-grid-3" style={{ gap: 10 }}>
+                    <div>
+                      <label className="sl-card-meta" style={{ display: "block", fontWeight: 700, marginBottom: 4 }}>
+                        Comisión Local GT (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={billingSettings.local_commission_pct}
+                        onChange={(e) =>
+                          setBillingSettings((prev) => ({
+                            ...prev,
+                            local_commission_pct: e.target.value,
+                          }))
+                        }
+                        className="sl-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="sl-card-meta" style={{ display: "block", fontWeight: 700, marginBottom: 4 }}>
+                        Comisión Vendedor US (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={billingSettings.us_commission_pct}
+                        onChange={(e) =>
+                          setBillingSettings((prev) => ({
+                            ...prev,
+                            us_commission_pct: e.target.value,
+                          }))
+                        }
+                        className="sl-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="sl-card-meta" style={{ display: "block", fontWeight: 700, marginBottom: 4 }}>
+                        Cargo por Facturación US (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={billingSettings.us_invoice_fee_pct}
+                        onChange={(e) =>
+                          setBillingSettings((prev) => ({
+                            ...prev,
+                            us_invoice_fee_pct: e.target.value,
+                          }))
+                        }
+                        className="sl-input"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="sl-grid-3" style={{ gap: 10, alignItems: "end" }}>
+                    <div>
+                      <label className="sl-card-meta" style={{ display: "block", fontWeight: 700, marginBottom: 4 }}>
+                        Impuesto Local US (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        value={billingSettings.us_local_tax_pct}
+                        onChange={(e) =>
+                          setBillingSettings((prev) => ({
+                            ...prev,
+                            us_local_tax_pct: e.target.value,
+                          }))
+                        }
+                        className="sl-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="sl-card-meta" style={{ display: "block", fontWeight: 700, marginBottom: 4 }}>
+                        Nombre del Impuesto
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={billingSettings.tax_name}
+                        onChange={(e) =>
+                          setBillingSettings((prev) => ({
+                            ...prev,
+                            tax_name: e.target.value,
+                          }))
+                        }
+                        placeholder="IVA"
+                        className="sl-input"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={billingSaving}
+                      className="sl-btn sl-btn-primary"
+                    >
+                      {billingSaving ? "Guardando..." : "Guardar porcentajes"}
+                    </button>
+                  </div>
+
+                  {billingFeedback && (
+                    <div
+                      className="sl-panel"
+                      style={{
+                        padding: 10,
+                        background: billingFeedback.includes("correctamente") ? "#ecfdf5" : "#fff1f2",
+                        borderColor: billingFeedback.includes("correctamente") ? "#86efac" : "#fecdd3",
+                        color: billingFeedback.includes("correctamente") ? "#065f46" : "#9f1239",
+                        fontSize: 12,
+                      }}
+                    >
+                      {billingFeedback}
+                    </div>
+                  )}
+
+                  <div
+                    className="sl-panel sl-stack"
+                    style={{ gap: 8, padding: 12, background: "var(--surface-soft)" }}
+                  >
+                    <strong style={{ fontSize: 12.5 }}>
+                      Simulador rápido (POST /api/billing/preview)
+                    </strong>
+                    <div className="sl-grid-3" style={{ gap: 8 }}>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={billingPreviewInput.itemAmount}
+                        onChange={(e) =>
+                          setBillingPreviewInput((p) => ({ ...p, itemAmount: e.target.value }))
+                        }
+                        placeholder="Monto producto (USD)"
+                        className="sl-input"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={billingPreviewInput.shippingAmount}
+                        onChange={(e) =>
+                          setBillingPreviewInput((p) => ({ ...p, shippingAmount: e.target.value }))
+                        }
+                        placeholder="Envío (USD)"
+                        className="sl-input"
+                      />
+                      <select
+                        value={billingPreviewInput.shippingMode}
+                        onChange={(e) => {
+                          const mode = e.target.value;
+                          setBillingPreviewInput((p) => ({
+                            ...p,
+                            shippingMode: mode,
+                            originCountryCode: mode === "US_TO_GT" ? "US" : "GT",
+                          }));
+                        }}
+                        className="sl-select"
+                      >
+                        <option value="US_TO_GT">US_TO_GT (SubastaLatam factura)</option>
+                        <option value="LOCAL">LOCAL GT→GT (Vendedor factura)</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handlePreviewBilling}
+                      className="sl-btn sl-btn-light"
+                      style={{ width: "fit-content" }}
+                    >
+                      Simular desglose
+                    </button>
+                    {billingPreviewResult && (
+                      <div style={{ fontSize: 12, lineHeight: 1.6 }}>
+                        Modo: <strong>{billingPreviewResult.billing_mode}</strong> · Comisión:{" "}
+                        <strong>${billingPreviewResult.commission_amount}</strong> ({billingPreviewResult.commission_pct}%) · Facturación:{" "}
+                        <strong>${billingPreviewResult.invoice_fee_amount}</strong> ({billingPreviewResult.invoice_fee_pct}%) · {billingPreviewResult.tax_name}:{" "}
+                        <strong>${billingPreviewResult.local_tax_amount}</strong> ({billingPreviewResult.local_tax_pct}%) · Neto vendedor:{" "}
+                        <strong>${billingPreviewResult.seller_net_amount}</strong> · Total comprador:{" "}
+                        <strong>${billingPreviewResult.buyer_total_amount}</strong>
+                      </div>
+                    )}
+                  </div>
+                </form>
               )}
 
               {isAdminSession && (
