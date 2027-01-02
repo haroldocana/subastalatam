@@ -5877,7 +5877,7 @@ export default function App() {
               )}
 
               {isAdminSession && (
-                <AdminAnalyticsConsole token={getAuthToken()} />
+                <AdminAnalyticsConsole apiUrl={API_URL} token={getAuthToken()} />
               )}
 
               <AiSellerAdminStudio
